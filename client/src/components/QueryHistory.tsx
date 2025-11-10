@@ -1,0 +1,363 @@
+import React, { useState, useEffect } from 'react';
+import {
+  Table,
+  Button,
+  Select,
+  Tag,
+  Space,
+  message,
+  Popconfirm,
+  Modal,
+  Input,
+  Typography,
+  Tooltip,
+} from 'antd';
+import {
+  DeleteOutlined,
+  ReloadOutlined,
+  EyeOutlined,
+  CheckCircleOutlined,
+  CloseCircleOutlined,
+  SearchOutlined,
+} from '@ant-design/icons';
+import api from '../utils/api';
+import { QueryHistory as QueryHistoryType, ConnectionConfig } from '../types';
+
+const { TextArea } = Input;
+const { Text } = Typography;
+
+const QueryHistoryComponent: React.FC = () => {
+  const [histories, setHistories] = useState<QueryHistoryType[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [current, setCurrent] = useState(1);
+  const [size, setSize] = useState(20);
+  const [total, setTotal] = useState(0);
+  const [selectedConnectionId, setSelectedConnectionId] = useState<number | undefined>();
+  const [connections, setConnections] = useState<ConnectionConfig[]>([]);
+  const [sqlModalVisible, setSqlModalVisible] = useState(false);
+  const [selectedSql, setSelectedSql] = useState<string>('');
+  const [searchKeyword, setSearchKeyword] = useState<string>('');
+
+  useEffect(() => {
+    loadConnections();
+  }, []);
+
+  useEffect(() => {
+    loadHistories();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current, size, selectedConnectionId]);
+
+  // 搜索关键词变化时，延迟搜索（避免频繁请求）
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (searchKeyword !== undefined) {
+        setCurrent(1); // 搜索时重置到第一页
+        loadHistories();
+      }
+    }, 500); // 500ms 防抖
+
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchKeyword]);
+
+  const loadConnections = async () => {
+    try {
+      const result = await api.get('/connection');
+      setConnections(result.data || []);
+    } catch (error: any) {
+      message.error('加载连接列表失败: ' + error.message);
+    }
+  };
+
+  const loadHistories = async () => {
+    setLoading(true);
+    try {
+      let result;
+      const params: any = { current, size };
+      
+      // 如果有搜索关键词，添加到参数中
+      if (searchKeyword && searchKeyword.trim()) {
+        params.keyword = searchKeyword.trim();
+      }
+      
+      if (selectedConnectionId) {
+        // 使用指定连接的接口
+        result = await api.get(`/query-history/connection/${selectedConnectionId}`, {
+          params,
+        });
+      } else {
+        // 使用通用查询接口
+        result = await api.get('/query-history', {
+          params,
+        });
+      }
+      setHistories(result.data?.records || []);
+      setTotal(result.data?.total || 0);
+    } catch (error: any) {
+      message.error('加载执行记录失败: ' + error.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSearch = () => {
+    setCurrent(1); // 搜索时重置到第一页
+    loadHistories();
+  };
+
+  const handleDelete = async (id: number) => {
+    try {
+      await api.delete(`/query-history/${id}`);
+      message.success('删除成功');
+      loadHistories();
+    } catch (error: any) {
+      message.error('删除失败: ' + error.message);
+    }
+  };
+
+  const handleViewSql = (sql: string) => {
+    setSelectedSql(sql);
+    setSqlModalVisible(true);
+  };
+
+  const formatExecutionTime = (ms?: number) => {
+    if (!ms) return '-';
+    if (ms < 1000) {
+      return `${ms}ms`;
+    }
+    return `${(ms / 1000).toFixed(2)}s`;
+  };
+
+  const columns = [
+    {
+      title: 'ID',
+      dataIndex: 'id',
+      key: 'id',
+      width: 80,
+    },
+    {
+      title: '连接名称',
+      dataIndex: 'connectionName',
+      key: 'connectionName',
+      width: 150,
+    },
+    {
+      title: '执行用户',
+      dataIndex: 'username',
+      key: 'username',
+      width: 120,
+      render: (username: string) => username || '-',
+    },
+    {
+      title: 'SQL类型',
+      dataIndex: 'sqlType',
+      key: 'sqlType',
+      width: 100,
+      render: (type: string) => (
+        <Tag color={getSqlTypeColor(type)}>{type || 'UNKNOWN'}</Tag>
+      ),
+    },
+    {
+      title: '执行状态',
+      dataIndex: 'executionStatus',
+      key: 'executionStatus',
+      width: 100,
+      render: (status: string) => {
+        if (status === 'SUCCESS') {
+          return (
+            <Tag icon={<CheckCircleOutlined />} color="success">
+              成功
+            </Tag>
+          );
+        } else if (status === 'FAILED') {
+          return (
+            <Tag icon={<CloseCircleOutlined />} color="error">
+              失败
+            </Tag>
+          );
+        }
+        return <Tag>{status || '-'}</Tag>;
+      },
+    },
+    {
+      title: 'SQL语句',
+      dataIndex: 'sql',
+      key: 'sql',
+      ellipsis: {
+        showTitle: false,
+      },
+      render: (sql: string) => (
+        <Tooltip title={sql}>
+          <Text
+            style={{ cursor: 'pointer', color: '#1890ff' }}
+            onClick={() => handleViewSql(sql)}
+            ellipsis
+          >
+            {sql}
+          </Text>
+        </Tooltip>
+      ),
+    },
+    {
+      title: '影响行数',
+      dataIndex: 'affectedRows',
+      key: 'affectedRows',
+      width: 100,
+      render: (rows: number) => (rows !== null && rows !== undefined ? rows : '-'),
+    },
+    {
+      title: '执行耗时',
+      dataIndex: 'executionTimeMs',
+      key: 'executionTimeMs',
+      width: 120,
+      render: (ms: number) => formatExecutionTime(ms),
+    },
+    {
+      title: '执行时间',
+      dataIndex: 'createTime',
+      key: 'createTime',
+      width: 180,
+      render: (time: string) => (time ? new Date(time).toLocaleString('zh-CN') : '-'),
+    },
+    {
+      title: '错误信息',
+      dataIndex: 'errorMessage',
+      key: 'errorMessage',
+      width: 200,
+      ellipsis: {
+        showTitle: false,
+      },
+      render: (error: string) => (
+        error ? (
+          <Tooltip title={error}>
+            <Text type="danger" ellipsis style={{ maxWidth: 200 }}>
+              {error}
+            </Text>
+          </Tooltip>
+        ) : '-'
+      ),
+    },
+    {
+      title: '操作',
+      key: 'action',
+      width: 100,
+      fixed: 'right' as const,
+      render: (_: any, record: QueryHistoryType) => (
+        <Space>
+          <Button
+            type="link"
+            size="small"
+            icon={<EyeOutlined />}
+            onClick={() => handleViewSql(record.sql)}
+          >
+            查看
+          </Button>
+          <Popconfirm
+            title="确定要删除这条记录吗？"
+            onConfirm={() => handleDelete(record.id!)}
+            okText="确定"
+            cancelText="取消"
+          >
+            <Button type="link" size="small" danger icon={<DeleteOutlined />}>
+              删除
+            </Button>
+          </Popconfirm>
+        </Space>
+      ),
+    },
+  ];
+
+  const getSqlTypeColor = (type: string) => {
+    const colorMap: Record<string, string> = {
+      SELECT: 'blue',
+      INSERT: 'green',
+      UPDATE: 'orange',
+      DELETE: 'red',
+      CREATE: 'purple',
+      DROP: 'volcano',
+      ALTER: 'cyan',
+      TRUNCATE: 'magenta',
+    };
+    return colorMap[type] || 'default';
+  };
+
+  return (
+    <div>
+      <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <Space>
+          <Select
+            style={{ width: 200 }}
+            placeholder="筛选连接"
+            allowClear
+            value={selectedConnectionId}
+            onChange={(value) => {
+              setSelectedConnectionId(value);
+              setCurrent(1);
+            }}
+          >
+            {connections.map((conn) => (
+              <Select.Option key={conn.id} value={conn.id}>
+                {conn.name}
+              </Select.Option>
+            ))}
+          </Select>
+          <Input.Search
+            placeholder="搜索SQL、连接名称、用户名等"
+            allowClear
+            value={searchKeyword}
+            onChange={(e) => setSearchKeyword(e.target.value)}
+            onSearch={handleSearch}
+            onPressEnter={handleSearch}
+            style={{ width: 300 }}
+            enterButton
+          />
+          <Button icon={<ReloadOutlined />} onClick={loadHistories}>
+            刷新
+          </Button>
+        </Space>
+      </div>
+
+      <Table
+        columns={columns}
+        dataSource={histories}
+        rowKey="id"
+        loading={loading}
+        scroll={{ x: 1400 }}
+        pagination={{
+          current,
+          pageSize: size,
+          total,
+          showSizeChanger: true,
+          showQuickJumper: true,
+          showTotal: (total) => `共 ${total} 条`,
+          onChange: (page, pageSize) => {
+            setCurrent(page);
+            setSize(pageSize);
+          },
+        }}
+      />
+
+      <Modal
+        title="SQL语句"
+        open={sqlModalVisible}
+        onCancel={() => setSqlModalVisible(false)}
+        footer={[
+          <Button key="close" onClick={() => setSqlModalVisible(false)}>
+            关闭
+          </Button>,
+        ]}
+        width={800}
+      >
+        <TextArea
+          value={selectedSql}
+          readOnly
+          rows={15}
+          style={{ fontFamily: 'monospace' }}
+        />
+      </Modal>
+    </div>
+  );
+};
+
+export default QueryHistoryComponent;
+

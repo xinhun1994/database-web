@@ -1,0 +1,34 @@
+package com.database.enums;
+
+public enum DatabaseType {
+    ORACLE("oracle", "oracle.jdbc.driver.OracleDriver"),
+    MYSQL("mysql", "com.mysql.cj.jdbc.Driver"),
+    DM("dm", "dm.jdbc.driver.DmDriver"),
+    REDIS("redis", null);
+    
+    private final String code;
+    private final String driverClass;
+    
+    DatabaseType(String code, String driverClass) {
+        this.code = code;
+        this.driverClass = driverClass;
+    }
+    
+    public String getCode() {
+        return code;
+    }
+    
+    public String getDriverClass() {
+        return driverClass;
+    }
+    
+    public static DatabaseType fromCode(String code) {
+        for (DatabaseType type : values()) {
+            if (type.code.equals(code)) {
+                return type;
+            }
+        }
+        throw new IllegalArgumentException("Unknown database type: " + code);
+    }
+}
+
