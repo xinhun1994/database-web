@@ -11,6 +11,7 @@ import DatabaseExplorer from './components/DatabaseExplorer';
 import QueryEditor from './components/QueryEditor';
 import UserManagement from './components/UserManagement';
 import QueryHistory from './components/QueryHistory';
+import AIChat from './components/AIChat';
 import './App.css';
 
 const App: React.FC = () => {
@@ -66,6 +67,16 @@ const App: React.FC = () => {
                 <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']}>
                   <Layout>
                     <QueryHistory />
+                  </Layout>
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/ai-chat"
+              element={
+                <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']}>
+                  <Layout>
+                    <AIChat />
                   </Layout>
                 </ProtectedRoute>
               }

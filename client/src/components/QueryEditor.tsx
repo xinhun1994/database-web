@@ -10,10 +10,16 @@ import {
   Switch,
   Modal,
   Form,
-  InputNumber,
   Tooltip,
   Tag,
   Tabs,
+  Descriptions,
+  Alert,
+  List,
+  Typography,
+  Collapse,
+  Result,
+  Spin,
 } from 'antd';
 import type { SortOrder } from 'antd/es/table/interface';
 import {
@@ -23,10 +29,24 @@ import {
   CheckCircleOutlined,
   DownloadOutlined,
   SearchOutlined,
-  FilterOutlined,
+  ThunderboltOutlined,
+  BarChartOutlined,
+  SafetyCertificateOutlined,
+  BulbOutlined,
 } from '@ant-design/icons';
 import api from '../utils/api';
-import { ConnectionConfig, QueryResult } from '../types';
+import { 
+  ConnectionConfig, 
+  QueryResult, 
+  SQLOptimizationRequest, 
+  SQLOptimizationResponse,
+  QueryAnalysisRequest,
+  QueryAnalysisResponse,
+  SQLAuditRequest,
+  SQLAuditResponse,
+  DatabaseInsightsRequest,
+  DatabaseInsightsResponse,
+} from '../types';
 import EditableTable from './EditableTable';
 import SqlEditor from './SqlEditor';
 import { useAuth } from '../contexts/AuthContext';
@@ -34,7 +54,7 @@ import { useAuth } from '../contexts/AuthContext';
 const { TextArea } = Input;
 
 const QueryEditor: React.FC = () => {
-  const { hasAnyRole } = useAuth();
+  const { hasAnyRole, user } = useAuth();
   const canExecuteUpdate = hasAnyRole(['ADMIN', 'EXECUTE']);
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
   const [selectedConnectionId, setSelectedConnectionId] = useState<number | undefined>();
@@ -58,6 +78,43 @@ const QueryEditor: React.FC = () => {
   const sqlEditorRef = useRef<any>(null);
   const tableRef = useRef<HTMLDivElement>(null);
   const tableContainerRef = useRef<HTMLDivElement>(null);
+  
+  // AI功能相关状态
+  const [optimizationModalVisible, setOptimizationModalVisible] = useState(false);
+  const [optimizationLoading, setOptimizationLoading] = useState(false);
+  const [optimizationResult, setOptimizationResult] = useState<SQLOptimizationResponse | null>(null);
+  const [analysisModalVisible, setAnalysisModalVisible] = useState(false);
+  const [analysisLoading, setAnalysisLoading] = useState(false);
+  const [analysisResult, setAnalysisResult] = useState<QueryAnalysisResponse | null>(null);
+  const [auditModalVisible, setAuditModalVisible] = useState(false);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditResult, setAuditResult] = useState<SQLAuditResponse | null>(null);
+  const [insightsModalVisible, setInsightsModalVisible] = useState(false);
+  const [insightsLoading, setInsightsLoading] = useState(false);
+  const [insightsResult, setInsightsResult] = useState<DatabaseInsightsResponse | null>(null);
+  const [insightsProgress, setInsightsProgress] = useState<string>('');
+  const [insightsAbortController, setInsightsAbortController] = useState<AbortController | null>(null);
+  const [optimizationError, setOptimizationError] = useState<string | null>(null);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [insightsError, setInsightsError] = useState<string | null>(null);
+  const [lastOptimizationRequest, setLastOptimizationRequest] = useState<SQLOptimizationRequest | null>(null);
+  const [lastAnalysisPayload, setLastAnalysisPayload] = useState<QueryAnalysisRequest | null>(null);
+  const [lastAuditPayload, setLastAuditPayload] = useState<SQLAuditRequest | null>(null);
+  const [lastInsightsPayload, setLastInsightsPayload] = useState<DatabaseInsightsRequest | null>(null);
+  
+  const { Text } = Typography;
+  const { Panel } = Collapse;
+  const riskColorMap: Record<string, string> = {
+    HIGH: 'red',
+    MEDIUM: 'orange',
+    LOW: 'green',
+  };
+  const riskAlertTypeMap: Record<string, 'success' | 'warning' | 'error' | 'info'> = {
+    HIGH: 'error',
+    MEDIUM: 'warning',
+    LOW: 'success',
+  };
 
   useEffect(() => {
     loadConnections();
@@ -671,6 +728,288 @@ const QueryEditor: React.FC = () => {
     );
   };
 
+  const executeOptimization = async (request: SQLOptimizationRequest) => {
+    setOptimizationLoading(true);
+    setOptimizationError(null);
+    setOptimizationResult(null);
+    try {
+      const result = await api.post('/ai/sql/optimize', request);
+      setOptimizationResult(result.data);
+    } catch (error: any) {
+      const errorMessage = error?.message || 'SQL优化失败';
+      setOptimizationError(errorMessage);
+      message.error('SQL优化失败: ' + errorMessage);
+    } finally {
+      setOptimizationLoading(false);
+    }
+  };
+
+  const executeAudit = async (payload: SQLAuditRequest) => {
+    setAuditLoading(true);
+    setAuditError(null);
+    setAuditResult(null);
+    try {
+      const result = await api.post('/ai/sql/audit', payload);
+      setAuditResult(result.data);
+    } catch (error: any) {
+      const errorMessage = error?.message || 'SQL审计失败';
+      setAuditError(errorMessage);
+      message.error('SQL审计失败: ' + errorMessage);
+    } finally {
+      setAuditLoading(false);
+    }
+  };
+
+  const executeAnalysis = async (payload: QueryAnalysisRequest) => {
+    setAnalysisLoading(true);
+    setAnalysisError(null);
+    setAnalysisResult(null);
+    try {
+      const result = await api.post('/ai/query/analyze', payload);
+      setAnalysisResult(result.data);
+    } catch (error: any) {
+      const errorMessage = error?.message || '查询结果分析失败';
+      setAnalysisError(errorMessage);
+      message.error('查询结果分析失败: ' + errorMessage);
+    } finally {
+      setAnalysisLoading(false);
+    }
+  };
+
+  const executeInsights = async (payload: DatabaseInsightsRequest) => {
+    // 取消之前的请求
+    if (insightsAbortController) {
+      insightsAbortController.abort();
+    }
+
+    const abortController = new AbortController();
+    setInsightsAbortController(abortController);
+    setInsightsLoading(true);
+    setInsightsError(null);
+    setInsightsResult(null);
+    setInsightsProgress('');
+
+    try {
+      // 获取认证 token
+      const token = localStorage.getItem('token');
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (token) {
+        headers['Authorization'] = `Bearer ${token}`;
+      }
+
+      const response = await fetch('/api/ai/database/insights/stream', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: abortController.signal,
+      });
+
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+
+      if (!response.body) {
+        throw new Error('无法读取响应流');
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+
+      let buffer = '';
+      let currentEvent = '';
+      let isComplete = false;
+
+      const processLine = (line: string) => {
+        const trimmedLine = line.trim();
+        if (!trimmedLine) return;
+
+        console.log('处理SSE行:', trimmedLine);
+
+        if (trimmedLine.startsWith('event:')) {
+          currentEvent = trimmedLine.substring('event:'.length).trim();
+          console.log('事件类型:', currentEvent);
+        } else if (trimmedLine.startsWith('data:')) {
+          try {
+            const jsonStr = trimmedLine.substring('data:'.length).trim();
+            console.log('解析JSON:', jsonStr);
+            const data = JSON.parse(jsonStr);
+            console.log('解析后的数据:', data);
+
+            if (data.type === 'progress' && data.message) {
+              // 更新进度信息
+              setInsightsProgress(data.message);
+            } else if (data.type === 'complete') {
+              // 完成事件，保存结果
+              console.log('收到完成事件，响应数据:', data.response);
+              if (data.response) {
+                setInsightsResult(data.response);
+              }
+              setInsightsProgress('');
+              setInsightsLoading(false);
+              isComplete = true;
+            } else if (data.type === 'error') {
+              throw new Error(data.message || '生成数据库洞察失败');
+            } else {
+              console.warn('未知的数据类型:', data.type, data);
+            }
+          } catch (e) {
+            console.error('解析流式数据失败:', e, '原始数据:', trimmedLine);
+          }
+        }
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        
+        if (value) {
+          buffer += decoder.decode(value, { stream: true });
+        }
+
+        // 处理完整的行
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+
+        for (const line of lines) {
+          processLine(line);
+        }
+
+        if (done) {
+          // 流结束时，处理 buffer 中剩余的数据
+          if (buffer.trim()) {
+            processLine(buffer);
+          }
+          console.log('流结束，isComplete:', isComplete);
+          break;
+        }
+      }
+
+      // 确保在流结束后，如果还没有收到完成事件，设置为完成
+      if (!isComplete) {
+        console.warn('流结束但未收到完成事件，强制停止加载');
+        setInsightsLoading(false);
+        setInsightsProgress('');
+      }
+    } catch (error: any) {
+      if (error.name === 'AbortError') {
+        message.info('请求已取消');
+      } else {
+        const errorMessage = error?.message || '生成数据库洞察失败';
+        setInsightsError(errorMessage);
+        message.error('生成数据库洞察失败: ' + errorMessage);
+      }
+      setInsightsLoading(false);
+      setInsightsProgress('');
+    } finally {
+      setInsightsAbortController(null);
+    }
+  };
+
+  // SQL优化处理函数
+  const handleOptimizeSQL = async () => {
+    if (!selectedConnectionId) {
+      message.warning('请先选择连接');
+      return;
+    }
+    if (!sql.trim()) {
+      message.warning('请输入SQL语句');
+      return;
+    }
+
+    // 使用选中的SQL或完整的SQL
+    const sqlToOptimize = selectedSqlText && selectedSqlText.trim() 
+      ? selectedSqlText.trim() 
+      : sql.trim();
+
+    setOptimizationModalVisible(true);
+    
+    const request: SQLOptimizationRequest = {
+      connectionId: selectedConnectionId,
+      sql: sqlToOptimize,
+      includeExecutionPlan: true,
+    };
+    setLastOptimizationRequest(request);
+    await executeOptimization(request);
+  };
+
+  // SQL安全审计
+  const handleAuditSQL = async () => {
+    if (!selectedConnectionId) {
+      message.warning('请先选择连接');
+      return;
+    }
+    if (!sql.trim()) {
+      message.warning('请输入SQL语句');
+      return;
+    }
+
+    const sqlToAudit = selectedSqlText && selectedSqlText.trim()
+      ? selectedSqlText.trim()
+      : sql.trim();
+
+    setAuditModalVisible(true);
+    
+    const payload: SQLAuditRequest = {
+      connectionId: selectedConnectionId,
+      sql: sqlToAudit,
+      userId: user?.id,
+      userRole: user?.role,
+    };
+    setLastAuditPayload(payload);
+    await executeAudit(payload);
+  };
+
+  // 查询结果分析处理函数
+  const handleAnalyzeQueryResult = async (queryResult: QueryResult, sql: string) => {
+    if (!selectedConnectionId) {
+      message.warning('请先选择连接');
+      return;
+    }
+    if (!queryResult || !queryResult.records || queryResult.records.length === 0) {
+      message.warning('没有可分析的数据');
+      return;
+    }
+
+    setAnalysisModalVisible(true);
+    
+    // 转换查询结果为ResultData格式
+    const columns = queryResult.records[0] ? Object.keys(queryResult.records[0]) : [];
+    const rows = queryResult.records.map(record => 
+      columns.map(col => record[col])
+    );
+  
+    const request: QueryAnalysisRequest = {
+      connectionId: selectedConnectionId,
+      sql: sql,
+      resultData: {
+        columns,
+        rows,
+        rowCount: queryResult.total,
+      },
+      analysisTypes: ['STATISTICS', 'ANOMALY_DETECTION', 'VISUALIZATION', 'INSIGHTS'],
+    };
+    setLastAnalysisPayload(request);
+    await executeAnalysis(request);
+  };
+
+  // 数据库洞察
+  const handleGenerateInsights = async () => {
+    if (!selectedConnectionId) {
+      message.warning('请先选择连接');
+      return;
+    }
+
+    setInsightsModalVisible(true);
+    
+    const payload: DatabaseInsightsRequest = {
+      connectionId: selectedConnectionId,
+      analysisTypes: ['RELATIONSHIPS', 'PATTERNS', 'BUSINESS_RULES', 'DATA_QUALITY'],
+    };
+    setLastInsightsPayload(payload);
+    await executeInsights(payload);
+  };
+
   // 生成优化的列定义
   const getColumns = (queryResult: QueryResult | null, tabKey: string) => {
     if (!queryResult?.records?.[0]) return [];
@@ -843,6 +1182,33 @@ const QueryEditor: React.FC = () => {
                 执行更新
               </Button>
             )}
+            <Button
+              icon={<ThunderboltOutlined />}
+              onClick={handleOptimizeSQL}
+              loading={optimizationLoading}
+              disabled={!selectedConnectionId || !sql.trim()}
+              title="AI SQL优化建议"
+            >
+              SQL优化
+            </Button>
+            <Button
+              icon={<SafetyCertificateOutlined />}
+              onClick={handleAuditSQL}
+              loading={auditLoading}
+              disabled={!selectedConnectionId || !sql.trim()}
+              title="SQL安全审计"
+            >
+              安全审计
+            </Button>
+            <Button
+              icon={<BulbOutlined />}
+              onClick={handleGenerateInsights}
+              loading={insightsLoading}
+              disabled={!selectedConnectionId}
+              title="生成数据库洞察"
+            >
+              数据洞察
+            </Button>
           </Space>
         </Space>
       </Card>
@@ -905,6 +1271,13 @@ const QueryEditor: React.FC = () => {
                         )}
                       </Space>
                       <Space style={{ float: 'right' }}>
+                        <Button
+                          icon={<BarChartOutlined />}
+                          onClick={() => handleAnalyzeQueryResult(queryResult, item.sql)}
+                          title="AI查询结果分析"
+                        >
+                          数据分析
+                        </Button>
                         <Select
                           mode="multiple"
                           placeholder="选择要显示的列..."
@@ -1033,6 +1406,826 @@ const QueryEditor: React.FC = () => {
                 </Form.Item>
               ))}
         </Form>
+      </Modal>
+
+      {/* SQL安全审计Modal */}
+      <Modal
+        title="SQL安全审计"
+        open={auditModalVisible}
+        onCancel={() => {
+          setAuditModalVisible(false);
+          setAuditResult(null);
+          setAuditError(null);
+          setLastAuditPayload(null);
+        }}
+        footer={[
+          <Button
+            key="close"
+            onClick={() => {
+              setAuditModalVisible(false);
+              setAuditResult(null);
+              setAuditError(null);
+              setLastAuditPayload(null);
+            }}
+          >
+            关闭
+          </Button>,
+        ]}
+        width={900}
+        style={{ top: 20 }}
+      >
+        {auditLoading ? (
+          <div style={{ textAlign: 'center', padding: '40px' }}>
+            <Space direction="vertical" size="large">
+              <div>正在进行SQL安全审计...</div>
+            </Space>
+          </div>
+        ) : auditResult ? (
+          <div style={{ maxHeight: '70vh', overflowY: 'auto' }}>
+            <Alert
+              message={
+                <Space wrap>
+                  <span>风险等级：</span>
+                  <Tag color={riskColorMap[auditResult.riskLevel || 'LOW'] || 'blue'}>
+                    {auditResult.riskLevel || '未知'}
+                  </Tag>
+                  <span>执行结果：</span>
+                  <Tag color={auditResult.allowed ? 'green' : 'red'}>
+                    {auditResult.allowed ? '允许执行' : '需阻断'}
+                  </Tag>
+                </Space>
+              }
+              description={auditResult.reason || '未检测到明显风险。'}
+              type={riskAlertTypeMap[auditResult.riskLevel || 'LOW'] || 'info'}
+              showIcon
+              style={{ marginBottom: 16 }}
+            />
+
+            {auditResult.summary && (
+              <Alert
+                message="审计总结"
+                description={auditResult.summary}
+                type="info"
+                showIcon
+                style={{ marginBottom: 16 }}
+              />
+            )}
+
+            {auditResult.issues && auditResult.issues.length > 0 ? (
+              <div style={{ marginBottom: 16 }}>
+                <Text strong style={{ fontSize: 16 }}>审计发现 ({auditResult.issues.length})</Text>
+                <List
+                  style={{ marginTop: 8 }}
+                  dataSource={auditResult.issues}
+                  renderItem={(item, index) => (
+                    <List.Item key={index}>
+                      <List.Item.Meta
+                        title={
+                          <Space wrap>
+                            <Tag color={riskColorMap[item.severity] || 'blue'}>{item.severity}</Tag>
+                            <Tag>{item.type}</Tag>
+                            <Text strong>{item.title}</Text>
+                          </Space>
+                        }
+                        description={
+                          <div>
+                            <div style={{ marginBottom: 8 }}>{item.description}</div>
+                            {item.location && (
+                              <Text type="secondary" style={{ display: 'block', marginBottom: 8 }}>
+                                位置：{item.location}
+                              </Text>
+                            )}
+                            {item.suggestion && (
+                              <Alert
+                                message="整改建议"
+                                description={item.suggestion}
+                                type="warning"
+                                showIcon
+                              />
+                            )}
+                          </div>
+                        }
+                      />
+                    </List.Item>
+                  )}
+                />
+              </div>
+            ) : (
+              <Alert
+                message="未检测到风险"
+                description="当前SQL未触发任何已知的安全风险。"
+                type="success"
+                showIcon
+              />
+            )}
+
+            {auditResult.recommendations && auditResult.recommendations.length > 0 && (
+              <div>
+                <Text strong style={{ fontSize: 16 }}>推荐措施</Text>
+                <List
+                  size="small"
+                  style={{ marginTop: 8 }}
+                  dataSource={auditResult.recommendations}
+                  renderItem={(item, index) => (
+                    <List.Item key={index}>
+                      <Space>
+                        <Tag color="blue">建议 {index + 1}</Tag>
+                        <Text>{item}</Text>
+                      </Space>
+                    </List.Item>
+                  )}
+                />
+              </div>
+            )}
+          </div>
+        ) : auditError ? (
+          <Result
+            status="error"
+            title="SQL审计失败"
+            subTitle={auditError}
+            extra={[
+              <Button
+                key="retry"
+                type="primary"
+                disabled={!lastAuditPayload}
+                loading={auditLoading}
+                onClick={() => lastAuditPayload && executeAudit(lastAuditPayload)}
+              >
+                重试
+              </Button>,
+            ]}
+          />
+        ) : (
+          <Result
+            status="info"
+            title="等待审计"
+            subTitle="请在SQL编辑器中选择SQL语句后点击“安全审计”。"
+          />
+        )}
+      </Modal>
+
+      {/* 数据库洞察Modal */}
+      <Modal
+        title="数据库洞察"
+        open={insightsModalVisible}
+        onCancel={() => {
+          // 取消正在进行的请求
+          if (insightsAbortController) {
+            insightsAbortController.abort();
+            setInsightsAbortController(null);
+          }
+          setInsightsModalVisible(false);
+          setInsightsResult(null);
+          setInsightsError(null);
+          setInsightsProgress('');
+          setLastInsightsPayload(null);
+        }}
+        footer={[
+          <Button
+            key="close"
+            onClick={() => {
+              // 取消正在进行的请求
+              if (insightsAbortController) {
+                insightsAbortController.abort();
+                setInsightsAbortController(null);
+              }
+              setInsightsModalVisible(false);
+              setInsightsResult(null);
+              setInsightsError(null);
+              setInsightsProgress('');
+              setLastInsightsPayload(null);
+            }}
+          >
+            关闭
+          </Button>,
+        ]}
+        width={1000}
+        style={{ top: 20 }}
+      >
+        {insightsLoading ? (
+          <div style={{ textAlign: 'center', padding: '40px' }}>
+            <Space direction="vertical" size="large">
+              <Spin size="large" />
+              <div>
+                {insightsProgress || '正在生成数据库洞察...'}
+              </div>
+            </Space>
+          </div>
+        ) : insightsResult ? (
+          <div style={{ maxHeight: '70vh', overflowY: 'auto' }}>
+            <Collapse defaultActiveKey={['relationships', 'patterns', 'businessRules', 'dataQuality', 'aiInsights']}>
+              {insightsResult.relationships && insightsResult.relationships.length > 0 && (
+                <Panel header={`表关联洞察 (${insightsResult.relationships.length})`} key="relationships">
+                  <List
+                    dataSource={insightsResult.relationships}
+                    renderItem={(item, index) => (
+                      <List.Item key={index}>
+                        <Alert
+                          message={
+                            <Space wrap>
+                              <Text strong>{item.fromTable}</Text>
+                              <span>→</span>
+                              <Text strong>{item.toTable}</Text>
+                              <Tag color="purple">{item.type}</Tag>
+                              {item.confidence !== undefined && (
+                                <Tag color="gold">{Math.round((item.confidence || 0) * 100)}% 置信度</Tag>
+                              )}
+                            </Space>
+                          }
+                          description={item.description}
+                          type="info"
+                          showIcon
+                        />
+                      </List.Item>
+                    )}
+                  />
+                </Panel>
+              )}
+
+              {insightsResult.patterns && insightsResult.patterns.length > 0 && (
+                <Panel header={`数据模式 (${insightsResult.patterns.length})`} key="patterns">
+                  <List
+                    dataSource={insightsResult.patterns}
+                    renderItem={(item, index) => (
+                      <List.Item key={index}>
+                        <Card size="small" style={{ width: '100%' }}>
+                          <Space direction="vertical" style={{ width: '100%' }}>
+                            <Space>
+                              <Tag color="geekblue">{item.type}</Tag>
+                              <Text strong>{item.table}</Text>
+                              {item.column && <Text type="secondary">.{item.column}</Text>}
+                            </Space>
+                            <Text>{item.description}</Text>
+                          </Space>
+                        </Card>
+                      </List.Item>
+                    )}
+                  />
+                </Panel>
+              )}
+
+              {insightsResult.businessRules && insightsResult.businessRules.length > 0 && (
+                <Panel header={`业务规则建议 (${insightsResult.businessRules.length})`} key="businessRules">
+                  <List
+                    dataSource={insightsResult.businessRules}
+                    renderItem={(item, index) => (
+                      <List.Item key={index}>
+                        <Card size="small" style={{ width: '100%' }}>
+                          <Space direction="vertical" style={{ width: '100%' }}>
+                            <Space>
+                              <Tag color="green">规则</Tag>
+                              <Text strong>{item.rule}</Text>
+                              {item.confidence && (
+                                <Tag color="gold">{Math.round(item.confidence * 100)}% 置信度</Tag>
+                              )}
+                            </Space>
+                            {(item.table || item.column) && (
+                              <Text type="secondary">
+                                适用对象：{item.table}{item.column ? `.${item.column}` : ''}
+                              </Text>
+                            )}
+                            {item.reason && <Text type="secondary">{item.reason}</Text>}
+                          </Space>
+                        </Card>
+                      </List.Item>
+                    )}
+                  />
+                </Panel>
+              )}
+
+              {insightsResult.dataQuality && (
+                <Panel header="数据质量评估" key="dataQuality">
+                  <Descriptions bordered size="small" column={2}>
+                    <Descriptions.Item label="综合评分">
+                      <Tag color={insightsResult.dataQuality.overallScore && insightsResult.dataQuality.overallScore >= 0.8 ? 'green' : 'orange'}>
+                        {insightsResult.dataQuality.overallScore ?? '--'}
+                      </Tag>
+                    </Descriptions.Item>
+                    <Descriptions.Item label="建议数量">
+                      {insightsResult.dataQuality.recommendations?.length || 0}
+                    </Descriptions.Item>
+                  </Descriptions>
+                  {insightsResult.dataQuality.issues && insightsResult.dataQuality.issues.length > 0 && (
+                    <List
+                      style={{ marginTop: 12 }}
+                      dataSource={insightsResult.dataQuality.issues}
+                      renderItem={(item, index) => (
+                        <List.Item key={index}>
+                          <Alert
+                            message={
+                              <Space wrap>
+                                <Tag color={riskColorMap[item.severity || 'MEDIUM'] || 'orange'}>
+                                  {item.severity || 'MEDIUM'}
+                                </Tag>
+                                <Text strong>
+                                  {item.table}{item.column ? `.${item.column}` : ''}
+                                </Text>
+                              </Space>
+                            }
+                            description={item.issue}
+                            type="warning"
+                            showIcon
+                          />
+                        </List.Item>
+                      )}
+                    />
+                  )}
+                  {insightsResult.dataQuality.recommendations && (
+                    <List
+                      size="small"
+                      style={{ marginTop: 12 }}
+                      dataSource={insightsResult.dataQuality.recommendations}
+                      renderItem={(item, index) => (
+                        <List.Item key={index}>
+                          <Space>
+                            <Tag color="blue">建议 {index + 1}</Tag>
+                            <Text>{item}</Text>
+                          </Space>
+                        </List.Item>
+                      )}
+                    />
+                  )}
+                </Panel>
+              )}
+
+              {insightsResult.aiInsights && insightsResult.aiInsights.length > 0 && (
+                <Panel header={`AI洞察 (${insightsResult.aiInsights.length})`} key="aiInsights">
+                  <List
+                    dataSource={insightsResult.aiInsights}
+                    renderItem={(item, index) => (
+                      <List.Item key={index}>
+                        <Alert
+                          message={`洞察 ${index + 1}`}
+                          description={item}
+                          type="info"
+                          showIcon
+                        />
+                      </List.Item>
+                    )}
+                  />
+                </Panel>
+              )}
+            </Collapse>
+          </div>
+        ) : insightsError ? (
+          <Result
+            status="error"
+            title="数据库洞察生成失败"
+            subTitle={insightsError}
+            extra={[
+              <Button
+                key="retry"
+                type="primary"
+                disabled={!lastInsightsPayload}
+                loading={insightsLoading}
+                onClick={() => lastInsightsPayload && executeInsights(lastInsightsPayload)}
+              >
+                重试
+              </Button>,
+            ]}
+          />
+        ) : (
+          <Result
+            status="info"
+            title="暂无洞察"
+            subTitle="点击“数据洞察”即可生成结构关系与质量报告。"
+          />
+        )}
+      </Modal>
+
+      {/* SQL优化Modal */}
+      <Modal
+        title="SQL优化建议"
+        open={optimizationModalVisible}
+        onCancel={() => {
+          setOptimizationModalVisible(false);
+          setOptimizationResult(null);
+          setOptimizationError(null);
+          setLastOptimizationRequest(null);
+        }}
+        footer={[
+          <Button key="close" onClick={() => {
+            setOptimizationModalVisible(false);
+            setOptimizationResult(null);
+            setOptimizationError(null);
+            setLastOptimizationRequest(null);
+          }}>
+            关闭
+          </Button>,
+          optimizationResult?.optimizedSql && (
+            <Button
+              key="apply"
+              type="primary"
+              onClick={() => {
+                if (optimizationResult?.optimizedSql) {
+                  setSql(optimizationResult.optimizedSql);
+                  setOptimizationModalVisible(false);
+                  message.success('已应用优化后的SQL');
+                }
+              }}
+            >
+              应用优化SQL
+            </Button>
+          ),
+        ]}
+        width={900}
+        style={{ top: 20 }}
+      >
+        {optimizationLoading ? (
+          <div style={{ textAlign: 'center', padding: '40px' }}>
+            <Space direction="vertical" size="large">
+              <div>正在分析SQL并生成优化建议...</div>
+            </Space>
+          </div>
+        ) : optimizationResult ? (
+          <div style={{ maxHeight: '70vh', overflowY: 'auto' }}>
+            {/* 性能评估 */}
+            {optimizationResult.estimatedPerformance && (
+              <Alert
+                message="性能评估"
+                description={
+                  <Descriptions column={1} size="small" bordered>
+                    {optimizationResult.estimatedPerformance.currentCost && (
+                      <Descriptions.Item label="当前成本">
+                        {optimizationResult.estimatedPerformance.currentCost}
+                      </Descriptions.Item>
+                    )}
+                    {optimizationResult.estimatedPerformance.optimizedCost && (
+                      <Descriptions.Item label="优化后成本">
+                        {optimizationResult.estimatedPerformance.optimizedCost}
+                      </Descriptions.Item>
+                    )}
+                    {optimizationResult.estimatedPerformance.improvement && (
+                      <Descriptions.Item label="性能提升">
+                        <Text type="success" strong>
+                          {optimizationResult.estimatedPerformance.improvement}
+                        </Text>
+                      </Descriptions.Item>
+                    )}
+                  </Descriptions>
+                }
+                type="info"
+                showIcon
+                style={{ marginBottom: 16 }}
+              />
+            )}
+
+            {/* 优化建议 */}
+            {optimizationResult.optimizationSuggestions && optimizationResult.optimizationSuggestions.length > 0 && (
+              <div style={{ marginBottom: 16 }}>
+                <Text strong style={{ fontSize: 16 }}>优化建议 ({optimizationResult.optimizationSuggestions.length})</Text>
+                <List
+                  dataSource={optimizationResult.optimizationSuggestions}
+                  renderItem={(item, index) => {
+                    const severityColor = item.severity === 'HIGH' ? 'red' : item.severity === 'MEDIUM' ? 'orange' : 'blue';
+                    return (
+                      <List.Item key={index}>
+                        <List.Item.Meta
+                          title={
+                            <Space>
+                              <Tag color={severityColor}>{item.severity}</Tag>
+                              <Tag>{item.type}</Tag>
+                              <Text strong>{item.title}</Text>
+                            </Space>
+                          }
+                          description={
+                            <div>
+                              <div style={{ marginBottom: 8 }}>{item.description}</div>
+                              {item.location && (
+                                <div style={{ marginBottom: 8 }}>
+                                  <Text type="secondary">位置: {item.location}</Text>
+                                </div>
+                              )}
+                              {item.impact && (
+                                <div style={{ marginBottom: 8 }}>
+                                  <Text type="secondary">影响: {item.impact}</Text>
+                                </div>
+                              )}
+                              {item.suggestedIndex && (
+                                <Alert
+                                  message="建议创建索引"
+                                  description={
+                                    <Text code style={{ fontSize: 12 }}>
+                                      {item.suggestedIndex}
+                                    </Text>
+                                  }
+                                  type="warning"
+                                  showIcon
+                                  style={{ marginTop: 8 }}
+                                />
+                              )}
+                              {item.suggestedSql && (
+                                <Alert
+                                  message="建议的SQL"
+                                  description={
+                                    <Text code style={{ fontSize: 12, whiteSpace: 'pre-wrap' }}>
+                                      {item.suggestedSql}
+                                    </Text>
+                                  }
+                                  type="info"
+                                  showIcon
+                                  style={{ marginTop: 8 }}
+                                />
+                              )}
+                            </div>
+                          }
+                        />
+                      </List.Item>
+                    );
+                  }}
+                />
+              </div>
+            )}
+
+            {/* 执行计划分析 */}
+            {optimizationResult.executionPlanAnalysis && (
+              <div style={{ marginBottom: 16 }}>
+                <Text strong style={{ fontSize: 16 }}>执行计划分析</Text>
+                <Card size="small" style={{ marginTop: 8 }}>
+                  <Text style={{ whiteSpace: 'pre-wrap' }}>
+                    {optimizationResult.executionPlanAnalysis}
+                  </Text>
+                </Card>
+              </div>
+            )}
+
+            {/* 优化后的SQL */}
+            {optimizationResult.optimizedSql && (
+              <div>
+                <Text strong style={{ fontSize: 16 }}>优化后的SQL</Text>
+                <Card size="small" style={{ marginTop: 8 }}>
+                  <Text code style={{ whiteSpace: 'pre-wrap', fontSize: 12 }}>
+                    {optimizationResult.optimizedSql}
+                  </Text>
+                </Card>
+              </div>
+            )}
+
+            {!optimizationResult.optimizationSuggestions?.length && 
+             !optimizationResult.executionPlanAnalysis && 
+             !optimizationResult.optimizedSql && (
+              <Alert
+                message="暂无优化建议"
+                description="当前SQL已经是最优的，或者无法提供优化建议。"
+                type="success"
+                showIcon
+              />
+            )}
+          </div>
+        ) : optimizationError ? (
+          <Result
+            status="error"
+            title="SQL优化失败"
+            subTitle={optimizationError}
+            extra={[
+              <Button
+                key="retry"
+                type="primary"
+                disabled={!lastOptimizationRequest}
+                loading={optimizationLoading}
+                onClick={() => lastOptimizationRequest && executeOptimization(lastOptimizationRequest)}
+              >
+                重试
+              </Button>,
+            ]}
+          />
+        ) : (
+          <Result
+            status="info"
+            title="等待优化分析"
+            subTitle="选择SQL后点击“SQL优化”即可生成优化建议。"
+          />
+        )}
+      </Modal>
+
+      {/* 查询结果分析Modal */}
+      <Modal
+        title="查询结果分析"
+        open={analysisModalVisible}
+        onCancel={() => {
+          setAnalysisModalVisible(false);
+          setAnalysisResult(null);
+          setAnalysisError(null);
+          setLastAnalysisPayload(null);
+        }}
+        footer={[
+          <Button key="close" onClick={() => {
+            setAnalysisModalVisible(false);
+            setAnalysisResult(null);
+            setAnalysisError(null);
+            setLastAnalysisPayload(null);
+          }}>
+            关闭
+          </Button>,
+        ]}
+        width={1000}
+        style={{ top: 20 }}
+      >
+        {analysisLoading ? (
+          <div style={{ textAlign: 'center', padding: '40px' }}>
+            <Space direction="vertical" size="large">
+              <div>正在分析查询结果...</div>
+            </Space>
+          </div>
+        ) : analysisResult ? (
+          <div style={{ maxHeight: '70vh', overflowY: 'auto' }}>
+            <Collapse defaultActiveKey={['statistics', 'anomalies', 'visualization', 'insights']}>
+              {/* 统计信息 */}
+              {analysisResult.statistics && (
+                <Panel header="统计信息" key="statistics">
+                  <Descriptions column={1} bordered size="small">
+                    <Descriptions.Item label="总行数">
+                      {analysisResult.statistics.totalRows}
+                    </Descriptions.Item>
+                  </Descriptions>
+                  
+                  {analysisResult.statistics.numericColumns && 
+                   Object.keys(analysisResult.statistics.numericColumns).length > 0 && (
+                    <div style={{ marginTop: 16 }}>
+                      <Text strong>数值列统计</Text>
+                      {Object.entries(analysisResult.statistics.numericColumns).map(([col, stats]) => (
+                        <Card key={col} size="small" style={{ marginTop: 8 }}>
+                          <Text strong>{col}</Text>
+                          <Descriptions column={2} size="small" style={{ marginTop: 8 }}>
+                            {stats.mean !== undefined && (
+                              <Descriptions.Item label="平均值">{stats.mean.toFixed(2)}</Descriptions.Item>
+                            )}
+                            {stats.median !== undefined && (
+                              <Descriptions.Item label="中位数">{stats.median.toFixed(2)}</Descriptions.Item>
+                            )}
+                            {stats.min !== undefined && (
+                              <Descriptions.Item label="最小值">{stats.min}</Descriptions.Item>
+                            )}
+                            {stats.max !== undefined && (
+                              <Descriptions.Item label="最大值">{stats.max}</Descriptions.Item>
+                            )}
+                            {stats.stdDev !== undefined && (
+                              <Descriptions.Item label="标准差">{stats.stdDev.toFixed(2)}</Descriptions.Item>
+                            )}
+                          </Descriptions>
+                        </Card>
+                      ))}
+                    </div>
+                  )}
+
+                  {analysisResult.statistics.categoricalColumns && 
+                   Object.keys(analysisResult.statistics.categoricalColumns).length > 0 && (
+                    <div style={{ marginTop: 16 }}>
+                      <Text strong>分类列统计</Text>
+                      {Object.entries(analysisResult.statistics.categoricalColumns).map(([col, stats]) => (
+                        <Card key={col} size="small" style={{ marginTop: 8 }}>
+                          <Text strong>{col}</Text>
+                          <Descriptions column={1} size="small" style={{ marginTop: 8 }}>
+                            {stats.uniqueCount !== undefined && (
+                              <Descriptions.Item label="唯一值数量">{stats.uniqueCount}</Descriptions.Item>
+                            )}
+                            {stats.topValues && stats.topValues.length > 0 && (
+                              <Descriptions.Item label="最频繁值">
+                                <List
+                                  size="small"
+                                  dataSource={stats.topValues.slice(0, 5)}
+                                  renderItem={(item) => (
+                                    <List.Item>
+                                      <Space>
+                                        <Text>{String(item.value)}</Text>
+                                        <Text type="secondary">({item.count} 次)</Text>
+                                      </Space>
+                                    </List.Item>
+                                  )}
+                                />
+                              </Descriptions.Item>
+                            )}
+                          </Descriptions>
+                        </Card>
+                      ))}
+                    </div>
+                  )}
+                </Panel>
+              )}
+
+              {/* 异常检测 */}
+              {analysisResult.anomalies && analysisResult.anomalies.length > 0 && (
+                <Panel header={`异常检测 (${analysisResult.anomalies.length})`} key="anomalies">
+                  <List
+                    dataSource={analysisResult.anomalies}
+                    renderItem={(item) => {
+                      const typeColor = item.type === 'OUTLIER' ? 'red' : item.type === 'MISSING' ? 'orange' : 'blue';
+                      return (
+                        <List.Item>
+                          <Alert
+                            message={
+                              <Space>
+                                <Tag color={typeColor}>{item.type}</Tag>
+                                <Text strong>{item.column}</Text>
+                                {item.rowIndex !== undefined && (
+                                  <Text type="secondary">(行 {item.rowIndex + 1})</Text>
+                                )}
+                              </Space>
+                            }
+                            description={item.description}
+                            type={item.type === 'OUTLIER' ? 'error' : item.type === 'MISSING' ? 'warning' : 'info'}
+                            showIcon
+                          />
+                        </List.Item>
+                      );
+                    }}
+                  />
+                </Panel>
+              )}
+
+              {/* 可视化建议 */}
+              {analysisResult.visualizationSuggestions && analysisResult.visualizationSuggestions.length > 0 && (
+                <Panel header={`可视化建议 (${analysisResult.visualizationSuggestions.length})`} key="visualization">
+                  <List
+                    dataSource={analysisResult.visualizationSuggestions}
+                    renderItem={(item) => {
+                      const typeMap: Record<string, string> = {
+                        'LINE_CHART': '折线图',
+                        'BAR_CHART': '柱状图',
+                        'PIE_CHART': '饼图',
+                        'SCATTER_PLOT': '散点图',
+                      };
+                      return (
+                        <List.Item>
+                          <Card size="small" style={{ width: '100%' }}>
+                            <Space direction="vertical" style={{ width: '100%' }}>
+                              <Space>
+                                <Tag color="blue">{typeMap[item.type] || item.type}</Tag>
+                                <Text strong>{item.title}</Text>
+                              </Space>
+                              <Text type="secondary">{item.description}</Text>
+                              {(item.xAxis || item.yAxis || item.category) && (
+                                <Descriptions column={1} size="small">
+                                  {item.xAxis && <Descriptions.Item label="X轴">{item.xAxis}</Descriptions.Item>}
+                                  {item.yAxis && <Descriptions.Item label="Y轴">{item.yAxis}</Descriptions.Item>}
+                                  {item.category && <Descriptions.Item label="分类">{item.category}</Descriptions.Item>}
+                                </Descriptions>
+                              )}
+                            </Space>
+                          </Card>
+                        </List.Item>
+                      );
+                    }}
+                  />
+                </Panel>
+              )}
+
+              {/* 数据洞察 */}
+              {analysisResult.insights && analysisResult.insights.length > 0 && (
+                <Panel header={`数据洞察 (${analysisResult.insights.length})`} key="insights">
+                  <List
+                    dataSource={analysisResult.insights}
+                    renderItem={(item, index) => (
+                      <List.Item>
+                        <Alert
+                          message={`洞察 ${index + 1}`}
+                          description={item}
+                          type="info"
+                          showIcon
+                        />
+                      </List.Item>
+                    )}
+                  />
+                </Panel>
+              )}
+            </Collapse>
+
+            {!analysisResult.statistics && 
+             (!analysisResult.anomalies || analysisResult.anomalies.length === 0) &&
+             (!analysisResult.visualizationSuggestions || analysisResult.visualizationSuggestions.length === 0) &&
+             (!analysisResult.insights || analysisResult.insights.length === 0) && (
+              <Alert
+                message="暂无分析结果"
+                description="无法对当前查询结果进行分析。"
+                type="warning"
+                showIcon
+              />
+            )}
+          </div>
+        ) : analysisError ? (
+          <Result
+            status="error"
+            title="查询结果分析失败"
+            subTitle={analysisError}
+            extra={[
+              <Button
+                key="retry"
+                type="primary"
+                disabled={!lastAnalysisPayload}
+                loading={analysisLoading}
+                onClick={() => lastAnalysisPayload && executeAnalysis(lastAnalysisPayload)}
+              >
+                重试
+              </Button>,
+            ]}
+          />
+        ) : (
+          <Result
+            status="info"
+            title="等待分析"
+            subTitle="执行SQL查询后点击“数据分析”按钮即可生成洞察。"
+          />
+        )}
       </Modal>
     </div>
   );

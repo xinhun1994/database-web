@@ -1,6 +1,6 @@
 // SQL 自动补全服务
 import api from './api';
-import { ConnectionConfig } from '../types';
+import { ConnectionConfig, AISuggestion } from '../types';
 
 // 数据库关键字列表
 const SQL_KEYWORDS: Record<string, string[]> = {
@@ -211,5 +211,29 @@ export const getAllCompletions = async (
       return columns;
     },
   };
+};
+
+// 获取AI智能补全建议
+export const getAISuggestions = async (
+  connectionId: number,
+  context: string,
+  position: { line: number; column: number },
+  fullSql?: string
+): Promise<AISuggestion[]> => {
+  if (!connectionId || !context.trim()) {
+    return [];
+  }
+  try {
+    const response = await api.post('/ai/sql/autocomplete', {
+      connectionId,
+      context,
+      position,
+      fullSql,
+    });
+    return response.data?.suggestions || [];
+  } catch (error) {
+    console.error('获取AI补全建议失败:', error);
+    return [];
+  }
 };
 

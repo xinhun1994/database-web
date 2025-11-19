@@ -10,6 +10,7 @@ import {
   UserOutlined,
   LogoutOutlined,
   LockOutlined,
+  RobotOutlined,
 } from '@ant-design/icons';
 import { useAuth } from '../contexts/AuthContext';
 import api from '../utils/api';
@@ -47,6 +48,11 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
       key: '/query-history',
       icon: <HistoryOutlined />,
       label: <Link to="/query-history">执行记录</Link>,
+    },
+    {
+      key: '/ai-chat',
+      icon: <RobotOutlined />,
+      label: <Link to="/ai-chat">AI 智能问答</Link>,
     },
     ...(hasRole('ADMIN') ? [{
       key: '/user',

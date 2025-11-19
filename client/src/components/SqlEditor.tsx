@@ -4,7 +4,7 @@ import * as monaco from 'monaco-editor';
 import { Button, message, Space } from 'antd';
 import { BgColorsOutlined } from '@ant-design/icons';
 import { ConnectionConfig } from '../types';
-import { getAllCompletions, parseTableName, getKeywords } from '../utils/sqlAutocomplete';
+import { getAllCompletions, parseTableName, getKeywords, getAISuggestions } from '../utils/sqlAutocomplete';
 import { beautifySql } from '../utils/sqlFormatter';
 
 interface SqlEditorProps {
@@ -50,6 +50,52 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
     views: [],
     getColumns: async () => [],
   });
+  const debounceTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const pendingCompletionRef = useRef<{
+    resolve: (value: any) => void;
+    reject: (error: any) => void;
+    model: monaco.editor.ITextModel;
+    position: monaco.Position;
+  } | null>(null);
+  const connectionIdRef = useRef<number | undefined>(connectionId);
+  const initialValueRef = useRef(value || '');
+
+  useEffect(() => {
+    connectionIdRef.current = connectionId;
+  }, [connectionId]);
+
+  // 同步外部 value 变更（例如 AI 优化结果、历史记录回填）
+  useEffect(() => {
+    if (!editorRef.current) {
+      return;
+    }
+    const editor = editorRef.current;
+    const currentValue = editor.getValue();
+    const nextValue = value ?? '';
+
+    if (currentValue === nextValue) {
+      return;
+    }
+
+    const model = editor.getModel();
+    if (!model) {
+      editor.setValue(nextValue);
+      return;
+    }
+
+    editor.pushUndoStop();
+    editor.executeEdits('external-value-sync', [
+      {
+        range: model.getFullModelRange(),
+        text: nextValue,
+      },
+    ]);
+    editor.pushUndoStop();
+
+    const lastLine = model.getLineCount();
+    const lastColumn = model.getLineMaxColumn(lastLine);
+    editor.setPosition({ lineNumber: lastLine, column: lastColumn });
+  }, [value]);
 
   // 加载补全数据
   useEffect(() => {
@@ -77,94 +123,187 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
     editorRef.current = editor;
     monacoRef.current = monaco;
 
-    // 注册自动补全提供者
+    // 实际的补全逻辑
+    const mapKind = (kind?: string) => {
+      if (!kind) {
+        return monaco.languages.CompletionItemKind.Snippet;
+      }
+      switch (kind.toUpperCase()) {
+        case 'TABLE':
+          return monaco.languages.CompletionItemKind.Class;
+        case 'COLUMN':
+          return monaco.languages.CompletionItemKind.Field;
+        case 'KEYWORD':
+          return monaco.languages.CompletionItemKind.Keyword;
+        case 'FUNCTION':
+          return monaco.languages.CompletionItemKind.Function;
+        default:
+          return monaco.languages.CompletionItemKind.Snippet;
+      }
+    };
+
+    const generateCompletions = async (
+      model: monaco.editor.ITextModel,
+      position: monaco.Position
+    ): Promise<monaco.languages.CompletionList> => {
+      const word = model.getWordUntilPosition(position);
+      const range = {
+        startLineNumber: position.lineNumber,
+        endColumn: word.endColumn,
+        startColumn: word.startColumn,
+        endLineNumber: position.lineNumber,
+      };
+
+      const textUntilPosition = model.getValueInRange({
+        startLineNumber: 1,
+        startColumn: 1,
+        endLineNumber: position.lineNumber,
+        endColumn: position.column,
+      });
+
+      const offset = model.getOffsetAt(position);
+      const suggestions: monaco.languages.CompletionItem[] = [];
+
+      // 使用 ref 获取最新的补全数据
+      const currentCompletions = completionsRef.current;
+
+      // 添加关键字补全
+      currentCompletions.keywords.forEach((keyword) => {
+        if (keyword.toLowerCase().startsWith(word.word.toLowerCase()) || word.word === '') {
+          suggestions.push({
+            label: keyword,
+            kind: monaco.languages.CompletionItemKind.Keyword,
+            insertText: keyword,
+            range,
+            detail: 'SQL 关键字',
+          });
+        }
+      });
+
+      // 添加表名补全
+      currentCompletions.tables.forEach((table) => {
+        if (table.toLowerCase().includes(word.word.toLowerCase()) || word.word === '') {
+          suggestions.push({
+            label: table,
+            kind: monaco.languages.CompletionItemKind.Class,
+            insertText: table,
+            range,
+            detail: '表',
+            documentation: `表: ${table}`,
+          });
+        }
+      });
+
+      // 添加视图名补全
+      currentCompletions.views.forEach((view) => {
+        if (view.toLowerCase().includes(word.word.toLowerCase()) || word.word === '') {
+          suggestions.push({
+            label: view,
+            kind: monaco.languages.CompletionItemKind.Interface,
+            insertText: view,
+            range,
+            detail: '视图',
+            documentation: `视图: ${view}`,
+          });
+        }
+      });
+
+      // 尝试获取字段名补全
+      const tableName = parseTableName(textUntilPosition, offset);
+      if (tableName) {
+        try {
+          const columns = await currentCompletions.getColumns(tableName);
+          columns.forEach((column) => {
+            if (column.toLowerCase().includes(word.word.toLowerCase()) || word.word === '') {
+              suggestions.push({
+                label: column,
+                kind: monaco.languages.CompletionItemKind.Field,
+                insertText: column,
+                range,
+                detail: `字段 (${tableName})`,
+                documentation: `字段: ${column} (来自表 ${tableName})`,
+              });
+            }
+          });
+        } catch (error) {
+          console.error('获取字段列表失败:', error);
+        }
+      }
+
+      // AI智能补全建议
+      if (connectionIdRef.current) {
+        try {
+          const aiSuggestions = await getAISuggestions(
+            connectionIdRef.current,
+            textUntilPosition,
+            { line: position.lineNumber, column: position.column },
+            model.getValue()
+          );
+          aiSuggestions.forEach((item) => {
+            if (!item.label || !item.insertText) {
+              return;
+            }
+            suggestions.push({
+              label: item.label,
+              insertText: item.insertText,
+              kind: mapKind(item.kind),
+              range,
+              detail: item.detail || 'AI补全',
+              documentation: item.documentation,
+            });
+          });
+        } catch (error) {
+          console.error('AI补全失败:', error);
+        }
+      }
+
+      return { suggestions };
+    };
+
+    // 注册自动补全提供者（带防抖）
     const disposable = monaco.languages.registerCompletionItemProvider('sql', {
       provideCompletionItems: async (model, position) => {
-        const word = model.getWordUntilPosition(position);
-        const range = {
-          startLineNumber: position.lineNumber,
-          endColumn: word.endColumn,
-          startColumn: word.startColumn,
-          endLineNumber: position.lineNumber,
-        };
-
-        const textUntilPosition = model.getValueInRange({
-          startLineNumber: 1,
-          startColumn: 1,
-          endLineNumber: position.lineNumber,
-          endColumn: position.column,
-        });
-
-        const offset = model.getOffsetAt(position);
-        const suggestions: monaco.languages.CompletionItem[] = [];
-
-        // 使用 ref 获取最新的补全数据
-        const currentCompletions = completionsRef.current;
-
-        // 添加关键字补全
-        currentCompletions.keywords.forEach((keyword) => {
-          if (keyword.toLowerCase().startsWith(word.word.toLowerCase()) || word.word === '') {
-            suggestions.push({
-              label: keyword,
-              kind: monaco.languages.CompletionItemKind.Keyword,
-              insertText: keyword,
-              range,
-              detail: 'SQL 关键字',
-            });
-          }
-        });
-
-        // 添加表名补全
-        currentCompletions.tables.forEach((table) => {
-          if (table.toLowerCase().includes(word.word.toLowerCase()) || word.word === '') {
-            suggestions.push({
-              label: table,
-              kind: monaco.languages.CompletionItemKind.Class,
-              insertText: table,
-              range,
-              detail: '表',
-              documentation: `表: ${table}`,
-            });
-          }
-        });
-
-        // 添加视图名补全
-        currentCompletions.views.forEach((view) => {
-          if (view.toLowerCase().includes(word.word.toLowerCase()) || word.word === '') {
-            suggestions.push({
-              label: view,
-              kind: monaco.languages.CompletionItemKind.Interface,
-              insertText: view,
-              range,
-              detail: '视图',
-              documentation: `视图: ${view}`,
-            });
-          }
-        });
-
-        // 尝试获取字段名补全
-        const tableName = parseTableName(textUntilPosition, offset);
-        if (tableName) {
-          try {
-            const columns = await currentCompletions.getColumns(tableName);
-            columns.forEach((column) => {
-              if (column.toLowerCase().includes(word.word.toLowerCase()) || word.word === '') {
-                suggestions.push({
-                  label: column,
-                  kind: monaco.languages.CompletionItemKind.Field,
-                  insertText: column,
-                  range,
-                  detail: `字段 (${tableName})`,
-                  documentation: `字段: ${column} (来自表 ${tableName})`,
-                });
-              }
-            });
-          } catch (error) {
-            console.error('获取字段列表失败:', error);
+        // 清除之前的定时器
+        if (debounceTimerRef.current) {
+          clearTimeout(debounceTimerRef.current);
+          debounceTimerRef.current = null;
+          // 如果有待处理的补全请求，先解决它（返回空列表，避免显示错误）
+          if (pendingCompletionRef.current) {
+            pendingCompletionRef.current.resolve({ suggestions: [] });
+            pendingCompletionRef.current = null;
           }
         }
 
-        return { suggestions };
+        // 返回一个 Promise，在防抖延迟后解析
+        return new Promise((resolve, reject) => {
+          // 保存当前的 model 和 position，用于验证
+          const currentModel = model;
+          const currentPosition = position;
+          
+          pendingCompletionRef.current = { resolve, reject, model: currentModel, position: currentPosition };
+          
+          debounceTimerRef.current = setTimeout(async () => {
+            // 验证 model 和 position 是否仍然有效（用户可能已经移动了光标）
+            if (pendingCompletionRef.current && 
+                pendingCompletionRef.current.model === currentModel &&
+                pendingCompletionRef.current.position.lineNumber === currentPosition.lineNumber &&
+                pendingCompletionRef.current.position.column === currentPosition.column) {
+              try {
+                const result = await generateCompletions(currentModel, currentPosition);
+                pendingCompletionRef.current.resolve(result);
+                pendingCompletionRef.current = null;
+              } catch (error) {
+                // 出错时返回空列表而不是拒绝 Promise，避免显示错误
+                console.error('生成补全建议时出错:', error);
+                if (pendingCompletionRef.current) {
+                  pendingCompletionRef.current.resolve({ suggestions: [] });
+                  pendingCompletionRef.current = null;
+                }
+              }
+            }
+            debounceTimerRef.current = null;
+          }, 1500); // 1.5秒延迟
+        });
       },
       triggerCharacters: ['.', ' '],
     });
@@ -208,6 +347,17 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
   // 清理函数
   useEffect(() => {
     return () => {
+      // 清除防抖定时器
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      // 清理待处理的补全请求
+      if (pendingCompletionRef.current) {
+        pendingCompletionRef.current.resolve({ suggestions: [] });
+        pendingCompletionRef.current = null;
+      }
+      // 清理编辑器资源
       if (editorRef.current) {
         const disposables = (editorRef.current as any).__disposables;
         if (disposables) {
@@ -280,7 +430,7 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
       <Editor
         height={height}
         defaultLanguage="sql"
-        value={value}
+        defaultValue={initialValueRef.current}
         onChange={(val) => onChange(val || '')}
         onMount={handleEditorDidMount}
         options={{

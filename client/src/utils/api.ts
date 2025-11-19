@@ -5,7 +5,8 @@ const API_BASE_URL = '/api';
 
 const api = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 30000,
+  // AI相关接口（如SQL审计）需要长时间等待模型输出，将超时时间提升到120秒以避免前端过早中断。
+  timeout: 120000,
   headers: {
     'Content-Type': 'application/json',
   },

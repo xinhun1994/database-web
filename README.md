@@ -42,7 +42,7 @@
 ## 技术栈
 
 ### 后端
-- **语言**: Java 8
+- **语言**: Java 21
 - **框架**: Spring Boot 2.7.18
 - **ORM**: Spring Data JPA, Hibernate
 - **安全**: Spring Security, JWT
@@ -67,7 +67,7 @@
 
 ### 环境要求
 
-- JDK 1.8+
+- JDK 21
 - Maven 3.6+
 - Node.js 18+ (用于构建前端，打包时会自动下载)
 
@@ -90,7 +90,7 @@ mvn spring-boot:run
 **方式一：使用打包脚本（推荐）**
 
 ```bash
-# Linux/Mac
+# Linux/Mac（需要已安装JDK 21，并在必要时设置 JDK21_PATH 指向对应路径）
 ./package.sh
 
 # Windows
@@ -104,19 +104,19 @@ package.bat
 mvn clean package -DskipTests
 ```
 
-打包完成后，可执行JAR文件位于：`target/database-web-1.0.0.jar`
+打包完成后，可执行JAR文件位于：`target/database-web-1.0.1.jar`
 
 **运行JAR文件**
 
 ```bash
 # 直接运行
-java -jar target/database-web-1.0.0.jar
+java -jar target/database-web-1.0.1.jar
 
 # 指定端口运行
-java -jar target/database-web-1.0.0.jar --server.port=8080
+java -jar target/database-web-1.0.1.jar --server.port=8080
 
 # 指定配置文件运行
-java -jar target/database-web-1.0.0.jar --spring.config.location=application.yml
+java -jar target/database-web-1.0.1.jar --spring.config.location=application.yml
 ```
 
 项目启动后，访问地址：
@@ -319,7 +319,7 @@ export JWT_SECRET=your-secret-key
 
 3. **运行应用**
    ```bash
-   java -jar target/database-web-1.0.0.jar
+   java -jar target/database-web-1.0.1.jar
    ```
 
 4. **使用systemd管理（Linux）**
@@ -333,7 +333,7 @@ export JWT_SECRET=your-secret-key
    Type=simple
    User=your-user
    WorkingDirectory=/path/to/database-web
-   ExecStart=/usr/bin/java -jar /path/to/database-web/target/database-web-1.0.0.jar
+   ExecStart=/usr/bin/java -jar /path/to/database-web/target/database-web-1.0.1.jar
    Restart=always
 
    [Install]

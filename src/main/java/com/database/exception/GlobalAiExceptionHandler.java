@@ -1,0 +1,69 @@
+package com.database.exception;
+
+import com.database.common.Result;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.ResponseEntity;
+import org.springframework.validation.FieldError;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+import javax.validation.ConstraintViolationException;
+import java.util.stream.Collectors;
+
+/**
+ * 全局异常处理，统一返回Result结构
+ */
+@RestControllerAdvice(basePackages = "com.database")
+@Slf4j
+public class GlobalAiExceptionHandler {
+    
+    @ExceptionHandler(AiServiceException.class)
+    public ResponseEntity<Result<Void>> handleAiServiceException(AiServiceException ex) {
+        log.warn("AI业务异常: {}", ex.getMessage());
+        Result<Void> body = Result.error(ex.getStatusCode(), ex.getMessage());
+        return ResponseEntity.status(ex.getStatusCode()).body(body);
+    }
+    
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ResponseEntity<Result<Void>> handleValidationException(MethodArgumentNotValidException ex) {
+        String message = ex.getBindingResult()
+                .getFieldErrors()
+                .stream()
+                .map(this::formatFieldError)
+                .collect(Collectors.joining("; "));
+        if (message.isEmpty()) {
+            message = "请求参数不合法";
+        }
+        Result<Void> body = Result.error(400, message);
+        return ResponseEntity.badRequest().body(body);
+    }
+    
+    @ExceptionHandler(ConstraintViolationException.class)
+    public ResponseEntity<Result<Void>> handleConstraintViolationException(ConstraintViolationException ex) {
+        String message = ex.getConstraintViolations()
+                .stream()
+                .map(violation -> violation.getPropertyPath() + " " + violation.getMessage())
+                .collect(Collectors.joining("; "));
+        Result<Void> body = Result.error(400, message);
+        return ResponseEntity.badRequest().body(body);
+    }
+    
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<Result<Void>> handleIllegalArgumentException(IllegalArgumentException ex) {
+        Result<Void> body = Result.error(400, ex.getMessage());
+        return ResponseEntity.badRequest().body(body);
+    }
+    
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<Result<Void>> handleGenericException(Exception ex) {
+        log.error("系统异常", ex);
+        Result<Void> body = Result.error(500, "系统繁忙，请稍后重试");
+        return ResponseEntity.status(500).body(body);
+    }
+    
+    private String formatFieldError(FieldError error) {
+        return String.format("%s %s", error.getField(), error.getDefaultMessage());
+    }
+}
+
