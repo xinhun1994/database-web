@@ -84,10 +84,8 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
     const checkGlobalMonaco = () => {
       if ((window as any).monaco && !globalMonacoRef.current) {
         globalMonacoRef.current = (window as any).monaco;
-        console.info('[monaco] 检测到全局 monaco，保存到 ref');
         // 如果 useMonaco 返回 null，使用直接创建方式
         if (!monacoInstance) {
-          console.info('[monaco] useMonaco 返回 null，将使用直接创建方式');
           setUseDirectMonaco(true);
         }
         forceUpdate(prev => prev + 1);
@@ -103,7 +101,6 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
   useEffect(() => {
     if (useDirectMonaco && globalMonacoRef.current && editorContainerRef.current && !editorRef.current) {
       const monaco = globalMonacoRef.current;
-      console.info('[monaco] 直接使用全局 monaco 创建 editor');
       
       try {
         const editor = monaco.editor.create(editorContainerRef.current, {
@@ -139,10 +136,8 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
         
         // 调用原来的 handleEditorDidMount 逻辑
         handleEditorDidMount(editor, monaco);
-        
-        console.info('[monaco] 直接创建 editor 成功');
       } catch (error) {
-        console.error('[monaco] 直接创建 editor 失败:', error);
+        // 静默处理错误
       }
     }
     
@@ -155,24 +150,13 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [useDirectMonaco]); // initialValueRef 是 ref，不会变化，不需要加入依赖
   
-  // 调试日志：确认组件渲染和 Monaco 状态
+  // 检查组件渲染和 Monaco 状态
   useEffect(() => {
     const checkMonaco = () => {
       const hasGlobalMonaco = !!(window as any).monaco;
-      const hasRequire = typeof (window as any).require === 'function';
-      console.info('[monaco] SqlEditor 组件已渲染', { 
-        monacoInstance: !!monacoInstance,
-        hasEditor: !!editorRef.current,
-        globalMonaco: hasGlobalMonaco,
-        globalRequire: hasRequire,
-        // 检查 @monaco-editor/react 的 loader 状态
-        loaderState: (window as any).__MONACO_LOADER_STATE__ || 'unknown'
-      });
       
       // 如果全局 monaco 存在但 useMonaco 返回 null，尝试手动触发
       if (hasGlobalMonaco && (window as any).monaco?.editor && !monacoInstance) {
-        console.warn('[monaco] 全局 monaco 存在但 useMonaco 返回 null，Editor 组件可能无法正常工作');
-        console.info('[monaco] 尝试手动触发 Editor 重新渲染...');
         // 强制组件重新渲染，让 Editor 有机会检测到 monaco
         forceUpdate(prev => prev + 1);
       }
@@ -182,7 +166,6 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
     
     // 监听 monaco-ready 事件
     const handleMonacoReady = () => {
-      console.info('[monaco] SqlEditor 收到 monaco-ready 事件，强制重新渲染');
       forceUpdate(prev => prev + 1);
     };
     window.addEventListener('monaco-ready', handleMonacoReady);
@@ -190,7 +173,6 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
     // 定期检查（作为后备方案）
     const interval = setInterval(() => {
       if ((window as any).monaco?.editor && !monacoInstance) {
-        console.info('[monaco] 通过定期检查发现 monaco 已就绪，强制重新渲染');
         forceUpdate(prev => prev + 1);
       }
     }, 1000);
@@ -294,7 +276,6 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
   const handleEditorDidMount: OnMount = useCallback((editor, monaco) => {
     // 添加错误处理，防止 [object Event] 错误
     try {
-      console.info('[monaco] SqlEditor onMount called');
       editorRef.current = editor;
       monacoRef.current = monaco;
 
@@ -525,11 +506,9 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
       // 静默处理 Monaco Editor 初始化错误
       const errorStr = String(error || '');
       if (errorStr.includes('[object Event]') || errorStr.includes('handleError')) {
-        console.warn('Monaco Editor 初始化错误已静默处理');
         return;
       }
-      // 其他错误正常抛出
-      console.error('Monaco Editor 初始化失败:', error);
+      // 其他错误静默处理
     }
   }, [onSelectionChange]);
 
@@ -624,10 +603,6 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
           height={height}
           defaultLanguage="sql"
           defaultValue={initialValueRef.current}
-          beforeMount={(monacoInstance) => {
-            const hasCreate = !!(monacoInstance as any)?.editor?.create;
-            console.info('[monaco] SqlEditor beforeMount', { hasCreate, monacoInstance: !!monacoInstance });
-          }}
           onChange={(val) => onChange(val || '')}
           onMount={handleEditorDidMount}
           onValidate={(markers) => {

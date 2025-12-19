@@ -15,7 +15,6 @@ if (typeof window !== 'undefined') {
     baseUrl: `${publicUrl}/monaco/`,
   };
 
-  console.info('[monaco] config start', { publicUrl });
   loader.config({
     paths: {
       vs: `${publicUrl}/monaco/vs`,
@@ -25,11 +24,9 @@ if (typeof window !== 'undefined') {
   // 立即初始化 loader，确保 @monaco-editor/react 的 useMonaco hook 能检测到
   // 注意：loader.init() 是幂等的，多次调用不会重复加载
   loader.init().then(() => {
-    console.info('[monaco] 预初始化完成');
     // 确保 monaco 暴露到全局，并且让 @monaco-editor/react 能够检测到
     if ((window as any).require) {
       (window as any).require(['vs/editor/editor.main'], (monaco: any) => {
-        console.info('[monaco] 预初始化：editor.main 已加载');
         // 确保 monaco 暴露到全局
         if (monaco && !(window as any).monaco) {
           (window as any).monaco = monaco;
@@ -49,65 +46,47 @@ if (typeof window !== 'undefined') {
       });
     }
   }).catch((err: any) => {
-    console.error('[monaco] 预初始化失败:', err);
+    // 预初始化失败，静默处理
   });
 
   // 提前初始化一次，便于在资源加载失败时能在控制台看到明确错误（否则可能一直停在“加载编辑器...”）
   loader
     .init()
     .then(() => {
-      console.info('[monaco] loader.init OK');
       // 检查 monaco 是否真正可用
       setTimeout(() => {
         const hasMonaco = !!(window as any).monaco;
         const hasRequire = typeof (window as any).require === 'function';
-        console.info('[monaco] 初始化后检查', { 
-          hasMonaco, 
-          hasRequire,
-          MonacoEnvironment: !!(window as any).MonacoEnvironment 
-        });
+        // 初始化后检查
         if (hasRequire) {
           try {
             (window as any).require(['vs/editor/editor.main'], (monaco: any) => {
-              console.info('[monaco] require vs/editor/editor.main 成功', { 
-                hasEditor: !!monaco?.editor,
-                hasLanguages: !!monaco?.languages,
-                monacoType: typeof monaco,
-                isMonacoObject: monaco && typeof monaco === 'object'
-              });
               // require 回调的 monaco 参数可能不是全局对象，需要从全局 require 获取
               // 或者直接从 window.monaco 获取（如果已经存在）
               const globalMonaco = (window as any).monaco || monaco;
               if (globalMonaco && globalMonaco.editor) {
                 (window as any).monaco = globalMonaco;
-                console.info('[monaco] 已将 monaco 暴露到全局 window.monaco', {
-                  hasEditor: !!globalMonaco.editor,
-                  hasLanguages: !!globalMonaco.languages
-                });
                 // 触发自定义事件，通知组件 monaco 已就绪
-                console.info('[monaco] 触发 monaco-ready 事件');
                 window.dispatchEvent(new CustomEvent('monaco-ready', { detail: { monaco: globalMonaco } }));
               } else {
                 // 如果还是没有，尝试从 require 的返回值获取
-                console.warn('[monaco] 无法获取 monaco 对象，尝试其他方式');
                 setTimeout(() => {
                   const checkMonaco = (window as any).monaco || (window as any).require?.('monaco-editor');
                   if (checkMonaco) {
                     (window as any).monaco = checkMonaco;
-                    console.info('[monaco] 通过延迟检查获取到 monaco');
                     window.dispatchEvent(new CustomEvent('monaco-ready'));
                   }
                 }, 200);
               }
             });
           } catch (e) {
-            console.error('[monaco] require vs/editor/editor.main 失败:', e);
+            // 静默处理错误
           }
         }
       }, 100);
     })
     .catch((err: any) => {
-      console.error('[monaco] loader.init FAILED（请检查 /monaco/vs/loader.js 和 /monaco/vs/editor/editor.main.js）:', err);
+      // 初始化失败，静默处理
     });
 }
 

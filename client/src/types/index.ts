@@ -434,3 +434,24 @@ export interface StatisticsQueryStreamMessage {
   result?: StatisticsQueryResult;
 }
 
+// 表导出相关类型定义
+export interface TableExportRequest {
+  tables: TableExportInfo[];
+}
+
+export interface TableExportInfo {
+  schema?: string;
+  tableName: string;
+}
+
+export interface TableExportProgressMessage {
+  type: 'progress' | 'complete' | 'error';
+  current?: number;
+  total?: number;
+  tableName?: string;
+  percentage?: number;
+  fileId?: string;
+  downloadUrl?: string;
+  message?: string;
+}
+

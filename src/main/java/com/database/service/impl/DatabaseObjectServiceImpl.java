@@ -7,8 +7,11 @@ import com.database.service.DatabaseObjectService;
 import com.database.util.ConnectionManager;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.poi.ss.usermodel.*;
+import org.apache.poi.xssf.streaming.SXSSFWorkbook;
 import org.springframework.stereotype.Service;
 
+import java.io.OutputStream;
 import java.sql.*;
 import java.util.*;
 
@@ -1373,6 +1376,178 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
             return message;
         }
         return "数据库连接失败: " + e.getClass().getSimpleName();
+    }
+    
+    @Override
+    public void exportTablesToExcelStream(Long connectionId, List<TableExportInfo> tables,
+                                          OutputStream outputStream, ProgressCallback progressCallback) {
+        ConnectionConfig config = repository.findById(connectionId)
+                .orElseThrow(() -> new RuntimeException("连接配置不存在"));
+        
+        DatabaseType dbType = DatabaseType.fromCode(config.getDatabaseType());
+        
+        if (dbType == DatabaseType.REDIS) {
+            throw new RuntimeException("Redis数据库不支持表结构导出");
+        }
+        
+        // 使用SXSSFWorkbook进行流式写入，避免内存溢出
+        // 在内存中只保留100行，超过的行会写入临时文件
+        try (SXSSFWorkbook workbook = new SXSSFWorkbook(100)) {
+            int total = tables.size();
+            int current = 0;
+            
+            for (TableExportInfo tableInfo : tables) {
+                current++;
+                String schema = tableInfo.getSchema();
+                String tableName = tableInfo.getTableName();
+                
+                try {
+                    // 获取表结构
+                    Map<String, Object> structure = getTableStructure(connectionId, schema, tableName);
+                    
+                    // 创建sheet，sheet名称使用表名（Excel sheet名称限制31个字符）
+                    String sheetName = tableName.length() > 31 ? tableName.substring(0, 31) : tableName;
+                    Sheet sheet = workbook.createSheet(sheetName);
+                    
+                    // 创建样式
+                    CellStyle headerStyle = workbook.createCellStyle();
+                    Font headerFont = workbook.createFont();
+                    headerFont.setBold(true);
+                    headerStyle.setFont(headerFont);
+                    headerStyle.setFillForegroundColor(IndexedColors.GREY_25_PERCENT.getIndex());
+                    headerStyle.setFillPattern(FillPatternType.SOLID_FOREGROUND);
+                    headerStyle.setAlignment(HorizontalAlignment.CENTER);
+                    headerStyle.setVerticalAlignment(VerticalAlignment.CENTER);
+                    headerStyle.setBorderBottom(BorderStyle.THIN);
+                    headerStyle.setBorderTop(BorderStyle.THIN);
+                    headerStyle.setBorderLeft(BorderStyle.THIN);
+                    headerStyle.setBorderRight(BorderStyle.THIN);
+                    
+                    CellStyle dataStyle = workbook.createCellStyle();
+                    dataStyle.setBorderBottom(BorderStyle.THIN);
+                    dataStyle.setBorderTop(BorderStyle.THIN);
+                    dataStyle.setBorderLeft(BorderStyle.THIN);
+                    dataStyle.setBorderRight(BorderStyle.THIN);
+                    dataStyle.setVerticalAlignment(VerticalAlignment.CENTER);
+                    
+                    // 创建表头
+                    Row headerRow = sheet.createRow(0);
+                    String[] headers = {"编号", "名称", "数据类型", "字段中文", "是否必填", "说明", "是否部标"};
+                    for (int i = 0; i < headers.length; i++) {
+                        Cell cell = headerRow.createCell(i);
+                        cell.setCellValue(headers[i]);
+                        cell.setCellStyle(headerStyle);
+                    }
+                    
+                    // 获取列信息
+                    @SuppressWarnings("unchecked")
+                    List<Map<String, Object>> columns = (List<Map<String, Object>>) structure.get("columns");
+                    
+                    if (columns != null && !columns.isEmpty()) {
+                        int rowNum = 1;
+                        int colNum = 1; // 编号从1开始
+                        
+                        for (Map<String, Object> column : columns) {
+                            Row row = sheet.createRow(rowNum);
+                            
+                            // 编号
+                            Cell cell0 = row.createCell(0);
+                            cell0.setCellValue(colNum);
+                            cell0.setCellStyle(dataStyle);
+                            
+                            // 名称（字段名）
+                            Cell cell1 = row.createCell(1);
+                            String columnName = (String) column.get("columnName");
+                            cell1.setCellValue(columnName != null ? columnName : "");
+                            cell1.setCellStyle(dataStyle);
+                            
+                            // 数据类型（typeName + columnSize）
+                            Cell cell2 = row.createCell(2);
+                            String typeName = (String) column.get("typeName");
+                            Integer columnSize = (Integer) column.get("columnSize");
+                            String dataType = formatDataType(typeName, columnSize);
+                            cell2.setCellValue(dataType);
+                            cell2.setCellStyle(dataStyle);
+                            
+                            // 字段中文（remarks/备注）
+                            Cell cell3 = row.createCell(3);
+                            String remarks = (String) column.get("remarks");
+                            cell3.setCellValue(remarks != null ? remarks : "");
+                            cell3.setCellStyle(dataStyle);
+                            
+                            // 是否必填（nullable: 0=必填/否，1=可空/是，所以显示为：nullable===0 ? '是' : '否'）
+                            Cell cell4 = row.createCell(4);
+                            Integer nullable = (Integer) column.get("nullable");
+                            String required = (nullable != null && nullable == 0) ? "是" : "否";
+                            cell4.setCellValue(required);
+                            cell4.setCellStyle(dataStyle);
+                            
+                            // 说明（remarks，如果为空则使用columnDef）
+                            Cell cell5 = row.createCell(5);
+                            String description = remarks;
+                            if (description == null || description.trim().isEmpty()) {
+                                description = (String) column.get("columnDef");
+                            }
+                            cell5.setCellValue(description != null ? description : "");
+                            cell5.setCellStyle(dataStyle);
+                            
+                            // 是否部标（留空）
+                            Cell cell6 = row.createCell(6);
+                            cell6.setCellValue("");
+                            cell6.setCellStyle(dataStyle);
+                            
+                            rowNum++;
+                            colNum++;
+                        }
+                        
+                        // 设置列宽
+                        sheet.setColumnWidth(0, 2000);  // 编号
+                        sheet.setColumnWidth(1, 4000);  // 名称
+                        sheet.setColumnWidth(2, 5000);  // 数据类型
+                        sheet.setColumnWidth(3, 4000);  // 字段中文
+                        sheet.setColumnWidth(4, 3000);  // 是否必填
+                        sheet.setColumnWidth(5, 6000);  // 说明
+                        sheet.setColumnWidth(6, 3000);  // 是否部标
+                    }
+                    
+                    // 推送进度
+                    if (progressCallback != null) {
+                        progressCallback.onProgress(current, total, tableName);
+                    }
+                    
+                } catch (Exception e) {
+                    log.error("导出表 {} 结构失败", tableName, e);
+                    // 即使某个表失败，也继续处理其他表
+                    if (progressCallback != null) {
+                        progressCallback.onProgress(current, total, tableName + " (失败: " + e.getMessage() + ")");
+                    }
+                }
+            }
+            
+            // 写入输出流
+            workbook.write(outputStream);
+            workbook.dispose(); // 清理临时文件
+            
+        } catch (Exception e) {
+            log.error("导出表结构到Excel失败", e);
+            throw new RuntimeException("导出表结构到Excel失败: " + e.getMessage());
+        }
+    }
+    
+    /**
+     * 格式化数据类型字符串
+     */
+    private String formatDataType(String typeName, Integer columnSize) {
+        if (typeName == null) {
+            return "";
+        }
+        
+        // 如果columnSize有效且大于0，添加到类型名称后面
+        if (columnSize != null && columnSize > 0) {
+            return typeName + "(" + columnSize + ")";
+        }
+        
+        return typeName;
     }
 }
 

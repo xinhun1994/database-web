@@ -11,10 +11,11 @@ import {
   Modal,
   Tag,
   Descriptions,
+  Progress,
 } from 'antd';
-import { DatabaseOutlined, SearchOutlined, CopyOutlined, FileTextOutlined } from '@ant-design/icons';
+import { DatabaseOutlined, SearchOutlined, CopyOutlined, FileTextOutlined, DownloadOutlined } from '@ant-design/icons';
 import api from '../utils/api';
-import { ConnectionConfig, DatabaseObject, TableStructure } from '../types';
+import { ConnectionConfig, DatabaseObject, TableStructure, TableExportRequest, TableExportInfo, TableExportProgressMessage } from '../types';
 
 // 定义不同数据库类型支持的对象类型
 const SUPPORTED_OBJECTS: Record<string, string[]> = {
@@ -44,6 +45,9 @@ const DatabaseExplorer: React.FC = () => {
   const [ddlModalVisible, setDdlModalVisible] = useState(false);
   const [ddlContent, setDdlContent] = useState('');
   const [ddlLoading, setDdlLoading] = useState(false);
+  const [selectedTableRows, setSelectedTableRows] = useState<React.Key[]>([]);
+  const [exportProgressVisible, setExportProgressVisible] = useState(false);
+  const [exportProgress, setExportProgress] = useState({ current: 0, total: 0, percentage: 0, currentTable: '' });
 
   useEffect(() => {
     loadConnections();
@@ -234,6 +238,253 @@ const DatabaseExplorer: React.FC = () => {
     }).catch(() => {
       message.error('复制失败');
     });
+  };
+
+  // 导出选中表的结构
+  const handleExportTables = async () => {
+    if (!selectedConnectionId || selectedTableRows.length === 0) {
+      message.warning('请先选择要导出的表');
+      return;
+    }
+
+    // 获取选中的表信息（从原始tables列表获取，以确保包含完整的schema等信息）
+    const selectedTables = tables.filter(table => 
+      selectedTableRows.includes(table.tableName || '')
+    );
+
+    if (selectedTables.length === 0) {
+      message.warning('未找到选中的表');
+      return;
+    }
+
+    // 构建导出请求
+    const request: TableExportRequest = {
+      tables: selectedTables.map(table => ({
+        schema: table.schema,
+        tableName: table.tableName || '',
+      } as TableExportInfo)),
+    };
+
+    // 显示进度Modal
+    setExportProgressVisible(true);
+    setExportProgress({ current: 0, total: selectedTables.length, percentage: 0, currentTable: '' });
+
+    try {
+      const token = localStorage.getItem('token');
+      const url = `/api/object/${selectedConnectionId}/export-tables/stream`;
+      
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': token ? `Bearer ${token}` : '',
+        },
+        body: JSON.stringify(request),
+      });
+
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+
+      const reader = response.body?.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      if (!reader) {
+        throw new Error('无法读取响应流');
+      }
+
+      console.log('开始读取SSE流...');
+
+      while (true) {
+        const { done, value } = await reader.read();
+        
+        if (value) {
+          buffer += decoder.decode(value, { stream: true });
+          console.log('收到SSE数据块，缓冲区长度:', buffer.length, '缓冲区内容预览:', buffer.substring(0, 200));
+        }
+        
+        // 按空行分割SSE消息（SSE格式：event: xxx\ndata: {...}\n\n）
+        let messageEnd;
+        while ((messageEnd = buffer.indexOf('\n\n')) !== -1) {
+          const sseMessage = buffer.substring(0, messageEnd);
+          buffer = buffer.substring(messageEnd + 2);
+          
+          console.log('解析SSE消息块:', sseMessage.substring(0, 200));
+          
+          // 解析SSE消息
+          let dataLine = '';
+          const lines = sseMessage.split('\n');
+          for (const line of lines) {
+            const trimmedLine = line.trim();
+            if (trimmedLine.startsWith('data: ')) {
+              dataLine = trimmedLine.substring(6);
+              break;
+            } else if (trimmedLine.startsWith('data:')) {
+              // 兼容没有空格的情况
+              dataLine = trimmedLine.substring(5).trim();
+              break;
+            }
+          }
+          
+          if (dataLine) {
+            try {
+              console.log('解析SSE数据:', dataLine);
+              const data: TableExportProgressMessage = JSON.parse(dataLine);
+              console.log('解析后的数据:', data);
+              
+              if (data.type === 'progress') {
+                setExportProgress({
+                  current: data.current || 0,
+                  total: data.total || 0,
+                  percentage: data.percentage || 0,
+                  currentTable: data.tableName || '',
+                });
+              } else if (data.type === 'complete') {
+                setExportProgress({
+                  current: data.total || 0,
+                  total: data.total || 0,
+                  percentage: 100,
+                  currentTable: '',
+                });
+                
+                // 触发文件下载
+                if (data.downloadUrl) {
+                  // 如果downloadUrl已经包含/api前缀，直接使用；否则添加/api前缀
+                  const downloadUrl = data.downloadUrl.startsWith('/api') 
+                    ? data.downloadUrl 
+                    : '/api' + data.downloadUrl;
+                  fetch(downloadUrl, {
+                    headers: {
+                      'Authorization': token ? `Bearer ${token}` : '',
+                    },
+                  })
+                  .then(res => res.blob())
+                  .then(blob => {
+                    const url = window.URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `table-structure-export-${data.fileId || Date.now()}.xlsx`;
+                    document.body.appendChild(a);
+                    a.click();
+                    window.URL.revokeObjectURL(url);
+                    document.body.removeChild(a);
+                    message.success('导出完成，文件下载已开始');
+                  })
+                  .catch(err => {
+                    console.error('下载文件失败:', err);
+                    message.error('下载文件失败，请手动下载');
+                  });
+                }
+                
+                // 延迟关闭Modal
+                setTimeout(() => {
+                  setExportProgressVisible(false);
+                  setSelectedTableRows([]);
+                }, 1000);
+              } else if (data.type === 'error') {
+                message.error('导出失败: ' + (data.message || '未知错误'));
+                setExportProgressVisible(false);
+              }
+            } catch (e) {
+              console.error('解析SSE消息失败:', e, '原始数据:', dataLine);
+            }
+          } else {
+            console.warn('SSE消息中没有找到data行，消息内容:', sseMessage);
+          }
+        }
+        
+        if (done) {
+          console.log('SSE流读取完成，剩余缓冲区长度:', buffer.length);
+          
+          // 处理流结束时剩余的buffer数据（可能最后一条消息没有\n\n结尾）
+          if (buffer.trim()) {
+            console.log('处理流结束时的剩余数据:', buffer.substring(0, 200));
+            let dataLine = '';
+            const lines = buffer.split('\n');
+            for (const line of lines) {
+              const trimmedLine = line.trim();
+              if (trimmedLine.startsWith('data: ')) {
+                dataLine = trimmedLine.substring(6);
+                break;
+              } else if (trimmedLine.startsWith('data:')) {
+                dataLine = trimmedLine.substring(5).trim();
+                break;
+              }
+            }
+            
+            if (dataLine) {
+              try {
+                console.log('解析流结束时的SSE数据:', dataLine);
+                const data: TableExportProgressMessage = JSON.parse(dataLine);
+                console.log('解析后的数据:', data);
+                
+                if (data.type === 'progress') {
+                  setExportProgress({
+                    current: data.current || 0,
+                    total: data.total || 0,
+                    percentage: data.percentage || 0,
+                    currentTable: data.tableName || '',
+                  });
+                } else if (data.type === 'complete') {
+                  setExportProgress({
+                    current: data.total || 0,
+                    total: data.total || 0,
+                    percentage: 100,
+                    currentTable: '',
+                  });
+                  
+                  // 触发文件下载
+                  if (data.downloadUrl) {
+                    // downloadUrl已经是相对路径（如/object/download/{fileId}），需要加上/api前缀
+                    const downloadUrl = '/api' + data.downloadUrl;
+                    fetch(downloadUrl, {
+                      headers: {
+                        'Authorization': token ? `Bearer ${token}` : '',
+                      },
+                    })
+                    .then(res => res.blob())
+                    .then(blob => {
+                      const url = window.URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `table-structure-export-${data.fileId || Date.now()}.xlsx`;
+                      document.body.appendChild(a);
+                      a.click();
+                      window.URL.revokeObjectURL(url);
+                      document.body.removeChild(a);
+                      message.success('导出完成，文件下载已开始');
+                    })
+                    .catch(err => {
+                      console.error('下载文件失败:', err);
+                      message.error('下载文件失败，请手动下载');
+                    });
+                  }
+                  
+                  // 延迟关闭Modal
+                  setTimeout(() => {
+                    setExportProgressVisible(false);
+                    setSelectedTableRows([]);
+                  }, 1000);
+                } else if (data.type === 'error') {
+                  message.error('导出失败: ' + (data.message || '未知错误'));
+                  setExportProgressVisible(false);
+                }
+              } catch (e) {
+                console.error('解析流结束时的SSE消息失败:', e, '原始数据:', dataLine);
+              }
+            } else {
+              console.warn('流结束时的剩余数据中没有找到data行');
+            }
+          }
+          break;
+        }
+      }
+    } catch (error: any) {
+      console.error('导出失败:', error);
+      message.error('导出失败: ' + (error.message || '未知错误'));
+      setExportProgressVisible(false);
+    }
   };
 
   // 搜索过滤函数
@@ -447,19 +698,33 @@ const DatabaseExplorer: React.FC = () => {
         label: '表',
         children: (
           <div>
-            <Input
-              placeholder="搜索表名、Schema或备注"
-              prefix={<SearchOutlined />}
-              value={searchTexts['tables'] || ''}
-              onChange={(e) => setSearchTexts({ ...searchTexts, tables: e.target.value })}
-              style={{ marginBottom: 16 }}
-              allowClear
-            />
+            <Space style={{ marginBottom: 16, width: '100%', justifyContent: 'space-between' }}>
+              <Input
+                placeholder="搜索表名、Schema或备注"
+                prefix={<SearchOutlined />}
+                value={searchTexts['tables'] || ''}
+                onChange={(e) => setSearchTexts({ ...searchTexts, tables: e.target.value })}
+                style={{ width: 300 }}
+                allowClear
+              />
+              <Button
+                type="primary"
+                icon={<DownloadOutlined />}
+                onClick={handleExportTables}
+                disabled={selectedTableRows.length === 0}
+              >
+                导出选中表 ({selectedTableRows.length})
+              </Button>
+            </Space>
             <Table
               columns={tableColumns}
               dataSource={filteredTables}
               rowKey="tableName"
               loading={loading}
+              rowSelection={{
+                selectedRowKeys: selectedTableRows,
+                onChange: (selectedKeys) => setSelectedTableRows(selectedKeys),
+              }}
               onRow={(record) => ({
                 onClick: () => record.tableName && loadTableStructure(record.tableName),
                 style: { cursor: 'pointer' },
@@ -875,6 +1140,33 @@ const DatabaseExplorer: React.FC = () => {
             }}>
               {ddlContent || '暂无DDL内容'}
             </pre>
+          )}
+        </div>
+      </Modal>
+
+      <Modal
+        title="导出表结构"
+        open={exportProgressVisible}
+        closable={false}
+        maskClosable={false}
+        footer={null}
+        width={500}
+      >
+        <div style={{ padding: '20px 0' }}>
+          <Progress 
+            percent={exportProgress.percentage} 
+            status={exportProgress.percentage === 100 ? 'success' : 'active'}
+            format={() => `${exportProgress.current} / ${exportProgress.total}`}
+          />
+          {exportProgress.currentTable && (
+            <div style={{ marginTop: 16, textAlign: 'center', color: '#666' }}>
+              正在处理: {exportProgress.currentTable}
+            </div>
+          )}
+          {exportProgress.percentage === 100 && (
+            <div style={{ marginTop: 16, textAlign: 'center', color: '#52c41a' }}>
+              导出完成，文件下载已开始
+            </div>
           )}
         </div>
       </Modal>
