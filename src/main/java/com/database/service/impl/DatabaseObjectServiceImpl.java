@@ -44,14 +44,114 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                     table.put("tableName", rs.getString("TABLE_NAME"));
                     table.put("tableType", rs.getString("TABLE_TYPE"));
                     table.put("schema", rs.getString("TABLE_SCHEM"));
-                    table.put("remarks", rs.getString("REMARKS"));
+                    String remarks = rs.getString("REMARKS");
+                    table.put("remarks", remarks);
                     tables.add(table);
                 }
             }
+            
+            // 如果通过 DatabaseMetaData 无法获取备注，使用 SQL 直接查询
+            if (dbType == DatabaseType.ORACLE || dbType == DatabaseType.DM) {
+                // Oracle/达梦：从 USER_TAB_COMMENTS 或 ALL_TAB_COMMENTS 获取备注
+                String sql = dbType == DatabaseType.ORACLE 
+                    ? "SELECT TABLE_NAME, COMMENTS FROM ALL_TAB_COMMENTS WHERE OWNER = ? AND TABLE_TYPE = 'TABLE'"
+                    : "SELECT TABLE_NAME, COMMENTS FROM ALL_TAB_COMMENTS WHERE OWNER = ? AND TABLE_TYPE = 'TABLE'";
+                
+                Map<String, String> commentsMap = new HashMap<>();
+                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                    ps.setString(1, schemaPattern);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            String tableName = rs.getString("TABLE_NAME");
+                            String comments = rs.getString("COMMENTS");
+                            if (tableName != null && comments != null && !comments.trim().isEmpty()) {
+                                commentsMap.put(tableName, comments);
+                            }
+                        }
+                    }
+                } catch (SQLException e) {
+                    log.warn("获取表备注失败: {}", e.getMessage());
+                }
+                
+                // 更新表的备注信息
+                for (Map<String, Object> table : tables) {
+                    String tableName = (String) table.get("tableName");
+                    if (tableName != null && commentsMap.containsKey(tableName)) {
+                        table.put("remarks", commentsMap.get(tableName));
+                    }
+                }
+            } else if (dbType == DatabaseType.MYSQL) {
+                // MySQL：从 INFORMATION_SCHEMA.TABLES 获取备注
+                String sql = "SELECT TABLE_NAME, TABLE_COMMENT FROM INFORMATION_SCHEMA.TABLES " +
+                             "WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE'";
+                
+                Map<String, String> commentsMap = new HashMap<>();
+                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                    ps.setString(1, schemaPattern);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            String tableName = rs.getString("TABLE_NAME");
+                            String comments = rs.getString("TABLE_COMMENT");
+                            if (tableName != null && comments != null && !comments.trim().isEmpty()) {
+                                commentsMap.put(tableName, comments);
+                            }
+                        }
+                    }
+                } catch (SQLException e) {
+                    log.warn("获取表备注失败: {}", e.getMessage());
+                }
+                
+                // 更新表的备注信息
+                for (Map<String, Object> table : tables) {
+                    String tableName = (String) table.get("tableName");
+                    if (tableName != null && commentsMap.containsKey(tableName)) {
+                        table.put("remarks", commentsMap.get(tableName));
+                    }
+                }
+            } else if (dbType == DatabaseType.GAUSSDB) {
+                // GaussDB：优先从 pg_catalog 获取表备注（更可靠）
+                // 备注存储在 pg_description(objsubid=0)
+                String schemaToUse = schemaPattern;
+                if (schemaToUse == null || schemaToUse.trim().isEmpty()) {
+                    try {
+                        schemaToUse = conn.getSchema();
+                    } catch (Exception ignored) { }
+                }
+                if (schemaToUse != null && !schemaToUse.trim().isEmpty()) {
+                    String sql = "SELECT c.relname AS table_name, d.description AS comments " +
+                            "FROM pg_catalog.pg_class c " +
+                            "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace " +
+                            "LEFT JOIN pg_catalog.pg_description d ON d.objoid = c.oid AND d.objsubid = 0 " +
+                            "WHERE c.relkind IN ('r','p') AND n.nspname = ?";
+                    Map<String, String> commentsMap = new HashMap<>();
+                    try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                        ps.setString(1, schemaToUse);
+                        try (ResultSet rs = ps.executeQuery()) {
+                            while (rs.next()) {
+                                String tableName = rs.getString("table_name");
+                                String comments = rs.getString("comments");
+                                if (tableName != null && comments != null && !comments.trim().isEmpty()) {
+                                    commentsMap.put(tableName, comments);
+                                }
+                            }
+                        }
+                    } catch (SQLException e) {
+                        log.warn("获取GaussDB表备注失败: {}", e.getMessage());
+                    }
+                    for (Map<String, Object> table : tables) {
+                        String tableName = (String) table.get("tableName");
+                        if (tableName != null && commentsMap.containsKey(tableName)) {
+                            table.put("remarks", commentsMap.get(tableName));
+                        }
+                    }
+                }
+            }
+            
             return tables;
         } catch (SQLException e) {
             log.error("获取表列表失败", e);
-            throw new RuntimeException("获取表列表失败: " + e.getMessage());
+            String errorMessage = extractConnectionErrorMessage(e);
+            throw new RuntimeException("获取表列表失败: " + errorMessage);
         }
     }
     
@@ -85,7 +185,8 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
             return views;
         } catch (SQLException e) {
             log.error("获取视图列表失败", e);
-            throw new RuntimeException("获取视图列表失败: " + e.getMessage());
+            String errorMessage = extractConnectionErrorMessage(e);
+            throw new RuntimeException("获取视图列表失败: " + errorMessage);
         }
     }
     
@@ -105,17 +206,103 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
             String schemaPattern = schema != null ? schema : config.getSchema();
             
             List<Map<String, Object>> indexes = new ArrayList<>();
-            try (ResultSet rs = metaData.getIndexInfo(catalog, schemaPattern, tableName, false, true)) {
-                while (rs.next()) {
-                    Map<String, Object> index = new HashMap<>();
-                    index.put("indexName", rs.getString("INDEX_NAME"));
-                    index.put("tableName", rs.getString("TABLE_NAME"));
-                    index.put("columnName", rs.getString("COLUMN_NAME"));
-                    index.put("nonUnique", rs.getBoolean("NON_UNIQUE"));
-                    index.put("type", rs.getShort("TYPE"));
-                    indexes.add(index);
+            
+            // 如果 tableName 为 null，使用 SQL 直接查询（更可靠）
+            if (tableName == null) {
+                String sql;
+                if (dbType == DatabaseType.ORACLE) {
+                    sql = "SELECT i.INDEX_NAME, i.TABLE_NAME, ic.COLUMN_NAME, " +
+                          "CASE WHEN i.UNIQUENESS = 'UNIQUE' THEN 0 ELSE 1 END AS NON_UNIQUE, " +
+                          "i.INDEX_TYPE " +
+                          "FROM ALL_INDEXES i " +
+                          "INNER JOIN ALL_IND_COLUMNS ic ON i.OWNER = ic.INDEX_OWNER AND i.INDEX_NAME = ic.INDEX_NAME " +
+                          "WHERE i.OWNER = ? " +
+                          "AND i.TABLE_OWNER = ? " +
+                          "ORDER BY i.INDEX_NAME, ic.COLUMN_POSITION";
+                } else if (dbType == DatabaseType.MYSQL) {
+                    sql = "SELECT s.INDEX_NAME, s.TABLE_NAME, s.COLUMN_NAME, " +
+                          "CASE WHEN s.NON_UNIQUE = 0 THEN 0 ELSE 1 END AS NON_UNIQUE, " +
+                          "s.INDEX_TYPE " +
+                          "FROM INFORMATION_SCHEMA.STATISTICS s " +
+                          "WHERE s.TABLE_SCHEMA = ? " +
+                          "ORDER BY s.INDEX_NAME, s.SEQ_IN_INDEX";
+                } else if (dbType == DatabaseType.DM) {
+                    sql = "SELECT i.INDEX_NAME, i.TABLE_NAME, ic.COLUMN_NAME, " +
+                          "CASE WHEN i.UNIQUENESS = 'UNIQUE' THEN 0 ELSE 1 END AS NON_UNIQUE, " +
+                          "i.INDEX_TYPE " +
+                          "FROM ALL_INDEXES i " +
+                          "INNER JOIN ALL_IND_COLUMNS ic ON i.OWNER = ic.INDEX_OWNER AND i.INDEX_NAME = ic.INDEX_NAME " +
+                          "WHERE i.OWNER = ? " +
+                          "AND i.TABLE_OWNER = ? " +
+                          "ORDER BY i.INDEX_NAME, ic.COLUMN_POSITION";
+                } else {
+                    // 其他数据库类型，使用 DatabaseMetaData
+                    try (ResultSet rs = metaData.getIndexInfo(catalog, schemaPattern, null, false, true)) {
+                        while (rs.next()) {
+                            String indexName = rs.getString("INDEX_NAME");
+                            if (indexName == null) {
+                                continue;
+                            }
+                            short indexType = rs.getShort("TYPE");
+                            if (indexType == DatabaseMetaData.tableIndexStatistic) {
+                                continue;
+                            }
+                            Map<String, Object> index = new HashMap<>();
+                            index.put("indexName", indexName);
+                            index.put("tableName", rs.getString("TABLE_NAME"));
+                            index.put("columnName", rs.getString("COLUMN_NAME"));
+                            index.put("nonUnique", rs.getBoolean("NON_UNIQUE"));
+                            index.put("type", indexType);
+                            indexes.add(index);
+                        }
+                    }
+                    return indexes;
+                }
+                
+                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                    ps.setString(1, schemaPattern);
+                    if (dbType == DatabaseType.ORACLE || dbType == DatabaseType.DM) {
+                        ps.setString(2, schemaPattern);
+                    }
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            Map<String, Object> index = new HashMap<>();
+                            index.put("indexName", rs.getString("INDEX_NAME"));
+                            index.put("tableName", rs.getString("TABLE_NAME"));
+                            index.put("columnName", rs.getString("COLUMN_NAME"));
+                            index.put("nonUnique", rs.getBoolean("NON_UNIQUE"));
+                            try {
+                                index.put("type", rs.getShort("INDEX_TYPE"));
+                            } catch (SQLException e) {
+                                index.put("type", 0);
+                            }
+                            indexes.add(index);
+                        }
+                    }
+                }
+            } else {
+                // 指定了 tableName，使用 DatabaseMetaData
+                try (ResultSet rs = metaData.getIndexInfo(catalog, schemaPattern, tableName, false, true)) {
+                    while (rs.next()) {
+                        String indexName = rs.getString("INDEX_NAME");
+                        if (indexName == null) {
+                            continue;
+                        }
+                        short indexType = rs.getShort("TYPE");
+                        if (indexType == DatabaseMetaData.tableIndexStatistic) {
+                            continue;
+                        }
+                        Map<String, Object> index = new HashMap<>();
+                        index.put("indexName", indexName);
+                        index.put("tableName", rs.getString("TABLE_NAME"));
+                        index.put("columnName", rs.getString("COLUMN_NAME"));
+                        index.put("nonUnique", rs.getBoolean("NON_UNIQUE"));
+                        index.put("type", indexType);
+                        indexes.add(index);
+                    }
                 }
             }
+            
             return indexes;
         } catch (SQLException e) {
             log.error("获取索引列表失败", e);
@@ -225,6 +412,13 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                 if (tableName != null) {
                     sql += " AND EVENT_OBJECT_TABLE = ?";
                 }
+            } else if (dbType == DatabaseType.GAUSSDB) {
+                // GaussDB：information_schema.triggers
+                sql = "SELECT TRIGGER_NAME, EVENT_MANIPULATION, EVENT_OBJECT_TABLE, ACTION_TIMING " +
+                      "FROM INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_SCHEMA = ?";
+                if (tableName != null) {
+                    sql += " AND EVENT_OBJECT_TABLE = ?";
+                }
             } else if (dbType == DatabaseType.DM) {
                 // 达梦数据库使用 ALL_TRIGGERS，列名可能略有不同
                 sql = "SELECT TRIGGER_NAME, TABLE_NAME, TRIGGERING_EVENT, STATUS FROM ALL_TRIGGERS WHERE OWNER = ?";
@@ -300,6 +494,132 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                 }
             }
             
+            // 如果通过 DatabaseMetaData 无法获取字段备注，使用 SQL 直接查询
+            if (dbType == DatabaseType.ORACLE || dbType == DatabaseType.DM) {
+                // Oracle/达梦：从 ALL_COL_COMMENTS 获取字段备注
+                String sql = "SELECT COLUMN_NAME, COMMENTS FROM ALL_COL_COMMENTS " +
+                             "WHERE OWNER = ? AND TABLE_NAME = ?";
+                
+                Map<String, String> commentsMap = new HashMap<>();
+                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                    ps.setString(1, schemaPattern);
+                    ps.setString(2, tableName);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            String columnName = rs.getString("COLUMN_NAME");
+                            String comments = rs.getString("COMMENTS");
+                            if (columnName != null && comments != null && !comments.trim().isEmpty()) {
+                                commentsMap.put(columnName, comments);
+                            }
+                        }
+                    }
+                } catch (SQLException e) {
+                    log.warn("获取字段备注失败: {}", e.getMessage());
+                }
+                
+                // Oracle：从 ALL_TAB_COLUMNS 获取 CHAR_USED 信息（用于确定 VARCHAR2/NVARCHAR2 的长度单位）
+                Map<String, String> charUsedMap = new HashMap<>();
+                if (dbType == DatabaseType.ORACLE) {
+                    String charUsedSql = "SELECT COLUMN_NAME, CHAR_USED FROM ALL_TAB_COLUMNS " +
+                                        "WHERE OWNER = ? AND TABLE_NAME = ?";
+                    try (PreparedStatement ps = conn.prepareStatement(charUsedSql)) {
+                        ps.setString(1, schemaPattern);
+                        ps.setString(2, tableName);
+                        try (ResultSet rs = ps.executeQuery()) {
+                            while (rs.next()) {
+                                String columnName = rs.getString("COLUMN_NAME");
+                                String charUsed = rs.getString("CHAR_USED");
+                                if (columnName != null && charUsed != null) {
+                                    charUsedMap.put(columnName, charUsed);
+                                }
+                            }
+                        }
+                    } catch (SQLException e) {
+                        log.warn("获取CHAR_USED信息失败: {}", e.getMessage());
+                    }
+                }
+                
+                // 更新字段的备注信息和CHAR_USED信息
+                for (Map<String, Object> column : columns) {
+                    String columnName = (String) column.get("columnName");
+                    if (columnName != null) {
+                        if (commentsMap.containsKey(columnName)) {
+                            column.put("remarks", commentsMap.get(columnName));
+                        }
+                        if (charUsedMap.containsKey(columnName)) {
+                            column.put("charUsed", charUsedMap.get(columnName));
+                        }
+                    }
+                }
+            } else if (dbType == DatabaseType.MYSQL) {
+                // MySQL：从 INFORMATION_SCHEMA.COLUMNS 获取字段备注
+                String sql = "SELECT COLUMN_NAME, COLUMN_COMMENT FROM INFORMATION_SCHEMA.COLUMNS " +
+                             "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?";
+                
+                Map<String, String> commentsMap = new HashMap<>();
+                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                    ps.setString(1, schemaPattern);
+                    ps.setString(2, tableName);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            String columnName = rs.getString("COLUMN_NAME");
+                            String comments = rs.getString("COLUMN_COMMENT");
+                            if (columnName != null && comments != null && !comments.trim().isEmpty()) {
+                                commentsMap.put(columnName, comments);
+                            }
+                        }
+                    }
+                } catch (SQLException e) {
+                    log.warn("获取字段备注失败: {}", e.getMessage());
+                }
+                
+                // 更新字段的备注信息
+                for (Map<String, Object> column : columns) {
+                    String columnName = (String) column.get("columnName");
+                    if (columnName != null && commentsMap.containsKey(columnName)) {
+                        column.put("remarks", commentsMap.get(columnName));
+                    }
+                }
+            } else if (dbType == DatabaseType.GAUSSDB) {
+                // GaussDB：从 pg_catalog 获取字段备注
+                String schemaToUse = schemaPattern;
+                if (schemaToUse == null || schemaToUse.trim().isEmpty()) {
+                    try {
+                        schemaToUse = conn.getSchema();
+                    } catch (Exception ignored) { }
+                }
+                if (schemaToUse != null && !schemaToUse.trim().isEmpty()) {
+                    String sql = "SELECT a.attname AS column_name, d.description AS comments " +
+                            "FROM pg_catalog.pg_attribute a " +
+                            "JOIN pg_catalog.pg_class c ON a.attrelid = c.oid " +
+                            "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace " +
+                            "LEFT JOIN pg_catalog.pg_description d ON d.objoid = c.oid AND d.objsubid = a.attnum " +
+                            "WHERE n.nspname = ? AND c.relname = ? AND a.attnum > 0 AND NOT a.attisdropped";
+                    Map<String, String> commentsMap = new HashMap<>();
+                    try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                        ps.setString(1, schemaToUse);
+                        ps.setString(2, tableName);
+                        try (ResultSet rs = ps.executeQuery()) {
+                            while (rs.next()) {
+                                String col = rs.getString("column_name");
+                                String comments = rs.getString("comments");
+                                if (col != null && comments != null && !comments.trim().isEmpty()) {
+                                    commentsMap.put(col, comments);
+                                }
+                            }
+                        }
+                    } catch (SQLException e) {
+                        log.warn("获取GaussDB字段备注失败: {}", e.getMessage());
+                    }
+                    for (Map<String, Object> column : columns) {
+                        String columnName = (String) column.get("columnName");
+                        if (columnName != null && commentsMap.containsKey(columnName)) {
+                            column.put("remarks", commentsMap.get(columnName));
+                        }
+                    }
+                }
+            }
+            
             structure.put("tableName", tableName);
             structure.put("columns", columns);
             
@@ -311,6 +631,168 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                 }
             }
             structure.put("primaryKeys", primaryKeys);
+            
+            // 获取索引
+            List<Map<String, Object>> indexes = new ArrayList<>();
+            try (ResultSet rs = metaData.getIndexInfo(catalog, schemaPattern, tableName, false, true)) {
+                Map<String, Map<String, Object>> indexMap = new LinkedHashMap<>();
+                while (rs.next()) {
+                    String indexName = rs.getString("INDEX_NAME");
+                    if (indexName == null) {
+                        continue;
+                    }
+                    
+                    // 跳过统计信息类型的索引
+                    short indexType = rs.getShort("TYPE");
+                    if (indexType == DatabaseMetaData.tableIndexStatistic) {
+                        continue;
+                    }
+                    
+                    String columnName = rs.getString("COLUMN_NAME");
+                    if (columnName == null) {
+                        continue;
+                    }
+                    
+                    Map<String, Object> index = indexMap.get(indexName);
+                    if (index == null) {
+                        index = new HashMap<>();
+                        index.put("indexName", indexName);
+                        index.put("tableName", rs.getString("TABLE_NAME"));
+                        index.put("nonUnique", rs.getBoolean("NON_UNIQUE"));
+                        index.put("type", indexType);
+                        List<String> indexColumns = new ArrayList<>();
+                        indexColumns.add(columnName);
+                        index.put("columns", indexColumns);
+                        indexMap.put(indexName, index);
+                    } else {
+                        // 同一索引的下一列
+                        @SuppressWarnings("unchecked")
+                        List<String> indexColumns = (List<String>) index.get("columns");
+                        if (!indexColumns.contains(columnName)) {
+                            indexColumns.add(columnName);
+                        }
+                    }
+                }
+                
+                // 过滤掉主键索引
+                for (Map.Entry<String, Map<String, Object>> entry : indexMap.entrySet()) {
+                    Map<String, Object> index = entry.getValue();
+                    @SuppressWarnings("unchecked")
+                    List<String> indexColumns = (List<String>) index.get("columns");
+                    boolean isUnique = !(Boolean) index.get("nonUnique");
+                    
+                    // 判断是否为主键索引：
+                    // 1. 索引是唯一的
+                    // 2. 索引的所有列都在主键列表中
+                    // 3. 索引的列数等于主键数（确保完全匹配）
+                    boolean isPrimaryKeyIndex = false;
+                    if (isUnique && !primaryKeys.isEmpty() && 
+                        indexColumns.size() == primaryKeys.size() &&
+                        primaryKeys.containsAll(indexColumns)) {
+                        isPrimaryKeyIndex = true;
+                    }
+                    
+                    // 只过滤明确匹配主键列的索引，不过滤名称
+                    // 因为有些索引名可能包含 PRIMARY 但不是主键索引
+                    if (!isPrimaryKeyIndex) {
+                        indexes.add(index);
+                    }
+                }
+            } catch (SQLException e) {
+                log.warn("获取索引失败: {}", e.getMessage());
+            }
+            structure.put("indexes", indexes);
+            
+            // 获取检查约束
+            List<Map<String, Object>> checkConstraints = new ArrayList<>();
+            try {
+                String sql;
+                if (dbType == DatabaseType.ORACLE) {
+                    sql = "SELECT CONSTRAINT_NAME, SEARCH_CONDITION FROM ALL_CONSTRAINTS " +
+                          "WHERE OWNER = ? AND TABLE_NAME = ? AND CONSTRAINT_TYPE = 'C'";
+                } else if (dbType == DatabaseType.MYSQL) {
+                    sql = "SELECT cc.CONSTRAINT_NAME, cc.CHECK_CLAUSE " +
+                          "FROM INFORMATION_SCHEMA.CHECK_CONSTRAINTS cc " +
+                          "INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc " +
+                          "ON cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME " +
+                          "AND cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA " +
+                          "WHERE tc.CONSTRAINT_SCHEMA = ? AND tc.TABLE_NAME = ?";
+                } else if (dbType == DatabaseType.DM) {
+                    sql = "SELECT CONSTRAINT_NAME, SEARCH_CONDITION FROM ALL_CONSTRAINTS " +
+                          "WHERE OWNER = ? AND TABLE_NAME = ? AND CONSTRAINT_TYPE = 'C'";
+                } else {
+                    sql = null;
+                }
+                
+                if (sql != null) {
+                    try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                        ps.setString(1, schemaPattern);
+                        ps.setString(2, tableName);
+                        try (ResultSet rs = ps.executeQuery()) {
+                            while (rs.next()) {
+                                Map<String, Object> constraint = new HashMap<>();
+                                constraint.put("constraintName", rs.getString(1));
+                                constraint.put("checkCondition", rs.getString(2));
+                                checkConstraints.add(constraint);
+                            }
+                        }
+                    }
+                }
+            } catch (SQLException e) {
+                log.warn("获取检查约束失败: {}", e.getMessage());
+            }
+            structure.put("checkConstraints", checkConstraints);
+            
+            // 获取触发器
+            List<Map<String, Object>> triggers = new ArrayList<>();
+            try {
+                String sql;
+                if (dbType == DatabaseType.ORACLE) {
+                    sql = "SELECT TRIGGER_NAME, TRIGGER_TYPE, TRIGGERING_EVENT, STATUS FROM ALL_TRIGGERS " +
+                          "WHERE OWNER = ? AND TABLE_NAME = ?";
+                } else if (dbType == DatabaseType.MYSQL) {
+                    sql = "SELECT TRIGGER_NAME, EVENT_MANIPULATION, EVENT_OBJECT_TABLE, ACTION_TIMING, ACTION_STATEMENT " +
+                          "FROM INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_SCHEMA = ? AND EVENT_OBJECT_TABLE = ?";
+                } else if (dbType == DatabaseType.DM) {
+                    sql = "SELECT TRIGGER_NAME, TABLE_NAME, TRIGGERING_EVENT, STATUS FROM ALL_TRIGGERS " +
+                          "WHERE OWNER = ? AND TABLE_NAME = ?";
+                } else {
+                    sql = null;
+                }
+                
+                if (sql != null) {
+                    try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                        ps.setString(1, schemaPattern);
+                        ps.setString(2, tableName);
+                        try (ResultSet rs = ps.executeQuery()) {
+                            while (rs.next()) {
+                                Map<String, Object> trigger = new HashMap<>();
+                                trigger.put("triggerName", rs.getString(1));
+                                if (dbType == DatabaseType.MYSQL) {
+                                    trigger.put("triggerType", rs.getString(2)); // EVENT_MANIPULATION
+                                    trigger.put("tableName", rs.getString(3));
+                                    trigger.put("actionTiming", rs.getString(4)); // ACTION_TIMING
+                                    trigger.put("actionStatement", rs.getString(5));
+                                } else if (dbType == DatabaseType.DM) {
+                                    trigger.put("triggerType", "TRIGGER");
+                                    trigger.put("tableName", rs.getString(2));
+                                    trigger.put("triggeringEvent", rs.getString(3));
+                                    trigger.put("status", rs.getString(4));
+                                } else {
+                                    trigger.put("triggerType", rs.getString(2));
+                                    trigger.put("tableName", tableName);
+                                    trigger.put("triggeringEvent", rs.getString(3));
+                                    trigger.put("status", rs.getString(4));
+                                }
+                                triggers.add(trigger);
+                            }
+                        }
+                    }
+                }
+            } catch (SQLException e) {
+                log.warn("获取触发器失败: {}", e.getMessage());
+            }
+            structure.put("triggers", triggers);
             
             return structure;
         } catch (SQLException e) {
@@ -354,6 +836,36 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
     }
     
     private String generateTableDdl(Long connectionId, Connection conn, DatabaseType dbType, String schema, String tableName) throws SQLException {
+        // Oracle数据库：优先使用DBMS_METADATA.GET_DDL生成DDL，确保与PL/SQL生成的格式一致
+        if (dbType == DatabaseType.ORACLE) {
+            try {
+                // 设置DBMS_METADATA的会话参数，生成更简洁的DDL
+                try (Statement stmt = conn.createStatement()) {
+                    stmt.execute("BEGIN DBMS_METADATA.SET_TRANSFORM_PARAM(DBMS_METADATA.SESSION_TRANSFORM, 'SQLTERMINATOR', TRUE); END;");
+                    stmt.execute("BEGIN DBMS_METADATA.SET_TRANSFORM_PARAM(DBMS_METADATA.SESSION_TRANSFORM, 'PRETTY', TRUE); END;");
+                    stmt.execute("BEGIN DBMS_METADATA.SET_TRANSFORM_PARAM(DBMS_METADATA.SESSION_TRANSFORM, 'SEGMENT_ATTRIBUTES', FALSE); END;");
+                    stmt.execute("BEGIN DBMS_METADATA.SET_TRANSFORM_PARAM(DBMS_METADATA.SESSION_TRANSFORM, 'STORAGE', FALSE); END;");
+                }
+                
+                String sql = "SELECT DBMS_METADATA.GET_DDL('TABLE', ?, ?) AS DDL FROM DUAL";
+                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                    ps.setString(1, tableName);
+                    ps.setString(2, schema);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (rs.next()) {
+                            String ddl = rs.getString("DDL");
+                            if (ddl != null && !ddl.trim().isEmpty()) {
+                                return ddl.trim();
+                            }
+                        }
+                    }
+                }
+            } catch (SQLException e) {
+                log.warn("使用DBMS_METADATA.GET_DDL生成DDL失败，回退到手动构建方式: {}", e.getMessage());
+                // 如果DBMS_METADATA失败，继续使用手动构建方式
+            }
+        }
+        
         StringBuilder ddl = new StringBuilder();
         
         // 获取表结构
@@ -390,6 +902,24 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                 if (decimalDigits != null && decimalDigits > 0) {
                     ddl.append(",").append(decimalDigits);
                 }
+                
+                // Oracle数据库：对于VARCHAR2和NVARCHAR2类型，根据CHAR_USED添加长度单位（必须在括号内）
+                if (dbType == DatabaseType.ORACLE) {
+                    String typeName = (String) column.get("typeName");
+                    String charUsed = (String) column.get("charUsed");
+                    if (typeName != null && charUsed != null) {
+                        if ("VARCHAR2".equalsIgnoreCase(typeName) || "NVARCHAR2".equalsIgnoreCase(typeName)) {
+                            if ("B".equals(charUsed)) {
+                                // 字节类型，添加 BYTE
+                                ddl.append(" BYTE");
+                            } else if ("C".equals(charUsed)) {
+                                // 字符类型，添加 CHAR
+                                ddl.append(" CHAR");
+                            }
+                        }
+                    }
+                }
+                
                 ddl.append(")");
             }
             
@@ -434,6 +964,39 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
             sql = "SELECT TEXT FROM ALL_VIEWS WHERE OWNER = ? AND VIEW_NAME = ?";
         } else if (dbType == DatabaseType.MYSQL) {
             sql = "SELECT VIEW_DEFINITION FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?";
+        } else if (dbType == DatabaseType.GAUSSDB) {
+            // GaussDB：information_schema.views / pg_views
+            // 优先信息架构（通用），若取不到再尝试 pg_views
+            String viewDef = null;
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT VIEW_DEFINITION FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?")) {
+                ps.setString(1, schema);
+                ps.setString(2, viewName);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        viewDef = rs.getString(1);
+                    }
+                }
+            } catch (SQLException ignored) { }
+            if (viewDef == null || viewDef.trim().isEmpty()) {
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "SELECT definition FROM pg_views WHERE schemaname = ? AND viewname = ?")) {
+                    ps.setString(1, schema);
+                    ps.setString(2, viewName);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (rs.next()) {
+                            viewDef = rs.getString(1);
+                        }
+                    }
+                } catch (SQLException ignored) { }
+            }
+            if (viewDef != null && !viewDef.trim().isEmpty()) {
+                return String.format("CREATE OR REPLACE VIEW %s.%s AS\n%s;",
+                        quoteIdentifier(dbType, schema),
+                        quoteIdentifier(dbType, viewName),
+                        viewDef);
+            }
+            return "-- 视图不存在或无法获取视图定义";
         } else {
             return "-- 不支持的数据库类型";
         }
@@ -512,6 +1075,47 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
     }
     
     private String generateProcedureDdl(Connection conn, DatabaseType dbType, String schema, String procedureName) throws SQLException {
+        // GaussDB：优先从 pg_catalog 获取完整定义（更接近真实 DDL）
+        if (dbType == DatabaseType.GAUSSDB) {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT pg_get_functiondef(p.oid) AS ddl " +
+                            "FROM pg_proc p " +
+                            "JOIN pg_namespace n ON n.oid = p.pronamespace " +
+                            "WHERE n.nspname = ? AND p.proname = ? " +
+                            "LIMIT 1")) {
+                ps.setString(1, schema);
+                ps.setString(2, procedureName);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        String ddl = rs.getString("ddl");
+                        if (ddl != null && !ddl.trim().isEmpty()) {
+                            return ddl;
+                        }
+                    }
+                }
+            } catch (SQLException ignored) {
+                // fallback below
+            }
+
+            // 兜底：尝试 information_schema.routines（可能只返回例程体，不保证是完整 DDL）
+            StringBuilder ddl = new StringBuilder();
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT ROUTINE_DEFINITION FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_SCHEMA = ? AND ROUTINE_NAME = ?")) {
+                ps.setString(1, schema);
+                ps.setString(2, procedureName);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        ddl.append(rs.getString(1));
+                    }
+                }
+            } catch (SQLException ignored) { }
+
+            if (ddl.length() == 0) {
+                return "-- 存储过程/函数不存在或无法获取定义";
+            }
+            return "-- 仅获取到例程体（非完整DDL），可尝试从 pg_proc/pg_get_functiondef 获取更完整定义\n" + ddl;
+        }
+
         String sql;
         if (dbType == DatabaseType.ORACLE || dbType == DatabaseType.DM) {
             sql = "SELECT TEXT FROM ALL_SOURCE WHERE OWNER = ? AND NAME = ? AND TYPE = 'PROCEDURE' ORDER BY LINE";
@@ -520,9 +1124,9 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
         } else {
             return "-- 不支持的数据库类型";
         }
-        
+
         StringBuilder ddl = new StringBuilder();
-        
+
         if (dbType == DatabaseType.ORACLE || dbType == DatabaseType.DM) {
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
                 ps.setString(1, schema);
@@ -539,20 +1143,61 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                 ps.setString(2, procedureName);
                 try (ResultSet rs = ps.executeQuery()) {
                     if (rs.next()) {
-                        ddl.append(rs.getString("ROUTINE_DEFINITION"));
+                        ddl.append(rs.getString(1));
                     }
                 }
             }
         }
-        
+
         if (ddl.length() == 0) {
             return "-- 存储过程不存在或无法获取存储过程定义";
         }
-        
+
         return ddl.toString();
     }
     
     private String generateTriggerDdl(Connection conn, DatabaseType dbType, String schema, String triggerName) throws SQLException {
+        // GaussDB：优先使用 pg_get_triggerdef 获取完整 CREATE TRIGGER 语句
+        if (dbType == DatabaseType.GAUSSDB) {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT pg_get_triggerdef(t.oid, true) AS ddl " +
+                            "FROM pg_trigger t " +
+                            "JOIN pg_class c ON c.oid = t.tgrelid " +
+                            "JOIN pg_namespace n ON n.oid = c.relnamespace " +
+                            "WHERE NOT t.tgisinternal AND n.nspname = ? AND t.tgname = ? " +
+                            "LIMIT 1")) {
+                ps.setString(1, schema);
+                ps.setString(2, triggerName);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        String ddl = rs.getString("ddl");
+                        if (ddl != null && !ddl.trim().isEmpty()) {
+                            String trimmed = ddl.trim();
+                            return trimmed.endsWith(";") ? trimmed : (trimmed + ";");
+                        }
+                    }
+                }
+            } catch (SQLException ignored) {
+                // fallback below
+            }
+
+            // 兜底：尝试 information_schema.triggers（通常只能拿到 action_statement，不是完整 DDL）
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT ACTION_STATEMENT FROM INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_SCHEMA = ? AND TRIGGER_NAME = ?")) {
+                ps.setString(1, schema);
+                ps.setString(2, triggerName);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        String action = rs.getString(1);
+                        if (action != null && !action.trim().isEmpty()) {
+                            return "-- 仅获取到触发器 action_statement（非完整DDL），可尝试从 pg_trigger/pg_get_triggerdef 获取更完整定义\n" + action;
+                        }
+                    }
+                }
+            } catch (SQLException ignored) { }
+            return "-- 触发器不存在或无法获取触发器定义";
+        }
+
         String sql;
         if (dbType == DatabaseType.ORACLE || dbType == DatabaseType.DM) {
             sql = "SELECT TRIGGER_BODY FROM ALL_TRIGGERS WHERE OWNER = ? AND TRIGGER_NAME = ?";
@@ -561,7 +1206,7 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
         } else {
             return "-- 不支持的数据库类型";
         }
-        
+
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, schema);
             ps.setString(2, triggerName);
@@ -569,9 +1214,9 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                 if (rs.next()) {
                     String triggerBody = rs.getString(1);
                     return String.format("CREATE OR REPLACE TRIGGER %s.%s\n%s;",
-                        quoteIdentifier(dbType, schema),
-                        quoteIdentifier(dbType, triggerName),
-                        triggerBody);
+                            quoteIdentifier(dbType, schema),
+                            quoteIdentifier(dbType, triggerName),
+                            triggerBody);
                 }
             }
         }
@@ -611,6 +1256,7 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                 return "`" + identifier + "`";
             case ORACLE:
             case DM:
+            case GAUSSDB:
                 return "\"" + identifier + "\"";
             default:
                 return identifier;
@@ -680,6 +1326,53 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
         dto.setSchema(config.getSchema());
         dto.setAutoCommit(config.getAutoCommit());
         return dto;
+    }
+    
+    /**
+     * 提取连接错误信息，提供更友好的错误提示
+     */
+    private String extractConnectionErrorMessage(SQLException e) {
+        String message = e.getMessage();
+        Throwable cause = e.getCause();
+        
+        // 检查底层异常
+        if (cause != null) {
+            String causeMessage = cause.getMessage();
+            if (causeMessage != null) {
+                // Oracle特定的网络错误
+                if (causeMessage.contains("Got minus one from a read call")) {
+                    if (causeMessage.contains("connect lapse")) {
+                        return "网络连接错误: 无法连接到数据库服务器。可能原因：\n" +
+                               "1. 主机地址或端口不正确\n" +
+                               "2. 数据库服务未启动\n" +
+                               "3. 防火墙阻止连接\n" +
+                               "4. 网络延迟或超时\n" +
+                               "5. SID或服务名配置错误";
+                    }
+                    return "网络连接错误: 无法连接到数据库服务器，请检查主机地址、端口和网络连接";
+                }
+                if (causeMessage.contains("Connection refused") || causeMessage.contains("connect lapse")) {
+                    return "连接被拒绝: 无法连接到数据库服务器，请检查主机地址和端口";
+                }
+            }
+        }
+        
+        if (message != null && !message.trim().isEmpty()) {
+            if (message.contains("IO 错误") && message.contains("Got minus one from a read call")) {
+                if (message.contains("connect lapse")) {
+                    return "网络连接错误: 无法连接到数据库服务器。请检查连接参数和网络连接";
+                }
+                return "网络连接错误: 无法连接到数据库服务器，请检查主机地址、端口和网络连接";
+            } else if (message.contains("Got minus one from a read call")) {
+                return "网络连接错误: 无法连接到数据库服务器，请检查主机地址、端口和网络连接";
+            } else if (message.contains("ORA-")) {
+                return "Oracle数据库错误: " + message;
+            } else if (message.contains("timeout") || message.contains("timed out")) {
+                return "连接超时: 无法在指定时间内连接到数据库服务器";
+            }
+            return message;
+        }
+        return "数据库连接失败: " + e.getClass().getSimpleName();
     }
 }
 

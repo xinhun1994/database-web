@@ -4,6 +4,7 @@ public enum DatabaseType {
     ORACLE("oracle", "oracle.jdbc.driver.OracleDriver"),
     MYSQL("mysql", "com.mysql.cj.jdbc.Driver"),
     DM("dm", "dm.jdbc.driver.DmDriver"),
+    GAUSSDB("gaussdb", "com.huawei.gaussdb.jdbc.Driver"),
     REDIS("redis", null);
     
     private final String code;

@@ -1,11 +1,49 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import Editor, { OnMount } from '@monaco-editor/react';
-import * as monaco from 'monaco-editor';
+import Editor, { OnMount, useMonaco } from '@monaco-editor/react';
+import type * as monaco from 'monaco-editor';
 import { Button, message, Space } from 'antd';
 import { BgColorsOutlined } from '@ant-design/icons';
+import MonacoErrorBoundary from './MonacoErrorBoundary';
+
+// @monaco-editor/react 会自动从 node_modules 加载 Monaco Editor
+// 不需要手动配置路径，它会自动处理资源加载
 import { ConnectionConfig } from '../types';
 import { getAllCompletions, parseTableName, getKeywords, getAISuggestions } from '../utils/sqlAutocomplete';
 import { beautifySql } from '../utils/sqlFormatter';
+import { useAIConfig } from '../contexts/AIConfigContext';
+
+const AI_SUGGESTION_TIMEOUT = 800; // ms; guard AI request latency from blocking基本补全
+
+const withTimeout = <T,>(promise: Promise<T>, timeout: number, fallback: T): Promise<T> => {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      resolve(fallback);
+    }, timeout);
+
+    promise
+      .then((value) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      })
+      .catch(() => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        resolve(fallback);
+      });
+  });
+};
 
 interface SqlEditorProps {
   value: string;
@@ -26,8 +64,142 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
   placeholder = '请输入SQL语句...',
   onSelectionChange,
 }) => {
+  const { aiEnabled, features } = useAIConfig();
+  const aiAutocompleteEnabled = aiEnabled && features.autocomplete;
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
-  const monacoRef = useRef<typeof monaco | null>(null);
+  type MonacoNS = typeof import('monaco-editor');
+  const monacoRef = useRef<MonacoNS | null>(null);
+  
+  // 使用 useMonaco hook 检查 Monaco 加载状态
+  const monacoInstance = useMonaco();
+  const [, forceUpdate] = useState(0);
+  
+  // 直接使用全局 monaco 作为后备方案
+  const globalMonacoRef = useRef<any>(null);
+  const editorContainerRef = useRef<HTMLDivElement>(null);
+  const [useDirectMonaco, setUseDirectMonaco] = useState(false);
+  
+  useEffect(() => {
+    // 定期检查全局 monaco
+    const checkGlobalMonaco = () => {
+      if ((window as any).monaco && !globalMonacoRef.current) {
+        globalMonacoRef.current = (window as any).monaco;
+        console.info('[monaco] 检测到全局 monaco，保存到 ref');
+        // 如果 useMonaco 返回 null，使用直接创建方式
+        if (!monacoInstance) {
+          console.info('[monaco] useMonaco 返回 null，将使用直接创建方式');
+          setUseDirectMonaco(true);
+        }
+        forceUpdate(prev => prev + 1);
+      }
+    };
+    
+    checkGlobalMonaco();
+    const interval = setInterval(checkGlobalMonaco, 500);
+    return () => clearInterval(interval);
+  }, [monacoInstance]);
+  
+  // 直接使用全局 monaco 创建 editor
+  useEffect(() => {
+    if (useDirectMonaco && globalMonacoRef.current && editorContainerRef.current && !editorRef.current) {
+      const monaco = globalMonacoRef.current;
+      console.info('[monaco] 直接使用全局 monaco 创建 editor');
+      
+      try {
+        const editor = monaco.editor.create(editorContainerRef.current, {
+          value: initialValueRef.current,
+          language: 'sql',
+          theme: 'vs',
+          minimap: { enabled: false },
+          scrollBeyondLastLine: false,
+          fontSize: 14,
+          lineNumbers: 'on',
+          wordWrap: 'on',
+          automaticLayout: true,
+          tabSize: 2,
+          suggestOnTriggerCharacters: true,
+          quickSuggestions: {
+            other: true,
+            comments: false,
+            strings: false,
+          },
+        });
+        
+        editorRef.current = editor;
+        monacoRef.current = monaco;
+        
+        // 监听内容变化，同步到 onChange
+        const changeDisposable = editor.onDidChangeModelContent(() => {
+          const currentValue = editor.getValue();
+          onChange(currentValue);
+        });
+        
+        // 存储 disposable，以便清理
+        (editor as any).__changeDisposable = changeDisposable;
+        
+        // 调用原来的 handleEditorDidMount 逻辑
+        handleEditorDidMount(editor, monaco);
+        
+        console.info('[monaco] 直接创建 editor 成功');
+      } catch (error) {
+        console.error('[monaco] 直接创建 editor 失败:', error);
+      }
+    }
+    
+    return () => {
+      if (editorRef.current && useDirectMonaco) {
+        editorRef.current.dispose();
+        editorRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [useDirectMonaco]); // initialValueRef 是 ref，不会变化，不需要加入依赖
+  
+  // 调试日志：确认组件渲染和 Monaco 状态
+  useEffect(() => {
+    const checkMonaco = () => {
+      const hasGlobalMonaco = !!(window as any).monaco;
+      const hasRequire = typeof (window as any).require === 'function';
+      console.info('[monaco] SqlEditor 组件已渲染', { 
+        monacoInstance: !!monacoInstance,
+        hasEditor: !!editorRef.current,
+        globalMonaco: hasGlobalMonaco,
+        globalRequire: hasRequire,
+        // 检查 @monaco-editor/react 的 loader 状态
+        loaderState: (window as any).__MONACO_LOADER_STATE__ || 'unknown'
+      });
+      
+      // 如果全局 monaco 存在但 useMonaco 返回 null，尝试手动触发
+      if (hasGlobalMonaco && (window as any).monaco?.editor && !monacoInstance) {
+        console.warn('[monaco] 全局 monaco 存在但 useMonaco 返回 null，Editor 组件可能无法正常工作');
+        console.info('[monaco] 尝试手动触发 Editor 重新渲染...');
+        // 强制组件重新渲染，让 Editor 有机会检测到 monaco
+        forceUpdate(prev => prev + 1);
+      }
+    };
+    
+    checkMonaco();
+    
+    // 监听 monaco-ready 事件
+    const handleMonacoReady = () => {
+      console.info('[monaco] SqlEditor 收到 monaco-ready 事件，强制重新渲染');
+      forceUpdate(prev => prev + 1);
+    };
+    window.addEventListener('monaco-ready', handleMonacoReady);
+    
+    // 定期检查（作为后备方案）
+    const interval = setInterval(() => {
+      if ((window as any).monaco?.editor && !monacoInstance) {
+        console.info('[monaco] 通过定期检查发现 monaco 已就绪，强制重新渲染');
+        forceUpdate(prev => prev + 1);
+      }
+    }, 1000);
+    
+    return () => {
+      window.removeEventListener('monaco-ready', handleMonacoReady);
+      clearInterval(interval);
+    };
+  }, [monacoInstance]);
   const completionsRef = useRef<{
     keywords: string[];
     tables: string[];
@@ -120,8 +292,11 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
 
   // 配置 Monaco Editor
   const handleEditorDidMount: OnMount = useCallback((editor, monaco) => {
-    editorRef.current = editor;
-    monacoRef.current = monaco;
+    // 添加错误处理，防止 [object Event] 错误
+    try {
+      console.info('[monaco] SqlEditor onMount called');
+      editorRef.current = editor;
+      monacoRef.current = monaco;
 
     // 实际的补全逻辑
     const mapKind = (kind?: string) => {
@@ -230,14 +405,18 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
         }
       }
 
-      // AI智能补全建议
-      if (connectionIdRef.current) {
+      // AI智能补全建议（仅在AI功能启用时）
+      if (aiAutocompleteEnabled && connectionIdRef.current) {
         try {
-          const aiSuggestions = await getAISuggestions(
-            connectionIdRef.current,
-            textUntilPosition,
-            { line: position.lineNumber, column: position.column },
-            model.getValue()
+          const aiSuggestions = await withTimeout(
+            getAISuggestions(
+              connectionIdRef.current,
+              textUntilPosition,
+              { line: position.lineNumber, column: position.column },
+              model.getValue()
+            ),
+            AI_SUGGESTION_TIMEOUT,
+            []
           );
           aiSuggestions.forEach((item) => {
             if (!item.label || !item.insertText) {
@@ -342,6 +521,16 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
         strings: false,
       },
     });
+    } catch (error: any) {
+      // 静默处理 Monaco Editor 初始化错误
+      const errorStr = String(error || '');
+      if (errorStr.includes('[object Event]') || errorStr.includes('handleError')) {
+        console.warn('Monaco Editor 初始化错误已静默处理');
+        return;
+      }
+      // 其他错误正常抛出
+      console.error('Monaco Editor 初始化失败:', error);
+    }
   }, [onSelectionChange]);
 
   // 清理函数
@@ -406,7 +595,8 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
   };
 
   return (
-    <div style={{ border: '1px solid #d9d9d9', borderRadius: '4px', overflow: 'hidden' }}>
+    <MonacoErrorBoundary>
+      <div style={{ border: '1px solid #d9d9d9', borderRadius: '4px', overflow: 'hidden' }}>
       <div style={{ 
         padding: '4px 8px', 
         background: '#fafafa', 
@@ -427,30 +617,44 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
           </Button>
         </Space>
       </div>
-      <Editor
-        height={height}
-        defaultLanguage="sql"
-        defaultValue={initialValueRef.current}
-        onChange={(val) => onChange(val || '')}
-        onMount={handleEditorDidMount}
-        options={{
-          minimap: { enabled: false },
-          scrollBeyondLastLine: false,
-          fontSize: 14,
-          lineNumbers: 'on',
-          wordWrap: 'on',
-          automaticLayout: true,
-          tabSize: 2,
-          suggestOnTriggerCharacters: true,
-          quickSuggestions: {
-            other: true,
-            comments: false,
-            strings: false,
-          },
-        }}
-        theme="vs"
-      />
-    </div>
+      {useDirectMonaco && globalMonacoRef.current ? (
+        <div ref={editorContainerRef} style={{ height, border: '1px solid #d9d9d9' }} />
+      ) : (
+        <Editor
+          height={height}
+          defaultLanguage="sql"
+          defaultValue={initialValueRef.current}
+          beforeMount={(monacoInstance) => {
+            const hasCreate = !!(monacoInstance as any)?.editor?.create;
+            console.info('[monaco] SqlEditor beforeMount', { hasCreate, monacoInstance: !!monacoInstance });
+          }}
+          onChange={(val) => onChange(val || '')}
+          onMount={handleEditorDidMount}
+          onValidate={(markers) => {
+            // 静默处理验证错误，避免显示 [object Event]
+            // markers 是验证标记数组，这里不做处理
+          }}
+          options={{
+            minimap: { enabled: false },
+            scrollBeyondLastLine: false,
+            fontSize: 14,
+            lineNumbers: 'on',
+            wordWrap: 'on',
+            automaticLayout: true,
+            tabSize: 2,
+            suggestOnTriggerCharacters: true,
+            quickSuggestions: {
+              other: true,
+              comments: false,
+              strings: false,
+            },
+          }}
+          theme="vs"
+          loading={<div>加载编辑器...</div>}
+        />
+      )}
+      </div>
+    </MonacoErrorBoundary>
   );
 };
 

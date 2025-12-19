@@ -9,6 +9,8 @@ import {
   Space,
   Button,
   Modal,
+  Tag,
+  Descriptions,
 } from 'antd';
 import { DatabaseOutlined, SearchOutlined, CopyOutlined, FileTextOutlined } from '@ant-design/icons';
 import api from '../utils/api';
@@ -19,6 +21,7 @@ const SUPPORTED_OBJECTS: Record<string, string[]> = {
   oracle: ['tables', 'views', 'indexes', 'synonyms', 'procedures', 'triggers'],
   mysql: ['tables', 'views', 'indexes', 'procedures', 'triggers'],
   dm: ['tables', 'views', 'indexes', 'synonyms', 'procedures', 'triggers'],
+  gaussdb: ['tables', 'views', 'indexes', 'procedures', 'triggers'],
   redis: [], // Redis 不支持传统关系型数据库对象
 };
 
@@ -638,14 +641,204 @@ const DatabaseExplorer: React.FC = () => {
 
           {tableStructure && selectedConnection?.databaseType !== 'redis' && (
             <Card title={`表结构: ${tableStructure.tableName}`}>
-              <div style={{ marginBottom: 16 }}>
-                <strong>主键:</strong> {tableStructure.primaryKeys.join(', ')}
-              </div>
-              <Table
-                columns={structureColumns}
-                dataSource={tableStructure.columns}
-                rowKey="columnName"
-                pagination={false}
+              <Tabs
+                items={[
+                  {
+                    key: 'columns',
+                    label: '列信息',
+                    children: (
+                      <div>
+                        <div style={{ marginBottom: 16 }}>
+                          <strong>主键:</strong>{' '}
+                          {tableStructure.primaryKeys && tableStructure.primaryKeys.length > 0 ? (
+                            tableStructure.primaryKeys.map((pk, idx) => (
+                              <Tag key={idx} color="blue" style={{ marginLeft: 8 }}>
+                                {pk}
+                              </Tag>
+                            ))
+                          ) : (
+                            <span style={{ color: '#999' }}>无</span>
+                          )}
+                        </div>
+                        <Table
+                          columns={structureColumns}
+                          dataSource={tableStructure.columns}
+                          rowKey="columnName"
+                          pagination={false}
+                        />
+                      </div>
+                    ),
+                  },
+                  {
+                    key: 'indexes',
+                    label: `索引 (${tableStructure.indexes?.length || 0})`,
+                    children: tableStructure.indexes && tableStructure.indexes.length > 0 ? (
+                      <Table
+                        columns={[
+                          { title: '索引名', dataIndex: 'indexName', key: 'indexName' },
+                          {
+                            title: '唯一',
+                            dataIndex: 'nonUnique',
+                            key: 'nonUnique',
+                            render: (v: boolean) => (
+                              <Tag color={v ? 'default' : 'green'}>{v ? '否' : '是'}</Tag>
+                            ),
+                          },
+                          {
+                            title: '列',
+                            dataIndex: 'columns',
+                            key: 'columns',
+                            render: (columns: string[]) => (
+                              <Space>
+                                {columns.map((col, idx) => (
+                                  <Tag key={idx}>{col}</Tag>
+                                ))}
+                              </Space>
+                            ),
+                          },
+                        ]}
+                        dataSource={tableStructure.indexes}
+                        rowKey="indexName"
+                        pagination={false}
+                      />
+                    ) : (
+                      <div style={{ textAlign: 'center', padding: '40px', color: '#999' }}>
+                        暂无索引
+                      </div>
+                    ),
+                  },
+                  {
+                    key: 'checkConstraints',
+                    label: `检查约束 (${tableStructure.checkConstraints?.length || 0})`,
+                    children: tableStructure.checkConstraints && tableStructure.checkConstraints.length > 0 ? (
+                      <Table
+                        columns={[
+                          { title: '约束名', dataIndex: 'constraintName', key: 'constraintName' },
+                          {
+                            title: '检查条件',
+                            dataIndex: 'checkCondition',
+                            key: 'checkCondition',
+                            render: (text: string) => (
+                              <code style={{ background: '#f5f5f5', padding: '2px 6px', borderRadius: '2px' }}>
+                                {text}
+                              </code>
+                            ),
+                          },
+                        ]}
+                        dataSource={tableStructure.checkConstraints}
+                        rowKey="constraintName"
+                        pagination={false}
+                      />
+                    ) : (
+                      <div style={{ textAlign: 'center', padding: '40px', color: '#999' }}>
+                        暂无检查约束
+                      </div>
+                    ),
+                  },
+                  {
+                    key: 'triggers',
+                    label: `触发器 (${tableStructure.triggers?.length || 0})`,
+                    children: tableStructure.triggers && tableStructure.triggers.length > 0 ? (
+                      <Table
+                        columns={[
+                          { title: '触发器名', dataIndex: 'triggerName', key: 'triggerName' },
+                          {
+                            title: '类型',
+                            dataIndex: 'triggerType',
+                            key: 'triggerType',
+                            render: (text: string) => text || '-',
+                          },
+                          {
+                            title: '触发事件',
+                            dataIndex: 'triggeringEvent',
+                            key: 'triggeringEvent',
+                            render: (text: string) => text || '-',
+                          },
+                          {
+                            title: '状态',
+                            dataIndex: 'status',
+                            key: 'status',
+                            render: (status: string) => {
+                              if (!status) return '-';
+                              const upperStatus = status.toUpperCase();
+                              const color = upperStatus === 'ENABLED' || upperStatus === 'VALID' ? 'green' : 'red';
+                              return <Tag color={color}>{status}</Tag>;
+                            },
+                          },
+                          {
+                            title: '执行时机',
+                            dataIndex: 'actionTiming',
+                            key: 'actionTiming',
+                            render: (text: string) => text || '-',
+                          },
+                        ]}
+                        dataSource={tableStructure.triggers}
+                        rowKey="triggerName"
+                        pagination={false}
+                        expandable={{
+                          expandedRowRender: (record) => (
+                            <div style={{ padding: '16px', background: '#fafafa' }}>
+                              <Descriptions column={1} size="small">
+                                <Descriptions.Item label="触发器名">
+                                  {record.triggerName}
+                                </Descriptions.Item>
+                                {record.triggerType && (
+                                  <Descriptions.Item label="类型">
+                                    {record.triggerType}
+                                  </Descriptions.Item>
+                                )}
+                                {record.triggeringEvent && (
+                                  <Descriptions.Item label="触发事件">
+                                    {record.triggeringEvent}
+                                  </Descriptions.Item>
+                                )}
+                                {record.actionTiming && (
+                                  <Descriptions.Item label="执行时机">
+                                    {record.actionTiming}
+                                  </Descriptions.Item>
+                                )}
+                                {record.status && (
+                                  <Descriptions.Item label="状态">
+                                    <Tag
+                                      color={
+                                        record.status.toUpperCase() === 'ENABLED' ||
+                                        record.status.toUpperCase() === 'VALID'
+                                          ? 'green'
+                                          : 'red'
+                                      }
+                                    >
+                                      {record.status}
+                                    </Tag>
+                                  </Descriptions.Item>
+                                )}
+                                {record.actionStatement && (
+                                  <Descriptions.Item label="执行语句">
+                                    <pre
+                                      style={{
+                                        background: '#f5f5f5',
+                                        padding: '8px',
+                                        borderRadius: '4px',
+                                        fontSize: '12px',
+                                        maxHeight: '200px',
+                                        overflow: 'auto',
+                                      }}
+                                    >
+                                      {record.actionStatement}
+                                    </pre>
+                                  </Descriptions.Item>
+                                )}
+                              </Descriptions>
+                            </div>
+                          ),
+                        }}
+                      />
+                    ) : (
+                      <div style={{ textAlign: 'center', padding: '40px', color: '#999' }}>
+                        暂无触发器
+                      </div>
+                    ),
+                  },
+                ]}
               />
             </Card>
           )}

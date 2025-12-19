@@ -7,7 +7,7 @@
 
     <groupId>com.database</groupId>
     <artifactId>database-web</artifactId>
-    <version>1.0.1</version>
+    <version>1.0.2</version>
     <packaging>jar</packaging>
 
     <name>Database Web System</name>
@@ -107,6 +107,13 @@
             <version>8.1.4.48</version>
         </dependency>
 
+        <!-- 华为 GaussDB JDBC 驱动 -->
+        <dependency>
+            <groupId>com.huawei.gaussdb</groupId>
+            <artifactId>gaussdbjdbc</artifactId>
+            <version>5.0.0-SNAPSHOT</version>
+        </dependency>
+
         <!-- Redis -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -142,6 +149,18 @@
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
+        </dependency>
+
+        <!-- Apache POI for Excel export -->
+        <dependency>
+            <groupId>org.apache.poi</groupId>
+            <artifactId>poi</artifactId>
+            <version>5.2.5</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.poi</groupId>
+            <artifactId>poi-ooxml</artifactId>
+            <version>5.2.5</version>
         </dependency>
 
         <!-- HTTP客户端（用于调用AI API） -->

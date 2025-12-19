@@ -59,6 +59,9 @@ public class DoubaoProvider implements LLMProvider {
     @Value("${ai.doubao.retry-count:2}")
     private Integer retryCount;
     
+    @Value("${ai.doubao.enable-thinking:true}")
+    private Boolean enableThinking;
+    
     private OkHttpClient httpClient;
     private final ObjectMapper objectMapper;
     
@@ -86,8 +89,8 @@ public class DoubaoProvider implements LLMProvider {
             .retryOnConnectionFailure(true) // 连接失败时自动重试
             .build();
         
-        log.info("豆包API客户端初始化: connectTimeout={}ms, readTimeout={}ms, writeTimeout={}ms, retryCount={}",
-            connectTimeout, readTimeout, writeTimeout, retryCount);
+        log.info("豆包API客户端初始化: connectTimeout={}ms, readTimeout={}ms, writeTimeout={}ms, retryCount={}, enableThinking={}",
+            connectTimeout, readTimeout, writeTimeout, retryCount, enableThinking);
     }
     
     @Override
@@ -103,6 +106,10 @@ public class DoubaoProvider implements LLMProvider {
         requestBody.put("messages", convertMessages(request.getMessages()));
         requestBody.put("temperature", request.getTemperature() != null ? request.getTemperature() : temperature);
         requestBody.put("max_tokens", request.getMaxTokens() != null ? request.getMaxTokens() : maxTokens);
+        // 启用思考模式，让AI展示思考过程
+        if (enableThinking != null && enableThinking) {
+            requestBody.put("enable_thinking", true);
+        }
         
         // 构建HTTP请求
         // 确保baseUrl末尾没有斜杠，避免双斜杠问题
@@ -235,6 +242,10 @@ public class DoubaoProvider implements LLMProvider {
             requestBody.put("temperature", request.getTemperature() != null ? request.getTemperature() : temperature);
             requestBody.put("max_tokens", request.getMaxTokens() != null ? request.getMaxTokens() : maxTokens);
             requestBody.put("stream", true); // 启用流式响应
+            // 启用思考模式，让AI展示思考过程
+            if (enableThinking != null && enableThinking) {
+                requestBody.put("enable_thinking", true);
+            }
             
             // 构建HTTP请求
             String normalizedBaseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
@@ -251,6 +262,7 @@ public class DoubaoProvider implements LLMProvider {
                 .build();
             
             // 发送请求并处理流式响应
+            // 注意：这里使用同步调用，但会在异步线程中执行，不会阻塞主线程
             try (Response response = httpClient.newCall(httpRequest).execute()) {
                 if (!response.isSuccessful()) {
                     String errorBody = response.body() != null ? response.body().string() : "";
@@ -266,7 +278,8 @@ public class DoubaoProvider implements LLMProvider {
                     return;
                 }
                 
-                // 解析流式响应
+                // 解析流式响应，实时处理每个数据块
+                // BufferedSource 会实时读取流式数据，不会等待完整响应
                 parseStreamResponse(responseBody.source(), onChunk, onComplete, onError);
             }
             
@@ -285,6 +298,7 @@ public class DoubaoProvider implements LLMProvider {
             StringBuilder fullContent = new StringBuilder();
             String line;
             
+            // 实时读取流式数据，每读取一行就立即处理
             while ((line = source.readUtf8Line()) != null) {
                 if (line.trim().isEmpty()) {
                     continue;
@@ -310,11 +324,25 @@ public class DoubaoProvider implements LLMProvider {
                         if (choices != null && choices.isArray() && choices.size() > 0) {
                             JsonNode choice = choices.get(0);
                             JsonNode delta = choice.get("delta");
-                            if (delta != null && delta.has("content")) {
-                                String content = delta.get("content").asText();
-                                if (content != null && !content.isEmpty()) {
-                                    fullContent.append(content);
-                                    onChunk.accept(content);
+                            if (delta != null) {
+                                // 处理思考模式：优先处理 thinking 字段（思考过程）
+                                if (delta.has("thinking")) {
+                                    String thinking = delta.get("thinking").asText();
+                                    if (thinking != null && !thinking.isEmpty()) {
+                                        // 思考过程可以单独处理，也可以合并到内容中
+                                        // 这里选择合并，让前端能看到思考过程
+                                        fullContent.append(thinking);
+                                        onChunk.accept(thinking);
+                                    }
+                                }
+                                // 处理正常内容
+                                if (delta.has("content")) {
+                                    String content = delta.get("content").asText();
+                                    if (content != null && !content.isEmpty()) {
+                                        fullContent.append(content);
+                                        // 立即调用回调，实时推送数据块
+                                        onChunk.accept(content);
+                                    }
                                 }
                             }
                             
@@ -326,7 +354,7 @@ public class DoubaoProvider implements LLMProvider {
                                 LLMResponse response = new LLMResponse();
                                 response.setContent(fullContent.toString());
                                 
-                                // 解析usage信息
+                                // 解析usage信息（通常在最后一个消息中）
                                 JsonNode usage = jsonNode.get("usage");
                                 if (usage != null) {
                                     response.setPromptTokens(usage.has("prompt_tokens") ? 
@@ -343,7 +371,7 @@ public class DoubaoProvider implements LLMProvider {
                         }
                     } catch (Exception e) {
                         log.warn("解析流式数据失败: {}", data, e);
-                        // 继续处理下一行
+                        // 继续处理下一行，不中断流式处理
                     }
                 }
             }
@@ -353,6 +381,9 @@ public class DoubaoProvider implements LLMProvider {
                 LLMResponse response = new LLMResponse();
                 response.setContent(fullContent.toString());
                 onComplete.accept(response);
+            } else {
+                // 如果没有任何内容，可能是流式响应异常结束
+                onError.accept(new RuntimeException("流式响应异常结束，未收到任何内容"));
             }
             
         } catch (IOException e) {

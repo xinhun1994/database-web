@@ -11,8 +11,12 @@ import {
   LogoutOutlined,
   LockOutlined,
   RobotOutlined,
+  FileTextOutlined,
+  SettingOutlined,
+  BarChartOutlined,
 } from '@ant-design/icons';
 import { useAuth } from '../contexts/AuthContext';
+import { useAIConfig } from '../contexts/AIConfigContext';
 import api from '../utils/api';
 
 const { Header, Content } = AntLayout;
@@ -25,6 +29,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
   const location = useLocation();
   const navigate = useNavigate();
   const { user, logout, hasRole, token } = useAuth();
+  const { aiEnabled } = useAIConfig();
   const [changePasswordVisible, setChangePasswordVisible] = useState(false);
   const [changePasswordForm] = Form.useForm();
 
@@ -50,14 +55,28 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
       label: <Link to="/query-history">执行记录</Link>,
     },
     {
+      key: '/statistics-query',
+      icon: <BarChartOutlined />,
+      label: <Link to="/statistics-query">统计查询</Link>,
+    },
+    ...(hasRole('ADMIN') || hasRole('EXECUTE') ? [{
+      key: '/batch-execution',
+      icon: <FileTextOutlined />,
+      label: <Link to="/batch-execution">批量执行</Link>,
+    }] : []),
+    ...(aiEnabled ? [{
       key: '/ai-chat',
       icon: <RobotOutlined />,
       label: <Link to="/ai-chat">AI 智能问答</Link>,
-    },
+    }] : []),
     ...(hasRole('ADMIN') ? [{
       key: '/user',
       icon: <UsergroupAddOutlined />,
       label: <Link to="/user">用户管理</Link>,
+    }, {
+      key: '/settings',
+      icon: <SettingOutlined />,
+      label: <Link to="/settings">系统设置</Link>,
     }] : []),
   ];
 

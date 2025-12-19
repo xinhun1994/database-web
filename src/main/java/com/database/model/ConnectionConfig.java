@@ -37,6 +37,13 @@ public class ConnectionConfig {
     
     private Boolean autoCommit = true;
     
+    /**
+     * 动态参数配置（JSON格式存储）
+     * 格式：{"param1": "value1", "param2": "value2"}
+     */
+    @Column(name = "dynamic_params", columnDefinition = "TEXT")
+    private String dynamicParams;
+    
     @Column(name = "create_time")
     private LocalDateTime createTime;
     

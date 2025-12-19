@@ -19,7 +19,9 @@
     "sql-formatter": "^15.0.0"
   },
   "scripts": {
-    "start": "react-scripts start",
+    "prestart": "node scripts/copy-monaco-assets.js",
+    "start": "DANGEROUSLY_DISABLE_HOST_CHECK=true react-scripts start",
+    "prebuild": "node scripts/copy-monaco-assets.js",
     "build": "react-scripts build",
     "test": "react-scripts test",
     "eject": "react-scripts eject"

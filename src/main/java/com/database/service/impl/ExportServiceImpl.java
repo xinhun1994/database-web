@@ -1,0 +1,1185 @@
+package com.database.service.impl;
+
+import com.database.dto.ConnectionDTO;
+import com.database.dto.QueryDTO;
+import com.database.enums.DatabaseType;
+import com.database.model.ConnectionConfig;
+import com.database.repository.ConnectionConfigRepository;
+import com.database.service.ExportService;
+import com.database.service.QueryService;
+import com.database.util.ConnectionManager;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.apache.poi.ss.usermodel.*;
+import org.apache.poi.xssf.streaming.SXSSFWorkbook;
+import org.springframework.stereotype.Service;
+
+import javax.servlet.http.HttpServletResponse;
+import java.io.PrintWriter;
+import java.sql.*;
+import java.util.*;
+
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class ExportServiceImpl implements ExportService {
+    
+    private final ConnectionConfigRepository repository;
+    private final ConnectionManager connectionManager;
+    private final QueryService queryService;
+    private final ObjectMapper objectMapper;
+    
+    @Override
+    public void exportAsInsertSql(QueryDTO dto, String tableName, List<String> primaryKeys, 
+                                  HttpServletResponse response, String exportScope, Integer current, Integer size, Integer batchSize) {
+        try {
+            ConnectionConfig config = repository.findById(dto.getConnectionId())
+                    .orElseThrow(() -> new RuntimeException("连接配置不存在"));
+            
+            DatabaseType dbType = DatabaseType.fromCode(config.getDatabaseType());
+            
+            if (dbType == DatabaseType.REDIS) {
+                throw new RuntimeException("Redis不支持SQL导出");
+            }
+            
+            Connection conn = connectionManager.getConnection(dto.getConnectionId(), 
+                convertToDTO(config), dbType);
+            
+            String sql = dto.getSql().trim();
+            // 移除末尾的分号
+            if (sql.endsWith(";")) {
+                sql = sql.substring(0, sql.length() - 1).trim();
+            }
+            
+            response.setContentType("text/plain;charset=UTF-8");
+            response.setHeader("Content-Disposition", "attachment; filename=export_insert.sql");
+            
+            PrintWriter writer = response.getWriter();
+            
+            // 获取列名（从第一页数据获取）
+            final Set<String>[] columnsRef = new Set[]{null};
+            final boolean[] isFirstBatch = {true};
+            
+            if ("CURRENT_PAGE".equalsIgnoreCase(exportScope) && current != null && size != null) {
+                // 导出当前页
+                QueryDTO pageDto = new QueryDTO();
+                pageDto.setConnectionId(dto.getConnectionId());
+                pageDto.setSql(dto.getSql());
+                pageDto.setCurrent(current);
+                pageDto.setSize(size);
+                
+                var result = queryService.executeQuery(pageDto);
+                List<Map<String, Object>> records = result.getRecords();
+                
+                if (records.isEmpty()) {
+                    writer.write("-- 查询结果为空\n");
+                    writer.flush();
+                    return;
+                }
+                
+                // 获取列名并过滤掉rn列
+                Set<String> allColumns = records.get(0).keySet();
+                columnsRef[0] = new LinkedHashSet<>();
+                for (String col : allColumns) {
+                    if (!"rn".equalsIgnoreCase(col) && !"RN".equals(col)) {
+                        columnsRef[0].add(col);
+                    }
+                }
+                writeInsertStatements(writer, records, columnsRef[0], dbType, tableName);
+            } else {
+                // 导出所有数据（分批处理）
+                executeQueryInBatches(conn, sql, batchSize != null ? batchSize : 10000, batch -> {
+                    if (isFirstBatch[0]) {
+                        if (batch.isEmpty()) {
+                            writer.write("-- 查询结果为空\n");
+                            writer.flush();
+                            return;
+                        }
+                        // 获取列名并过滤掉rn列
+                        Set<String> allColumns = batch.get(0).keySet();
+                        columnsRef[0] = new LinkedHashSet<>();
+                        for (String col : allColumns) {
+                            if (!"rn".equalsIgnoreCase(col) && !"RN".equals(col)) {
+                                columnsRef[0].add(col);
+                            }
+                        }
+                        isFirstBatch[0] = false;
+                    }
+                    writeInsertStatements(writer, batch, columnsRef[0], dbType, tableName);
+                    writer.flush(); // 每批刷新一次
+                });
+            }
+            
+            writer.flush();
+        } catch (Exception e) {
+            log.error("导出INSERT SQL失败", e);
+            throw new RuntimeException("导出INSERT SQL失败: " + e.getMessage());
+        }
+    }
+    
+    /**
+     * 写入INSERT语句
+     * columns 参数已经过滤掉了rn列
+     */
+    private void writeInsertStatements(PrintWriter writer, List<Map<String, Object>> records, 
+                                      Set<String> columns, DatabaseType dbType, String tableName) {
+        for (Map<String, Object> record : records) {
+            writer.write("INSERT INTO ");
+            writer.write(quoteIdentifier(dbType, tableName));
+            writer.write(" (");
+            
+            boolean first = true;
+            for (String column : columns) {
+                if (!first) writer.write(", ");
+                writer.write(quoteIdentifier(dbType, column));
+                first = false;
+            }
+            
+            writer.write(") VALUES (");
+            
+            first = true;
+            for (String column : columns) {
+                if (!first) writer.write(", ");
+                Object value = record.get(column);
+                writer.write(formatSqlValue(value));
+                first = false;
+            }
+            
+            writer.write(");\n");
+        }
+    }
+    
+    @Override
+    public void exportAsUpdateSql(QueryDTO dto, String tableName, List<String> primaryKeys, 
+                                  HttpServletResponse response, String exportScope, Integer current, Integer size, Integer batchSize) {
+        try {
+            ConnectionConfig config = repository.findById(dto.getConnectionId())
+                    .orElseThrow(() -> new RuntimeException("连接配置不存在"));
+            
+            DatabaseType dbType = DatabaseType.fromCode(config.getDatabaseType());
+            
+            if (dbType == DatabaseType.REDIS) {
+                throw new RuntimeException("Redis不支持SQL导出");
+            }
+            
+            Connection conn = connectionManager.getConnection(dto.getConnectionId(), 
+                convertToDTO(config), dbType);
+            
+            String sql = dto.getSql().trim();
+            // 移除末尾的分号
+            if (sql.endsWith(";")) {
+                sql = sql.substring(0, sql.length() - 1).trim();
+            }
+            
+            response.setContentType("text/plain;charset=UTF-8");
+            response.setHeader("Content-Disposition", "attachment; filename=export_update.sql");
+            
+            PrintWriter writer = response.getWriter();
+            
+            // 获取列名和主键
+            final Set<String>[] columnsRef = new Set[]{null};
+            final List<String>[] finalPrimaryKeys = new List[]{primaryKeys};
+            final boolean[] isFirstBatch = {true};
+            
+            if ("CURRENT_PAGE".equalsIgnoreCase(exportScope) && current != null && size != null) {
+                // 导出当前页
+                QueryDTO pageDto = new QueryDTO();
+                pageDto.setConnectionId(dto.getConnectionId());
+                pageDto.setSql(dto.getSql());
+                pageDto.setCurrent(current);
+                pageDto.setSize(size);
+                
+                var result = queryService.executeQuery(pageDto);
+                List<Map<String, Object>> records = result.getRecords();
+                
+                if (records.isEmpty()) {
+                    writer.write("-- 查询结果为空\n");
+                    writer.flush();
+                    return;
+                }
+                
+                // 获取列名并过滤掉rn列
+                Set<String> allColumns = records.get(0).keySet();
+                columnsRef[0] = new LinkedHashSet<>();
+                for (String col : allColumns) {
+                    if (!"rn".equalsIgnoreCase(col) && !"RN".equals(col)) {
+                        columnsRef[0].add(col);
+                    }
+                }
+                if (finalPrimaryKeys[0] == null || finalPrimaryKeys[0].isEmpty()) {
+                    finalPrimaryKeys[0] = new ArrayList<>(columnsRef[0]);
+                } else {
+                    // 从主键列表中过滤掉rn列
+                    List<String> filteredKeys = new ArrayList<>();
+                    for (String key : finalPrimaryKeys[0]) {
+                        if (!"rn".equalsIgnoreCase(key) && !"RN".equals(key)) {
+                            filteredKeys.add(key);
+                        }
+                    }
+                    finalPrimaryKeys[0] = filteredKeys;
+                }
+                writeUpdateStatements(writer, records, columnsRef[0], finalPrimaryKeys[0], dbType, tableName);
+            } else {
+                // 导出所有数据（分批处理）
+                executeQueryInBatches(conn, sql, batchSize != null ? batchSize : 10000, batch -> {
+                    if (isFirstBatch[0]) {
+                        if (batch.isEmpty()) {
+                            writer.write("-- 查询结果为空\n");
+                            writer.flush();
+                            return;
+                        }
+                        // 获取列名并过滤掉rn列
+                        Set<String> allColumns = batch.get(0).keySet();
+                        columnsRef[0] = new LinkedHashSet<>();
+                        for (String col : allColumns) {
+                            if (!"rn".equalsIgnoreCase(col) && !"RN".equals(col)) {
+                                columnsRef[0].add(col);
+                            }
+                        }
+                        if (finalPrimaryKeys[0] == null || finalPrimaryKeys[0].isEmpty()) {
+                            finalPrimaryKeys[0] = new ArrayList<>(columnsRef[0]);
+                        } else {
+                            // 从主键列表中过滤掉rn列
+                            List<String> filteredKeys = new ArrayList<>();
+                            for (String key : finalPrimaryKeys[0]) {
+                                if (!"rn".equalsIgnoreCase(key) && !"RN".equals(key)) {
+                                    filteredKeys.add(key);
+                                }
+                            }
+                            finalPrimaryKeys[0] = filteredKeys;
+                        }
+                        isFirstBatch[0] = false;
+                    }
+                    writeUpdateStatements(writer, batch, columnsRef[0], finalPrimaryKeys[0], dbType, tableName);
+                    writer.flush(); // 每批刷新一次
+                });
+            }
+            
+            writer.flush();
+        } catch (Exception e) {
+            log.error("导出UPDATE SQL失败", e);
+            throw new RuntimeException("导出UPDATE SQL失败: " + e.getMessage());
+        }
+    }
+    
+    /**
+     * 写入UPDATE语句
+     * columns 和 primaryKeys 参数已经过滤掉了rn列
+     */
+    private void writeUpdateStatements(PrintWriter writer, List<Map<String, Object>> records, 
+                                      Set<String> columns, List<String> primaryKeys, DatabaseType dbType, String tableName) {
+        for (Map<String, Object> record : records) {
+            writer.write("UPDATE ");
+            writer.write(quoteIdentifier(dbType, tableName));
+            writer.write(" SET ");
+            
+            boolean first = true;
+            for (String column : columns) {
+                // 跳过主键列（主键不更新）
+                if (primaryKeys.contains(column)) {
+                    continue;
+                }
+                if (!first) writer.write(", ");
+                writer.write(quoteIdentifier(dbType, column));
+                writer.write(" = ");
+                writer.write(formatSqlValue(record.get(column)));
+                first = false;
+            }
+            
+            writer.write(" WHERE ");
+            
+            first = true;
+            for (String key : primaryKeys) {
+                if (!first) writer.write(" AND ");
+                writer.write(quoteIdentifier(dbType, key));
+                writer.write(" = ");
+                writer.write(formatSqlValue(record.get(key)));
+                first = false;
+            }
+            
+            writer.write(";\n");
+        }
+    }
+    
+    @Override
+    public void exportAsExcel(QueryDTO dto, HttpServletResponse response, String exportScope, Integer current, Integer size, Integer batchSize) {
+        try {
+            ConnectionConfig config = repository.findById(dto.getConnectionId())
+                    .orElseThrow(() -> new RuntimeException("连接配置不存在"));
+            
+            DatabaseType dbType = DatabaseType.fromCode(config.getDatabaseType());
+            
+            response.setContentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+            response.setHeader("Content-Disposition", "attachment; filename=export.xlsx");
+            
+            // 使用 SXSSFWorkbook 进行流式写入，避免内存溢出
+            // 在内存中只保留1000行，超过的行会写入临时文件
+            try (SXSSFWorkbook workbook = new SXSSFWorkbook(1000)) {
+                Sheet sheet = workbook.createSheet("查询结果");
+                
+                // 创建样式
+                CellStyle headerStyle = workbook.createCellStyle();
+                Font headerFont = workbook.createFont();
+                headerFont.setBold(true);
+                headerStyle.setFont(headerFont);
+                headerStyle.setFillForegroundColor(IndexedColors.GREY_25_PERCENT.getIndex());
+                headerStyle.setFillPattern(FillPatternType.SOLID_FOREGROUND);
+                
+                final List<String>[] columnListRef = new List[]{null};
+                final int[] rowNumRef = {1};
+                final boolean[] isFirstBatch = {true};
+                
+                if (dbType == DatabaseType.REDIS) {
+                    // Redis查询结果
+                    if ("CURRENT_PAGE".equalsIgnoreCase(exportScope) && current != null && size != null) {
+                        QueryDTO pageDto = new QueryDTO();
+                        pageDto.setConnectionId(dto.getConnectionId());
+                        pageDto.setSql(dto.getSql());
+                        pageDto.setCurrent(current);
+                        pageDto.setSize(size);
+                        var result = queryService.executeQuery(pageDto);
+                        writeExcelData(sheet, result.getRecords(), headerStyle, columnListRef, rowNumRef, isFirstBatch);
+                    } else {
+                        var result = queryService.executeQuery(dto);
+                        writeExcelData(sheet, result.getRecords(), headerStyle, columnListRef, rowNumRef, isFirstBatch);
+                    }
+                } else {
+                    Connection conn = connectionManager.getConnection(dto.getConnectionId(), 
+                        convertToDTO(config), dbType);
+                    
+                    String sql = dto.getSql().trim();
+                    // 移除末尾的分号
+                    if (sql.endsWith(";")) {
+                        sql = sql.substring(0, sql.length() - 1).trim();
+                    }
+                    
+                    if ("CURRENT_PAGE".equalsIgnoreCase(exportScope) && current != null && size != null) {
+                        // 导出当前页
+                        QueryDTO pageDto = new QueryDTO();
+                        pageDto.setConnectionId(dto.getConnectionId());
+                        pageDto.setSql(dto.getSql());
+                        pageDto.setCurrent(current);
+                        pageDto.setSize(size);
+                        
+                        var result = queryService.executeQuery(pageDto);
+                        writeExcelData(sheet, result.getRecords(), headerStyle, columnListRef, rowNumRef, isFirstBatch);
+                    } else {
+                        // 导出所有数据（分批处理）
+                        executeQueryInBatches(conn, sql, batchSize != null ? batchSize : 10000, batch -> {
+                            writeExcelData(sheet, batch, headerStyle, columnListRef, rowNumRef, isFirstBatch);
+                        });
+                    }
+                }
+                
+                // 自动调整列宽（只对前100行进行采样，避免性能问题）
+                if (columnListRef[0] != null && !columnListRef[0].isEmpty()) {
+                    for (int i = 0; i < columnListRef[0].size(); i++) {
+                        sheet.setColumnWidth(i, 5000); // 设置默认列宽
+                    }
+                }
+                
+                workbook.write(response.getOutputStream());
+                workbook.dispose(); // 清理临时文件
+            }
+        } catch (Exception e) {
+            log.error("导出Excel失败", e);
+            throw new RuntimeException("导出Excel失败: " + e.getMessage());
+        }
+    }
+    
+    /**
+     * 写入Excel数据
+     */
+    private void writeExcelData(Sheet sheet, List<Map<String, Object>> records, CellStyle headerStyle,
+                               List<String>[] columnListRef, int[] rowNumRef, boolean[] isFirstBatch) {
+        if (records.isEmpty()) {
+            if (isFirstBatch[0]) {
+                Row headerRow = sheet.createRow(0);
+                headerRow.createCell(0).setCellValue("查询结果为空");
+            }
+            return;
+        }
+        
+        // 获取列名（从第一页数据获取）
+        if (isFirstBatch[0]) {
+            Set<String> columns = new LinkedHashSet<>();
+            for (Map<String, Object> record : records) {
+                columns.addAll(record.keySet());
+            }
+            columnListRef[0] = new ArrayList<>(columns);
+            
+            // 创建表头
+            Row headerRow = sheet.createRow(0);
+            for (int i = 0; i < columnListRef[0].size(); i++) {
+                Cell cell = headerRow.createCell(i);
+                cell.setCellValue(columnListRef[0].get(i));
+                cell.setCellStyle(headerStyle);
+            }
+            
+            isFirstBatch[0] = false;
+            rowNumRef[0] = 1;
+        }
+        
+        // 填充数据
+        for (Map<String, Object> record : records) {
+            Row row = sheet.createRow(rowNumRef[0]++);
+            for (int i = 0; i < columnListRef[0].size(); i++) {
+                Cell cell = row.createCell(i);
+                Object value = record.get(columnListRef[0].get(i));
+                setCellValue(cell, value);
+            }
+        }
+    }
+    
+    @Override
+    public void exportAsJson(QueryDTO dto, HttpServletResponse response, String exportScope, Integer current, Integer size, Integer batchSize) {
+        try {
+            ConnectionConfig config = repository.findById(dto.getConnectionId())
+                    .orElseThrow(() -> new RuntimeException("连接配置不存在"));
+            
+            DatabaseType dbType = DatabaseType.fromCode(config.getDatabaseType());
+            
+            response.setContentType("application/json;charset=UTF-8");
+            response.setHeader("Content-Disposition", "attachment; filename=export.json");
+            
+            PrintWriter writer = response.getWriter();
+            final boolean[] isFirstItem = {true};
+            
+            writer.write("[\n");
+            
+            if (dbType == DatabaseType.REDIS) {
+                // Redis查询结果
+                if ("CURRENT_PAGE".equalsIgnoreCase(exportScope) && current != null && size != null) {
+                    QueryDTO pageDto = new QueryDTO();
+                    pageDto.setConnectionId(dto.getConnectionId());
+                    pageDto.setSql(dto.getSql());
+                    pageDto.setCurrent(current);
+                    pageDto.setSize(size);
+                    var result = queryService.executeQuery(pageDto);
+                    writeJsonRecords(writer, result.getRecords(), isFirstItem);
+                } else {
+                    var result = queryService.executeQuery(dto);
+                    writeJsonRecords(writer, result.getRecords(), isFirstItem);
+                }
+            } else {
+                Connection conn = connectionManager.getConnection(dto.getConnectionId(), 
+                    convertToDTO(config), dbType);
+                
+                String sql = dto.getSql().trim();
+                // 移除末尾的分号
+                if (sql.endsWith(";")) {
+                    sql = sql.substring(0, sql.length() - 1).trim();
+                }
+                
+                if ("CURRENT_PAGE".equalsIgnoreCase(exportScope) && current != null && size != null) {
+                    // 导出当前页
+                    QueryDTO pageDto = new QueryDTO();
+                    pageDto.setConnectionId(dto.getConnectionId());
+                    pageDto.setSql(dto.getSql());
+                    pageDto.setCurrent(current);
+                    pageDto.setSize(size);
+                    
+                    var result = queryService.executeQuery(pageDto);
+                    writeJsonRecords(writer, result.getRecords(), isFirstItem);
+                } else {
+                    // 导出所有数据（分批处理）
+                    executeQueryInBatches(conn, sql, batchSize != null ? batchSize : 10000, batch -> {
+                        writeJsonRecords(writer, batch, isFirstItem);
+                        writer.flush(); // 每批刷新一次
+                    });
+                }
+            }
+            
+            writer.write("\n]");
+            writer.flush();
+        } catch (Exception e) {
+            log.error("导出JSON失败", e);
+            throw new RuntimeException("导出JSON失败: " + e.getMessage());
+        }
+    }
+    
+    /**
+     * 写入JSON记录
+     */
+    private void writeJsonRecords(PrintWriter writer, List<Map<String, Object>> records, boolean[] isFirstItem) {
+        try {
+            for (Map<String, Object> record : records) {
+                if (!isFirstItem[0]) {
+                    writer.write(",\n");
+                }
+                String json = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(record);
+                // 添加缩进
+                String indented = "  " + json.replace("\n", "\n  ");
+                writer.write(indented);
+                isFirstItem[0] = false;
+            }
+        } catch (Exception e) {
+            log.error("写入JSON记录失败", e);
+            throw new RuntimeException("写入JSON记录失败: " + e.getMessage());
+        }
+    }
+    
+    /**
+     * 执行查询获取所有数据（不分页）
+     */
+    private List<Map<String, Object>> executeQueryAll(Connection conn, String sql) throws SQLException {
+        List<Map<String, Object>> records = new ArrayList<>();
+        
+        try (Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery(sql)) {
+            
+            ResultSetMetaData metaData = rs.getMetaData();
+            int columnCount = metaData.getColumnCount();
+            
+            while (rs.next()) {
+                Map<String, Object> record = new LinkedHashMap<>();
+                for (int i = 1; i <= columnCount; i++) {
+                    String columnName = metaData.getColumnLabel(i);
+                    Object value = rs.getObject(i);
+                    record.put(columnName, value);
+                }
+                records.add(record);
+            }
+        }
+        
+        return records;
+    }
+    
+    /**
+     * 分批查询数据（用于大数据量导出）
+     */
+    private void executeQueryInBatches(Connection conn, String sql, int batchSize, 
+                                       BatchProcessor processor) throws SQLException {
+        int currentPage = 1;
+        boolean hasMore = true;
+        
+        while (hasMore) {
+            String pageSql = buildPageSql(sql, currentPage, batchSize, conn);
+            List<Map<String, Object>> batch = new ArrayList<>();
+            
+            try (Statement stmt = conn.createStatement();
+                 ResultSet rs = stmt.executeQuery(pageSql)) {
+                
+                ResultSetMetaData metaData = rs.getMetaData();
+                int columnCount = metaData.getColumnCount();
+                
+                while (rs.next()) {
+                    Map<String, Object> record = new LinkedHashMap<>();
+                    for (int i = 1; i <= columnCount; i++) {
+                        String columnName = metaData.getColumnLabel(i);
+                        Object value = rs.getObject(i);
+                        record.put(columnName, value);
+                    }
+                    batch.add(record);
+                }
+                
+                if (batch.isEmpty()) {
+                    hasMore = false;
+                } else {
+                    processor.process(batch);
+                    hasMore = batch.size() == batchSize; // 如果返回的数据少于批次大小，说明没有更多数据了
+                    currentPage++;
+                }
+            }
+        }
+    }
+    
+    /**
+     * 构建分页SQL
+     */
+    private String buildPageSql(String sql, Integer current, Integer size, Connection conn) throws SQLException {
+        String dbProductName = conn.getMetaData().getDatabaseProductName().toLowerCase();
+        
+        if (dbProductName.contains("mysql")) {
+            int offset = (current - 1) * size;
+            return sql + " LIMIT " + size + " OFFSET " + offset;
+        } else if (dbProductName.contains("gauss")) {
+            int offset = (current - 1) * size;
+            return sql + " LIMIT " + size + " OFFSET " + offset;
+        } else if (dbProductName.contains("oracle")) {
+            int start = (current - 1) * size + 1;
+            int end = current * size;
+            return "SELECT * FROM (SELECT ROWNUM rn, t.* FROM (" + sql + ") t WHERE ROWNUM <= " + end + 
+                   ") WHERE rn >= " + start;
+        } else if (dbProductName.contains("dm")) {
+            int offset = (current - 1) * size;
+            return sql + " LIMIT " + size + " OFFSET " + offset;
+        } else {
+            // 默认使用MySQL分页
+            int offset = (current - 1) * size;
+            return sql + " LIMIT " + size + " OFFSET " + offset;
+        }
+    }
+    
+    /**
+     * 分批处理接口
+     */
+    @FunctionalInterface
+    private interface BatchProcessor {
+        void process(List<Map<String, Object>> batch) throws SQLException;
+    }
+    
+    /**
+     * 格式化SQL值
+     */
+    private String formatSqlValue(Object value) {
+        if (value == null) {
+            return "NULL";
+        }
+        
+        if (value instanceof String) {
+            String str = (String) value;
+            // 转义单引号
+            str = str.replace("'", "''");
+            return "'" + str + "'";
+        }
+        
+        if (value instanceof Number) {
+            return value.toString();
+        }
+        
+        if (value instanceof Boolean) {
+            return ((Boolean) value) ? "1" : "0";
+        }
+        
+        if (value instanceof java.util.Date) {
+            return "'" + new Timestamp(((java.util.Date) value).getTime()) + "'";
+        }
+        
+        // 其他类型转为字符串
+        String str = value.toString();
+        str = str.replace("'", "''");
+        return "'" + str + "'";
+    }
+    
+    /**
+     * 引用标识符（表名、列名）
+     */
+    private String quoteIdentifier(DatabaseType dbType, String identifier) {
+        if (identifier == null) {
+            return "";
+        }
+        
+        switch (dbType) {
+            case MYSQL:
+                return "`" + identifier + "`";
+            case ORACLE:
+            case DM:
+                return "\"" + identifier.toUpperCase() + "\"";
+            case GAUSSDB:
+                return "\"" + identifier + "\"";
+            default:
+                return identifier;
+        }
+    }
+    
+    /**
+     * 设置Excel单元格值
+     */
+    private void setCellValue(Cell cell, Object value) {
+        if (value == null) {
+            cell.setCellValue("");
+        } else if (value instanceof Number) {
+            if (value instanceof Double || value instanceof Float) {
+                cell.setCellValue(((Number) value).doubleValue());
+            } else {
+                cell.setCellValue(((Number) value).longValue());
+            }
+        } else if (value instanceof Boolean) {
+            cell.setCellValue((Boolean) value);
+        } else if (value instanceof java.util.Date) {
+            cell.setCellValue((java.util.Date) value);
+        } else {
+            cell.setCellValue(value.toString());
+        }
+    }
+    
+    /**
+     * 转换ConnectionConfig为DTO
+     */
+    private ConnectionDTO convertToDTO(ConnectionConfig config) {
+        ConnectionDTO dto = new ConnectionDTO();
+        dto.setId(config.getId());
+        dto.setName(config.getName());
+        dto.setDatabaseType(config.getDatabaseType());
+        dto.setHost(config.getHost());
+        dto.setPort(config.getPort());
+        dto.setDatabase(config.getDatabase());
+        dto.setUsername(config.getUsername());
+        dto.setPassword(config.getPassword());
+        dto.setSchema(config.getSchema());
+        return dto;
+    }
+    
+    @Override
+    public void exportStatisticsQueryAsExcel(java.util.List<Long> connectionIds, String sql,
+                                            HttpServletResponse response, Integer pageSize, Integer maxRows) {
+        try {
+            if (connectionIds == null || connectionIds.isEmpty()) {
+                throw new RuntimeException("连接ID列表不能为空");
+            }
+            
+            response.setContentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+            response.setHeader("Content-Disposition", "attachment; filename=statistics_query_export.xlsx");
+            
+            // 使用 SXSSFWorkbook 进行流式写入，避免内存溢出
+            try (SXSSFWorkbook workbook = new SXSSFWorkbook(1000)) {
+                Sheet sheet = workbook.createSheet("统计查询结果");
+                
+                // 创建样式
+                CellStyle headerStyle = workbook.createCellStyle();
+                Font headerFont = workbook.createFont();
+                headerFont.setBold(true);
+                headerStyle.setFont(headerFont);
+                headerStyle.setFillForegroundColor(IndexedColors.GREY_25_PERCENT.getIndex());
+                headerStyle.setFillPattern(FillPatternType.SOLID_FOREGROUND);
+                
+                final List<String>[] columnListRef = new List[]{null};
+                final int[] rowNumRef = {1}; // 从1开始，0是表头
+                final boolean[] isFirstBatch = {true};
+                
+                // 查询所有连接配置
+                List<ConnectionConfig> configs = repository.findAllById(connectionIds);
+                
+                // 遍历每个数据源，分页查询并写入Excel
+                for (ConnectionConfig config : configs) {
+                    DatabaseType dbType = DatabaseType.fromCode(config.getDatabaseType());
+                    
+                    if (dbType == DatabaseType.REDIS) {
+                        log.warn("跳过Redis数据源: {}", config.getName());
+                        continue;
+                    }
+                    
+                    Connection conn = null;
+                    try {
+                        conn = connectionManager.getConnection(config.getId(), convertToDTO(config), dbType);
+                        
+                        // 替换动态参数
+                        String processedSql = replaceDynamicParams(sql, config);
+                        processedSql = removeComments(processedSql);
+                        if (processedSql.endsWith(";")) {
+                            processedSql = processedSql.substring(0, processedSql.length() - 1).trim();
+                        }
+                        
+                        if (!processedSql.toLowerCase().trim().startsWith("select")) {
+                            log.warn("数据源 {} 的SQL不是SELECT语句，跳过", config.getName());
+                            continue;
+                        }
+                        
+                        // 获取总记录数
+                        long total = getTotalCount(conn, processedSql);
+                        if (total == 0) {
+                            log.info("数据源 {} 没有数据，跳过", config.getName());
+                            continue;
+                        }
+                        
+                        // 计算总页数
+                        int totalPages = (int) Math.ceil((double) total / pageSize);
+                        int processedRows = 0;
+                        
+                        // 分页查询并写入
+                        for (int page = 1; page <= totalPages; page++) {
+                            if (maxRows != null && processedRows >= maxRows) {
+                                break;
+                            }
+                            
+                            String pageSql = buildPageSql(processedSql, page, pageSize, conn);
+                            List<Map<String, Object>> records = executePageQuery(conn, pageSql);
+                            
+                            int actualPageSize = records.size();
+                            if (maxRows != null && processedRows + actualPageSize > maxRows) {
+                                int remainingRows = maxRows - processedRows;
+                                records = records.subList(0, remainingRows);
+                                actualPageSize = records.size();
+                            }
+                            
+                            processedRows += actualPageSize;
+                            
+                            // 添加数据源列
+                            List<Map<String, Object>> recordsWithSource = new ArrayList<>();
+                            for (Map<String, Object> record : records) {
+                                Map<String, Object> recordWithSource = new LinkedHashMap<>();
+                                recordWithSource.put("_dataSource", config.getName());
+                                recordWithSource.putAll(record);
+                                recordsWithSource.add(recordWithSource);
+                            }
+                            
+                            writeExcelData(sheet, recordsWithSource, headerStyle, columnListRef, rowNumRef, isFirstBatch);
+                            
+                            if (maxRows != null && processedRows >= maxRows) {
+                                break;
+                            }
+                        }
+                    } finally {
+                        if (conn != null) {
+                            try {
+                                conn.close();
+                            } catch (SQLException e) {
+                                log.error("关闭连接失败: {}", config.getName(), e);
+                            }
+                        }
+                    }
+                }
+                
+                // 设置列宽
+                if (columnListRef[0] != null && !columnListRef[0].isEmpty()) {
+                    for (int i = 0; i < columnListRef[0].size(); i++) {
+                        sheet.setColumnWidth(i, 5000);
+                    }
+                }
+                
+                workbook.write(response.getOutputStream());
+                workbook.dispose();
+            }
+        } catch (Exception e) {
+            log.error("导出统计查询Excel失败", e);
+            throw new RuntimeException("导出Excel失败: " + e.getMessage());
+        }
+    }
+    
+    @Override
+    public void exportStatisticsQueryAsInsertSql(java.util.List<Long> connectionIds, String sql, String tableName,
+                                                HttpServletResponse response, Integer pageSize, Integer maxRows) {
+        try {
+            if (connectionIds == null || connectionIds.isEmpty()) {
+                throw new RuntimeException("连接ID列表不能为空");
+            }
+            
+            response.setContentType("text/plain;charset=UTF-8");
+            response.setHeader("Content-Disposition", "attachment; filename=statistics_query_export.sql");
+            
+            PrintWriter writer = response.getWriter();
+            
+            // 查询所有连接配置
+            List<ConnectionConfig> configs = repository.findAllById(connectionIds);
+            
+            final Set<String>[] columnsRef = new Set[]{null};
+            
+            // 遍历每个数据源，分页查询并写入INSERT语句
+            for (ConnectionConfig config : configs) {
+                DatabaseType dbType = DatabaseType.fromCode(config.getDatabaseType());
+                
+                if (dbType == DatabaseType.REDIS) {
+                    log.warn("跳过Redis数据源: {}", config.getName());
+                    continue;
+                }
+                
+                Connection conn = null;
+                try {
+                    conn = connectionManager.getConnection(config.getId(), convertToDTO(config), dbType);
+                    
+                    // 替换动态参数
+                    String processedSql = replaceDynamicParams(sql, config);
+                    processedSql = removeComments(processedSql);
+                    if (processedSql.endsWith(";")) {
+                        processedSql = processedSql.substring(0, processedSql.length() - 1).trim();
+                    }
+                    
+                    if (!processedSql.toLowerCase().trim().startsWith("select")) {
+                        log.warn("数据源 {} 的SQL不是SELECT语句，跳过", config.getName());
+                        continue;
+                    }
+                    
+                    // 写入注释
+                    writer.write("-- 数据源: " + config.getName() + " (ID: " + config.getId() + ")\n");
+                    writer.flush();
+                    
+                    // 获取总记录数
+                    long total = getTotalCount(conn, processedSql);
+                    if (total == 0) {
+                        writer.write("-- 查询结果为空\n\n");
+                        writer.flush();
+                        continue;
+                    }
+                    
+                    // 计算总页数
+                    int totalPages = (int) Math.ceil((double) total / pageSize);
+                    int processedRows = 0;
+                    
+                    // 分页查询并写入INSERT语句
+                    for (int page = 1; page <= totalPages; page++) {
+                        if (maxRows != null && processedRows >= maxRows) {
+                            break;
+                        }
+                        
+                        String pageSql = buildPageSql(processedSql, page, pageSize, conn);
+                        List<Map<String, Object>> records = executePageQuery(conn, pageSql);
+                        
+                        int actualPageSize = records.size();
+                        if (maxRows != null && processedRows + actualPageSize > maxRows) {
+                            int remainingRows = maxRows - processedRows;
+                            records = records.subList(0, remainingRows);
+                            actualPageSize = records.size();
+                        }
+                        
+                        processedRows += actualPageSize;
+                        
+                        // 获取列名（从第一条记录获取）
+                        if (columnsRef[0] == null && !records.isEmpty()) {
+                            Set<String> allColumns = records.get(0).keySet();
+                            columnsRef[0] = new LinkedHashSet<>();
+                            for (String col : allColumns) {
+                                if (!"rn".equalsIgnoreCase(col) && !"RN".equals(col)) {
+                                    columnsRef[0].add(col);
+                                }
+                            }
+                        }
+                        
+                        // 写入INSERT语句
+                        if (columnsRef[0] != null && !columnsRef[0].isEmpty()) {
+                            writeInsertStatements(writer, records, columnsRef[0], dbType, tableName);
+                            writer.flush();
+                        }
+                        
+                        if (maxRows != null && processedRows >= maxRows) {
+                            break;
+                        }
+                    }
+                    
+                    writer.write("\n");
+                    writer.flush();
+                    
+                } finally {
+                    if (conn != null) {
+                        try {
+                            conn.close();
+                        } catch (SQLException e) {
+                            log.error("关闭连接失败: {}", config.getName(), e);
+                        }
+                    }
+                }
+            }
+            
+            writer.flush();
+        } catch (Exception e) {
+            log.error("导出统计查询INSERT SQL失败", e);
+            throw new RuntimeException("导出INSERT SQL失败: " + e.getMessage());
+        }
+    }
+    
+    /**
+     * 获取总记录数（复用StatisticsQueryServiceImpl的逻辑）
+     */
+    private long getTotalCount(Connection conn, String sql) throws SQLException {
+        String countSql = "SELECT COUNT(*) as total FROM (" + sql + ") t";
+        try (Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery(countSql)) {
+            if (rs.next()) {
+                return rs.getLong("total");
+            }
+        }
+        return 0;
+    }
+    
+    /**
+     * 执行分页查询（复用StatisticsQueryServiceImpl的逻辑）
+     */
+    private List<Map<String, Object>> executePageQuery(Connection conn, String pageSql) throws SQLException {
+        List<Map<String, Object>> records = new ArrayList<>();
+        
+        try (Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery(pageSql)) {
+            ResultSetMetaData metaData = rs.getMetaData();
+            int columnCount = metaData.getColumnCount();
+            
+            while (rs.next()) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                for (int i = 1; i <= columnCount; i++) {
+                    String columnName = metaData.getColumnLabel(i);
+                    Object value = convertResultSetValue(rs, metaData, i);
+                    row.put(columnName, value);
+                }
+                records.add(row);
+            }
+        }
+        
+        return records;
+    }
+    
+    /**
+     * 转换ResultSet中的值（复用StatisticsQueryServiceImpl的逻辑）
+     */
+    private Object convertResultSetValue(ResultSet rs, ResultSetMetaData metaData, int columnIndex) throws SQLException {
+        Object value = rs.getObject(columnIndex);
+        
+        if (value == null) {
+            return null;
+        }
+        
+        String className = value.getClass().getName();
+        
+        // 处理Oracle特定类型
+        if (className.startsWith("oracle.sql.TIMESTAMP")) {
+            try {
+                Timestamp timestamp = rs.getTimestamp(columnIndex);
+                return timestamp != null ? timestamp : value.toString();
+            } catch (SQLException e) {
+                return value.toString();
+            }
+        }
+        
+        if (className.startsWith("oracle.sql.DATE")) {
+            try {
+                java.sql.Date date = rs.getDate(columnIndex);
+                return date != null ? date : value.toString();
+            } catch (SQLException e) {
+                return value.toString();
+            }
+        }
+        
+        if (className.startsWith("oracle.sql.NUMBER")) {
+            try {
+                java.math.BigDecimal bd = rs.getBigDecimal(columnIndex);
+                return bd != null ? bd : value.toString();
+            } catch (SQLException e) {
+                return value.toString();
+            }
+        }
+        
+        if (className.startsWith("oracle.")) {
+            try {
+                int sqlType = metaData.getColumnType(columnIndex);
+                switch (sqlType) {
+                    case Types.TIMESTAMP:
+                    case Types.TIMESTAMP_WITH_TIMEZONE:
+                        Timestamp ts = rs.getTimestamp(columnIndex);
+                        return ts != null ? ts : value.toString();
+                    case Types.DATE:
+                        java.sql.Date d = rs.getDate(columnIndex);
+                        return d != null ? d : value.toString();
+                    case Types.TIME:
+                        Time t = rs.getTime(columnIndex);
+                        return t != null ? t : value.toString();
+                    case Types.DECIMAL:
+                    case Types.NUMERIC:
+                        java.math.BigDecimal bd = rs.getBigDecimal(columnIndex);
+                        return bd != null ? bd : value.toString();
+                    default:
+                        return value.toString();
+                }
+            } catch (Exception e) {
+                return value.toString();
+            }
+        }
+        
+        return value;
+    }
+    
+    /**
+     * 替换动态参数（复用StatisticsQueryServiceImpl的逻辑）
+     */
+    private String replaceDynamicParams(String sql, ConnectionConfig config) {
+        if (sql == null || sql.isEmpty()) {
+            return sql;
+        }
+        
+        if (config.getDynamicParams() == null || config.getDynamicParams().trim().isEmpty()) {
+            return sql;
+        }
+        
+        try {
+            Map<String, String> params = objectMapper.readValue(
+                config.getDynamicParams(),
+                new com.fasterxml.jackson.core.type.TypeReference<Map<String, String>>() {}
+            );
+            
+            if (params == null || params.isEmpty()) {
+                return sql;
+            }
+            
+            String result = sql;
+            for (Map.Entry<String, String> entry : params.entrySet()) {
+                String paramName = entry.getKey();
+                String paramValue = entry.getValue();
+                
+                if (paramName == null || paramName.trim().isEmpty()) {
+                    continue;
+                }
+                
+                String placeholder = "${" + paramName + "}";
+                result = result.replace(placeholder, paramValue);
+            }
+            
+            return result;
+        } catch (Exception e) {
+            log.warn("替换动态参数失败: {}", e.getMessage());
+            return sql;
+        }
+    }
+    
+    /**
+     * 移除注释（复用StatisticsQueryServiceImpl的逻辑）
+     */
+    private String removeComments(String sql) {
+        if (sql == null || sql.isEmpty()) {
+            return sql;
+        }
+        
+        StringBuilder result = new StringBuilder();
+        boolean inSingleQuote = false;
+        boolean inDoubleQuote = false;
+        boolean inBlockComment = false;
+        boolean inLineComment = false;
+        
+        for (int i = 0; i < sql.length(); i++) {
+            char c = sql.charAt(i);
+            char nextChar = (i + 1 < sql.length()) ? sql.charAt(i + 1) : '\0';
+            
+            // 处理引号
+            if (!inBlockComment && !inLineComment) {
+                if (c == '\'' && !inDoubleQuote) {
+                    inSingleQuote = !inSingleQuote;
+                    result.append(c);
+                    continue;
+                }
+                if (c == '"' && !inSingleQuote) {
+                    inDoubleQuote = !inDoubleQuote;
+                    result.append(c);
+                    continue;
+                }
+            }
+            
+            // 在引号内，保留所有字符
+            if (inSingleQuote || inDoubleQuote) {
+                result.append(c);
+                continue;
+            }
+            
+            // 处理单行注释
+            if (!inSingleQuote && !inDoubleQuote && !inBlockComment && !inLineComment && c == '-' && nextChar == '-') {
+                inLineComment = true;
+                i++; // 跳过第二个 '-'
+                continue;
+            }
+            
+            if (inLineComment) {
+                if (c == '\n') {
+                    inLineComment = false;
+                    result.append(c);
+                }
+                continue;
+            }
+            
+            // 处理块注释
+            if (!inSingleQuote && !inDoubleQuote && !inBlockComment && !inLineComment && c == '/' && nextChar == '*') {
+                inBlockComment = true;
+                i++; // 跳过 '*'
+                continue;
+            }
+            
+            if (inBlockComment) {
+                if (c == '*' && nextChar == '/') {
+                    inBlockComment = false;
+                    i++; // 跳过 '/'
+                }
+                continue;
+            }
+            
+            result.append(c);
+        }
+        
+        return result.toString();
+    }
+}
+

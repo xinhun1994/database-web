@@ -1,6 +1,7 @@
 package com.database.dto;
 
 import lombok.Data;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import javax.validation.constraints.NotBlank;
 import javax.validation.constraints.NotNull;
 
@@ -29,5 +30,12 @@ public class ConnectionDTO {
     private String schema;
     
     private Boolean autoCommit = true;
+    
+    /**
+     * 动态参数配置（Map格式）
+     * 格式：{"param1": "value1", "param2": "value2"}
+     */
+    @JsonDeserialize(using = DynamicParamsDeserializer.class)
+    private java.util.Map<String, String> dynamicParams;
 }
 

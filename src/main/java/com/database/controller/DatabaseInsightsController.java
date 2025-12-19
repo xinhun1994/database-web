@@ -1,10 +1,10 @@
 package com.database.controller;
 
 import com.database.common.Result;
+import com.database.config.AIConfig;
 import com.database.dto.ai.DatabaseInsightsRequest;
 import com.database.dto.ai.DatabaseInsightsResponse;
 import com.database.service.ai.DatabaseInsightsService;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
@@ -27,10 +27,15 @@ import java.util.Map;
 public class DatabaseInsightsController {
     
     private final DatabaseInsightsService databaseInsightsService;
-    private final ObjectMapper objectMapper;
+    private final AIConfig aiConfig;
     
     @PostMapping("/insights")
     public Result<DatabaseInsightsResponse> insights(@Valid @RequestBody DatabaseInsightsRequest request) {
+        if (!aiConfig.isInsightsEnabled()) {
+            log.warn("数据库洞察功能已禁用，拒绝请求");
+            return Result.error("数据库洞察功能已禁用，请联系管理员");
+        }
+        
         log.info("收到数据库洞察请求: connectionId={}", request.getConnectionId());
         DatabaseInsightsResponse response = databaseInsightsService.generateInsights(request);
         return Result.success(response);
@@ -42,6 +47,23 @@ public class DatabaseInsightsController {
      */
     @PostMapping(value = "/insights/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter insightsStream(@Valid @RequestBody DatabaseInsightsRequest request, HttpServletRequest httpRequest) {
+        if (!aiConfig.isInsightsEnabled()) {
+            log.warn("数据库洞察功能已禁用，拒绝流式请求");
+            SseEmitter emitter = new SseEmitter(1000L);
+            try {
+                Map<String, Object> data = new HashMap<>();
+                data.put("type", "error");
+                data.put("message", "数据库洞察功能已禁用，请联系管理员");
+                emitter.send(SseEmitter.event()
+                    .name("error")
+                    .data(data));
+            } catch (IOException e) {
+                log.error("发送错误消息失败", e);
+            }
+            emitter.completeWithError(new RuntimeException("AI功能已禁用"));
+            return emitter;
+        }
+        
         log.info("收到数据库洞察流式请求: connectionId={}", request.getConnectionId());
         
         // 创建SseEmitter，设置超时时间为5分钟
@@ -57,7 +79,7 @@ public class DatabaseInsightsController {
                     data.put("message", progress);
                     emitter.send(SseEmitter.event()
                         .name("message")
-                        .data(objectMapper.writeValueAsString(data)));
+                        .data(data));
                 } catch (IOException e) {
                     log.error("发送进度信息失败", e);
                 }
@@ -70,7 +92,7 @@ public class DatabaseInsightsController {
                     data.put("response", response);
                     emitter.send(SseEmitter.event()
                         .name("message")
-                        .data(objectMapper.writeValueAsString(data)));
+                        .data(data));
                     
                     emitter.complete();
                     
@@ -89,7 +111,7 @@ public class DatabaseInsightsController {
                     data.put("message", error.getMessage());
                     emitter.send(SseEmitter.event()
                         .name("error")
-                        .data(objectMapper.writeValueAsString(data)));
+                        .data(data));
                 } catch (IOException e) {
                     log.error("发送错误消息失败", e);
                 }

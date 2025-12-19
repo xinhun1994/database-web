@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Table,
   Button,
@@ -13,22 +13,45 @@ import {
   Space,
   notification,
   Typography,
+  Tabs,
+  Tag,
+  List,
+  Card,
+  Checkbox,
 } from 'antd';
-import { PlusOutlined, EditOutlined, DeleteOutlined, CheckCircleOutlined } from '@ant-design/icons';
+import { PlusOutlined, EditOutlined, DeleteOutlined, CheckCircleOutlined, ApartmentOutlined, SearchOutlined, MinusCircleOutlined } from '@ant-design/icons';
 import api from '../utils/api';
-import { ConnectionConfig, Result } from '../types';
+import { ConnectionConfig, Result, ConnectionGroup, ConnectionGroupDetail } from '../types';
 
 const ConnectionManager: React.FC = () => {
+  const [activeTab, setActiveTab] = useState<string>('connections');
+  
+  // 连接管理相关状态
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
   const [loading, setLoading] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);
   const [editingId, setEditingId] = useState<number | undefined>();
   const [form] = Form.useForm();
-  const [databaseType, setDatabaseType] = useState<'oracle' | 'mysql' | 'dm' | 'redis' | undefined>();
+  const [databaseType, setDatabaseType] = useState<'oracle' | 'mysql' | 'dm' | 'gaussdb' | 'redis' | undefined>();
+
+  // 分组管理相关状态
+  const [groups, setGroups] = useState<ConnectionGroupDetail[]>([]);
+  const [groupLoading, setGroupLoading] = useState(false);
+  const [groupModalVisible, setGroupModalVisible] = useState(false);
+  const [editingGroupId, setEditingGroupId] = useState<number | undefined>();
+  const [groupForm] = Form.useForm();
+  const [groupConnectionsModalVisible, setGroupConnectionsModalVisible] = useState(false);
+  const [currentGroupId, setCurrentGroupId] = useState<number | undefined>();
+  const [connectionSearchText, setConnectionSearchText] = useState<string>('');
+  const [selectedConnectionIds, setSelectedConnectionIds] = useState<number[]>([]);
 
   useEffect(() => {
-    loadConnections();
-  }, []);
+    if (activeTab === 'connections') {
+      loadConnections();
+    } else if (activeTab === 'groups') {
+      loadGroups();
+    }
+  }, [activeTab]);
 
   const loadConnections = async () => {
     setLoading(true);
@@ -46,18 +69,48 @@ const ConnectionManager: React.FC = () => {
     setEditingId(undefined);
     setDatabaseType(undefined);
     form.resetFields();
-    form.setFieldsValue({ autoCommit: true });
+    form.setFieldsValue({ 
+      autoCommit: true,
+      dynamicParams: [{ key: '', value: '' }],
+    });
     setModalVisible(true);
   };
 
   const handleEdit = (record: ConnectionConfig) => {
     setEditingId(record.id);
     setDatabaseType(record.databaseType);
-    form.setFieldsValue(record);
+    
+    // 处理动态参数：如果是字符串则解析为对象，如果是对象则直接使用
+    let dynamicParams: Record<string, string> = {};
+    if (record.dynamicParams) {
+      if (typeof record.dynamicParams === 'string') {
+        try {
+          dynamicParams = JSON.parse(record.dynamicParams);
+        } catch (e) {
+          console.warn('解析动态参数失败', e);
+          dynamicParams = {};
+        }
+      } else {
+        dynamicParams = record.dynamicParams;
+      }
+    }
+    
+    // 转换为表单需要的格式：数组格式 [{key: 'param1', value: 'value1'}, ...]
+    const paramsArray = Object.entries(dynamicParams)
+      .filter(([key]) => key && key.trim()) // 过滤掉空的key
+      .map(([key, value]) => ({
+        key,
+        value: value || '',
+      }));
+    
+    form.setFieldsValue({
+      ...record,
+      dynamicParams: paramsArray.length > 0 ? paramsArray : [{ key: '', value: '' }],
+    });
     setModalVisible(true);
   };
 
-  const handleDatabaseTypeChange = (value: 'oracle' | 'mysql' | 'dm' | 'redis') => {
+  const handleDatabaseTypeChange = (value: 'oracle' | 'mysql' | 'dm' | 'gaussdb' | 'redis') => {
     setDatabaseType(value);
     // 切换数据库类型时，重置相关字段
     if (value === 'redis') {
@@ -71,6 +124,14 @@ const ConnectionManager: React.FC = () => {
       form.setFieldsValue({
         autoCommit: true,
       });
+    }
+
+    // GaussDB 默认端口 8000（你们环境常用），并提示多主机可在 host 中携带端口列表
+    if (value === 'gaussdb') {
+      const currentPort = form.getFieldValue('port');
+      if (!currentPort) {
+        form.setFieldsValue({ port: 8000 });
+      }
     }
   };
 
@@ -86,7 +147,28 @@ const ConnectionManager: React.FC = () => {
 
   const handleTest = async (record: ConnectionConfig) => {
     try {
-      const result = await api.post('/connection/test', record) as Result<{success: boolean, message: string}>;
+      // 兼容：后端期望 dynamicParams 为对象(Map)，但列表返回的 dynamicParams 可能是 JSON 字符串
+      let dynamicParamsToSend: any = record.dynamicParams;
+      if (typeof record.dynamicParams === 'string') {
+        const trimmed = record.dynamicParams.trim();
+        if (trimmed) {
+          try {
+            dynamicParamsToSend = JSON.parse(trimmed);
+          } catch (e) {
+            // 解析失败则不传，避免后端反序列化报错影响连接测试
+            dynamicParamsToSend = undefined;
+          }
+        } else {
+          dynamicParamsToSend = undefined;
+        }
+      }
+
+      const payload: any = {
+        ...record,
+        dynamicParams: dynamicParamsToSend,
+      };
+
+      const result = await api.post('/connection/test', payload) as Result<{success: boolean, message: string}>;
       // 检查响应结构：result 是 Result 对象，包含 code, message, data
       // data 是 {success: boolean, message: string} 对象
       if (result.code === 200 && result.data?.success === true) {
@@ -95,6 +177,7 @@ const ConnectionManager: React.FC = () => {
           oracle: 'Oracle',
           mysql: 'MySQL',
           dm: '达梦 (DM)',
+          gaussdb: 'GaussDB（华为高斯）',
           redis: 'Redis',
         };
         const dbTypeName = dbTypeMap[record.databaseType] || record.databaseType;
@@ -124,7 +207,9 @@ const ConnectionManager: React.FC = () => {
                 </div>
                 <div style={{ marginBottom: 6 }}>
                   <Typography.Text type="secondary" style={{ fontSize: '12px' }}>主机地址：</Typography.Text>
-                  <Typography.Text strong style={{ marginLeft: 8 }}>{record.host}:{record.port}</Typography.Text>
+                  <Typography.Text strong style={{ marginLeft: 8 }}>
+                    {record.databaseType === 'gaussdb' ? record.host : `${record.host}:${record.port}`}
+                  </Typography.Text>
                 </div>
                 {record.database && (
                   <div style={{ marginBottom: 6 }}>
@@ -166,6 +251,20 @@ const ConnectionManager: React.FC = () => {
         values.schema = undefined;
         values.autoCommit = undefined;
       }
+      
+      // 处理动态参数：将数组格式转换为对象格式
+      if (values.dynamicParams && Array.isArray(values.dynamicParams)) {
+        const paramsObj: Record<string, string> = {};
+        values.dynamicParams.forEach((item: { key: string; value: string }) => {
+          if (item.key && item.key.trim()) {
+            paramsObj[item.key.trim()] = item.value || '';
+          }
+        });
+        values.dynamicParams = Object.keys(paramsObj).length > 0 ? paramsObj : undefined;
+      } else {
+        values.dynamicParams = undefined;
+      }
+      
       if (editingId) {
         await api.put(`/connection/${editingId}`, values);
         message.success('更新成功');
@@ -249,19 +348,300 @@ const ConnectionManager: React.FC = () => {
     },
   ];
 
+  // 分组管理相关函数
+  const loadGroups = async () => {
+    setGroupLoading(true);
+    try {
+      const result = await api.get('/connection-group/details');
+      setGroups(result.data || []);
+    } catch (error: any) {
+      message.error('加载分组列表失败: ' + error.message);
+    } finally {
+      setGroupLoading(false);
+    }
+  };
+
+  const handleAddGroup = () => {
+    setEditingGroupId(undefined);
+    groupForm.resetFields();
+    setGroupModalVisible(true);
+  };
+
+  const handleEditGroup = (group: ConnectionGroupDetail) => {
+    setEditingGroupId(group.id);
+    groupForm.setFieldsValue({
+      name: group.name,
+      description: group.description,
+      connectionIds: group.connections?.map(c => c.id) || [],
+    });
+    setGroupModalVisible(true);
+  };
+
+  const handleDeleteGroup = async (id: number) => {
+    try {
+      await api.delete(`/connection-group/${id}`);
+      message.success('删除成功');
+      loadGroups();
+    } catch (error: any) {
+      message.error('删除失败: ' + error.message);
+    }
+  };
+
+  const handleGroupSubmit = async () => {
+    try {
+      const values = await groupForm.validateFields();
+      if (editingGroupId) {
+        await api.put(`/connection-group/${editingGroupId}`, values);
+        message.success('更新成功');
+      } else {
+        await api.post('/connection-group', values);
+        message.success('创建成功');
+      }
+      setGroupModalVisible(false);
+      loadGroups();
+    } catch (error: any) {
+      message.error('操作失败: ' + error.message);
+    }
+  };
+
+  const handleManageGroupConnections = (group: ConnectionGroupDetail) => {
+    setCurrentGroupId(group.id);
+    const connectionIds = group.connections?.map(c => c.id) || [];
+    setSelectedConnectionIds(connectionIds);
+    setConnectionSearchText('');
+    setGroupConnectionsModalVisible(true);
+  };
+
+  const handleGroupConnectionsSubmit = async () => {
+    if (!currentGroupId) return;
+    try {
+      await api.put(`/connection-group/${currentGroupId}/connections`, selectedConnectionIds);
+      message.success('更新成功');
+      setGroupConnectionsModalVisible(false);
+      setSelectedConnectionIds([]);
+      setConnectionSearchText('');
+      loadGroups();
+    } catch (error: any) {
+      message.error('操作失败: ' + error.message);
+    }
+  };
+
+  // 过滤连接列表（根据搜索文本）
+  const filteredConnections = useMemo(() => {
+    if (!connectionSearchText.trim()) {
+      return connections;
+    }
+    const searchLower = connectionSearchText.toLowerCase();
+    return connections.filter(conn => 
+      conn.name.toLowerCase().includes(searchLower) ||
+      conn.databaseType.toLowerCase().includes(searchLower) ||
+      conn.host.toLowerCase().includes(searchLower) ||
+      (conn.database && conn.database.toLowerCase().includes(searchLower))
+    );
+  }, [connections, connectionSearchText]);
+
+  // 处理连接选择
+  const handleConnectionToggle = (connectionId: number, checked: boolean) => {
+    if (checked) {
+      setSelectedConnectionIds([...selectedConnectionIds, connectionId]);
+    } else {
+      setSelectedConnectionIds(selectedConnectionIds.filter(id => id !== connectionId));
+    }
+  };
+
+  // 全选/取消全选
+  const handleSelectAll = (checked: boolean) => {
+    if (checked) {
+      const allIds = filteredConnections.map(conn => conn.id).filter((id): id is number => id !== undefined);
+      const combinedIds = [...selectedConnectionIds, ...allIds];
+      const newIds = Array.from(new Set(combinedIds));
+      setSelectedConnectionIds(newIds);
+    } else {
+      const filteredIds = filteredConnections.map(conn => conn.id).filter((id): id is number => id !== undefined);
+      setSelectedConnectionIds(selectedConnectionIds.filter(id => !filteredIds.includes(id)));
+    }
+  };
+
+  // 连接列表表格列定义
+  const connectionTableColumns = [
+    {
+      title: (
+        <Checkbox
+          indeterminate={
+            filteredConnections.length > 0 &&
+            filteredConnections.some(conn => selectedConnectionIds.includes(conn.id!)) &&
+            !filteredConnections.every(conn => selectedConnectionIds.includes(conn.id!))
+          }
+          checked={
+            filteredConnections.length > 0 &&
+            filteredConnections.every(conn => selectedConnectionIds.includes(conn.id!))
+          }
+          onChange={(e) => handleSelectAll(e.target.checked)}
+        >
+          全选
+        </Checkbox>
+      ),
+      key: 'checkbox',
+      width: 80,
+      render: (_: any, record: ConnectionConfig) => (
+        <Checkbox
+          checked={record.id !== undefined && selectedConnectionIds.includes(record.id)}
+          onChange={(e) => record.id && handleConnectionToggle(record.id, e.target.checked)}
+        />
+      ),
+    },
+    {
+      title: '连接名称',
+      dataIndex: 'name',
+      key: 'name',
+    },
+    {
+      title: '数据库类型',
+      dataIndex: 'databaseType',
+      key: 'databaseType',
+      render: (type: string) => <Tag>{type}</Tag>,
+    },
+    {
+      title: '主机',
+      dataIndex: 'host',
+      key: 'host',
+    },
+    {
+      title: '端口',
+      dataIndex: 'port',
+      key: 'port',
+    },
+    {
+      title: '数据库',
+      dataIndex: 'database',
+      key: 'database',
+      render: (text: string) => text || '-',
+    },
+  ];
+
+  const groupColumns = [
+    {
+      title: '分组名称',
+      dataIndex: 'name',
+      key: 'name',
+    },
+    {
+      title: '描述',
+      dataIndex: 'description',
+      key: 'description',
+      render: (text: string) => text || '-',
+    },
+    {
+      title: '连接数量',
+      key: 'connectionCount',
+      render: (_: any, record: ConnectionGroupDetail) => (
+        <Tag color="blue">{record.connections?.length || 0}</Tag>
+      ),
+    },
+    {
+      title: '连接列表',
+      key: 'connections',
+      render: (_: any, record: ConnectionGroupDetail) => (
+        <Space wrap>
+          {record.connections?.slice(0, 3).map(conn => (
+            <Tag key={conn.id}>{conn.name}</Tag>
+          ))}
+          {record.connections && record.connections.length > 3 && (
+            <Tag>+{record.connections.length - 3}</Tag>
+          )}
+        </Space>
+      ),
+    },
+    {
+      title: '操作',
+      key: 'action',
+      render: (_: any, record: ConnectionGroupDetail) => (
+        <Space>
+          <Button
+            type="link"
+            icon={<EditOutlined />}
+            onClick={() => handleEditGroup(record)}
+          >
+            编辑
+          </Button>
+          <Button
+            type="link"
+            icon={<ApartmentOutlined />}
+            onClick={() => handleManageGroupConnections(record)}
+          >
+            管理连接
+          </Button>
+          <Popconfirm
+            title="确定删除吗？"
+            onConfirm={() => record.id && handleDeleteGroup(record.id)}
+          >
+            <Button type="link" danger icon={<DeleteOutlined />}>
+              删除
+            </Button>
+          </Popconfirm>
+        </Space>
+      ),
+    },
+  ];
+
   return (
     <div>
-      <div style={{ marginBottom: 16 }}>
-        <Button type="primary" icon={<PlusOutlined />} onClick={handleAdd}>
-          新建连接
-        </Button>
-      </div>
-      <Table
-        columns={columns}
-        dataSource={connections}
-        rowKey="id"
-        loading={loading}
-      />
+      <Tabs activeKey={activeTab} onChange={setActiveTab}>
+        <Tabs.TabPane tab="连接管理" key="connections">
+          <div style={{ marginBottom: 16 }}>
+            <Button type="primary" icon={<PlusOutlined />} onClick={handleAdd}>
+              新建连接
+            </Button>
+          </div>
+          <Table
+            columns={columns}
+            dataSource={connections}
+            rowKey="id"
+            loading={loading}
+          />
+        </Tabs.TabPane>
+        
+        <Tabs.TabPane tab="分组管理" key="groups">
+          <div style={{ marginBottom: 16 }}>
+            <Button type="primary" icon={<PlusOutlined />} onClick={handleAddGroup}>
+              新建分组
+            </Button>
+          </div>
+          <Table
+            columns={groupColumns}
+            dataSource={groups}
+            rowKey="id"
+            loading={groupLoading}
+            expandable={{
+              expandedRowRender: (record: ConnectionGroupDetail) => (
+                <List
+                  bordered
+                  dataSource={record.connections || []}
+                  renderItem={(conn) => (
+                    <List.Item>
+                      <Space>
+                        <Tag>{conn.databaseType}</Tag>
+                        <Typography.Text strong>{conn.name}</Typography.Text>
+                        <Typography.Text type="secondary">
+                          {conn.host}:{conn.port}
+                        </Typography.Text>
+                        {conn.database && (
+                          <Typography.Text type="secondary">
+                            {conn.database}
+                          </Typography.Text>
+                        )}
+                      </Space>
+                    </List.Item>
+                  )}
+                  locale={{ emptyText: '该分组暂无连接' }}
+                />
+              ),
+            }}
+          />
+        </Tabs.TabPane>
+      </Tabs>
+
+      {/* 连接编辑模态框 */}
       <Modal
         title={editingId ? '编辑连接' : '新建连接'}
         open={modalVisible}
@@ -292,6 +672,7 @@ const ConnectionManager: React.FC = () => {
               <Select.Option value="oracle">Oracle</Select.Option>
               <Select.Option value="mysql">MySQL</Select.Option>
               <Select.Option value="dm">达梦 (DM)</Select.Option>
+                <Select.Option value="gaussdb">GaussDB (华为高斯)</Select.Option>
               <Select.Option value="redis">Redis</Select.Option>
             </Select>
           </Form.Item>
@@ -300,7 +681,13 @@ const ConnectionManager: React.FC = () => {
             label="主机地址"
             rules={[{ required: true, message: '请输入主机地址' }]}
           >
-            <Input placeholder="例如: localhost 或 192.168.1.100" />
+            <Input
+              placeholder={
+                databaseType === 'gaussdb'
+                  ? '例如: 3.151.15.139:8000,3.151.15.17:8000'
+                  : '例如: localhost 或 192.168.1.100'
+              }
+            />
           </Form.Item>
           <Form.Item
             name="port"
@@ -315,6 +702,7 @@ const ConnectionManager: React.FC = () => {
                 databaseType === 'oracle' ? '1521' :
                 databaseType === 'mysql' ? '3306' :
                 databaseType === 'dm' ? '5236' :
+                databaseType === 'gaussdb' ? '8000' :
                 databaseType === 'redis' ? '6379' : '请输入端口'
               }
             />
@@ -330,7 +718,8 @@ const ConnectionManager: React.FC = () => {
                   placeholder={
                     databaseType === 'oracle' ? '例如: ORCL 或 XE' :
                     databaseType === 'mysql' ? '例如: testdb' :
-                    databaseType === 'dm' ? '例如: SYSDBA' : ''
+                    databaseType === 'dm' ? '例如: SYSDBA' :
+                    databaseType === 'gaussdb' ? '例如: zhushuju' : ''
                   }
                 />
               </Form.Item>
@@ -350,12 +739,12 @@ const ConnectionManager: React.FC = () => {
           >
             <Input.Password placeholder={databaseType === 'redis' ? '密码（可选）' : '请输入密码'} />
           </Form.Item>
-          {databaseType === 'oracle' && (
+          {(databaseType === 'oracle' || databaseType === 'gaussdb') && (
             <Form.Item
               name="schema"
-              label="Schema（可选）"
+              label={databaseType === 'gaussdb' ? 'Schema（将写入 currentSchema，可选）' : 'Schema（可选）'}
             >
-              <Input placeholder="例如: SCOTT" />
+              <Input placeholder={databaseType === 'gaussdb' ? '例如: fdmp_sc' : '例如: SCOTT'} />
             </Form.Item>
           )}
           {databaseType !== 'redis' && (
@@ -367,7 +756,168 @@ const ConnectionManager: React.FC = () => {
               <Switch />
             </Form.Item>
           )}
+          <Form.Item
+            name="dynamicParams"
+            label="动态参数配置"
+            tooltip="配置的参数可以在批量执行SQL文件时自动替换SQL中的 ${参数名} 占位符"
+          >
+            <Form.List name="dynamicParams">
+              {(fields, { add, remove }) => (
+                <>
+                  {fields.map(({ key, name, ...restField }) => (
+                    <Space key={key} style={{ display: 'flex', marginBottom: 8 }} align="baseline">
+                      <Form.Item
+                        {...restField}
+                        name={[name, 'key']}
+                        rules={[
+                          { required: true, message: '请输入参数名' },
+                          { pattern: /^[a-zA-Z_][a-zA-Z0-9_]*$/, message: '参数名只能包含字母、数字和下划线，且不能以数字开头' },
+                        ]}
+                        style={{ marginBottom: 0, width: 200 }}
+                      >
+                        <Input placeholder="参数名（如：tableName）" />
+                      </Form.Item>
+                      <Form.Item
+                        {...restField}
+                        name={[name, 'value']}
+                        rules={[
+                          ({ getFieldValue }) => ({
+                            validator(_, value) {
+                              const key = getFieldValue(['dynamicParams', name, 'key']);
+                              if (!key || !key.trim()) {
+                                return Promise.resolve();
+                              }
+                              if (!value || !value.trim()) {
+                                return Promise.reject(new Error('请输入参数值'));
+                              }
+                              return Promise.resolve();
+                            },
+                          }),
+                        ]}
+                        style={{ marginBottom: 0, flex: 1 }}
+                      >
+                        <Input placeholder="参数值（如：users）" />
+                      </Form.Item>
+                      {fields.length > 1 && (
+                        <MinusCircleOutlined
+                          onClick={() => remove(name)}
+                          style={{ color: '#ff4d4f', cursor: 'pointer' }}
+                        />
+                      )}
+                    </Space>
+                  ))}
+                  <Form.Item style={{ marginBottom: 0 }}>
+                    <Button
+                      type="dashed"
+                      onClick={() => add()}
+                      block
+                      icon={<PlusOutlined />}
+                    >
+                      添加参数
+                    </Button>
+                  </Form.Item>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    提示：在SQL中使用 {'${参数名}'} 作为占位符，执行时会被自动替换为对应的参数值
+                  </Typography.Text>
+                </>
+              )}
+            </Form.List>
+          </Form.Item>
         </Form>
+      </Modal>
+
+      {/* 分组编辑模态框 */}
+      <Modal
+        title={editingGroupId ? '编辑分组' : '新建分组'}
+        open={groupModalVisible}
+        onOk={handleGroupSubmit}
+        onCancel={() => {
+          setGroupModalVisible(false);
+          setEditingGroupId(undefined);
+        }}
+        width={600}
+      >
+        <Form form={groupForm} layout="vertical">
+          <Form.Item
+            name="name"
+            label="分组名称"
+            rules={[{ required: true, message: '请输入分组名称' }]}
+          >
+            <Input placeholder="请输入分组名称" />
+          </Form.Item>
+          <Form.Item
+            name="description"
+            label="描述"
+          >
+            <Input.TextArea rows={3} placeholder="请输入分组描述（可选）" />
+          </Form.Item>
+          <Form.Item
+            name="connectionIds"
+            label="选择连接"
+          >
+            <Select
+              mode="multiple"
+              placeholder="请选择要添加到分组的连接"
+              style={{ width: '100%' }}
+            >
+              {connections.map(conn => (
+                <Select.Option key={conn.id} value={conn.id}>
+                  {conn.name} ({conn.databaseType})
+                </Select.Option>
+              ))}
+            </Select>
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      {/* 分组连接管理模态框 */}
+      <Modal
+        title="管理分组连接"
+        open={groupConnectionsModalVisible}
+        onOk={handleGroupConnectionsSubmit}
+        onCancel={() => {
+          setGroupConnectionsModalVisible(false);
+          setCurrentGroupId(undefined);
+          setConnectionSearchText('');
+          setSelectedConnectionIds([]);
+        }}
+        width={800}
+        okText="保存"
+        cancelText="取消"
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size="middle">
+          <Input
+            placeholder="搜索连接（名称、类型、主机、数据库）"
+            prefix={<SearchOutlined />}
+            value={connectionSearchText}
+            onChange={(e) => setConnectionSearchText(e.target.value)}
+            allowClear
+            style={{ marginBottom: 16 }}
+          />
+          
+          <div style={{ marginBottom: 8 }}>
+            <Typography.Text strong>
+              已选择 {selectedConnectionIds.length} 个连接
+            </Typography.Text>
+          </div>
+
+          <Table
+            columns={connectionTableColumns}
+            dataSource={filteredConnections}
+            rowKey="id"
+            pagination={{
+              pageSize: 10,
+              showSizeChanger: true,
+              showTotal: (total) => `共 ${total} 条`,
+            }}
+            size="small"
+            style={{ maxHeight: 400, overflow: 'auto' }}
+          />
+
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            提示：一个连接可以属于多个分组。已选择 {selectedConnectionIds.length} 个连接。
+          </Typography.Text>
+        </Space>
       </Modal>
     </div>
   );

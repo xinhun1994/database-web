@@ -7,12 +7,16 @@ import com.database.model.ConnectionConfig;
 import com.database.repository.ConnectionConfigRepository;
 import com.database.service.ConnectionService;
 import com.database.util.ConnectionManager;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 @Service
 @RequiredArgsConstructor
@@ -21,6 +25,7 @@ public class ConnectionServiceImpl implements ConnectionService {
     
     private final ConnectionConfigRepository repository;
     private final ConnectionManager connectionManager;
+    private final ObjectMapper objectMapper = new ObjectMapper();
     
     @Override
     @Transactional
@@ -103,6 +108,53 @@ public class ConnectionServiceImpl implements ConnectionService {
         config.setPassword(dto.getPassword() != null ? dto.getPassword() : "");
         config.setSchema(dto.getSchema());
         config.setAutoCommit(dto.getAutoCommit() != null ? dto.getAutoCommit() : true);
+        
+        // 转换动态参数：Map -> JSON字符串
+        if (dto.getDynamicParams() != null && !dto.getDynamicParams().isEmpty()) {
+            try {
+                config.setDynamicParams(objectMapper.writeValueAsString(dto.getDynamicParams()));
+            } catch (Exception e) {
+                log.warn("序列化动态参数失败", e);
+                config.setDynamicParams(null);
+            }
+        } else {
+            config.setDynamicParams(null);
+        }
+    }
+    
+    /**
+     * 将实体转换为DTO（用于查询时）
+     */
+    public ConnectionDTO convertEntityToDto(ConnectionConfig config) {
+        ConnectionDTO dto = new ConnectionDTO();
+        dto.setId(config.getId());
+        dto.setName(config.getName());
+        dto.setDatabaseType(config.getDatabaseType());
+        dto.setHost(config.getHost());
+        dto.setPort(config.getPort());
+        dto.setDatabase(config.getDatabase());
+        dto.setUsername(config.getUsername());
+        dto.setPassword(config.getPassword());
+        dto.setSchema(config.getSchema());
+        dto.setAutoCommit(config.getAutoCommit());
+        
+        // 转换动态参数：JSON字符串 -> Map
+        if (config.getDynamicParams() != null && !config.getDynamicParams().trim().isEmpty()) {
+            try {
+                Map<String, String> params = objectMapper.readValue(
+                    config.getDynamicParams(),
+                    new TypeReference<Map<String, String>>() {}
+                );
+                dto.setDynamicParams(params);
+            } catch (Exception e) {
+                log.warn("反序列化动态参数失败", e);
+                dto.setDynamicParams(new HashMap<>());
+            }
+        } else {
+            dto.setDynamicParams(new HashMap<>());
+        }
+        
+        return dto;
     }
 }
 

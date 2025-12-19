@@ -41,6 +41,15 @@ const SQL_KEYWORDS: Record<string, string[]> = {
     'SEQUENCE', 'NEXTVAL', 'CURRVAL',
     'SYSDATE', 'SYSTIMESTAMP', 'NVL', 'DECODE',
   ],
+  // GaussDB 关键字（偏 PostgreSQL 风格，取常用子集）
+  gaussdb: [
+    'RETURNING', 'ILIKE',
+    'WITH', 'RECURSIVE',
+    'SERIAL', 'BIGSERIAL',
+    'BOOLEAN', 'TRUE', 'FALSE',
+    'NOW', 'CURRENT_DATE', 'CURRENT_TIMESTAMP',
+    'EXPLAIN', 'ANALYZE',
+  ],
 };
 
 // 获取数据库关键字

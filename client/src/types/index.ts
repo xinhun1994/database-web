@@ -1,7 +1,7 @@
 export interface ConnectionConfig {
   id?: number;
   name: string;
-  databaseType: 'oracle' | 'mysql' | 'dm' | 'redis';
+  databaseType: 'oracle' | 'mysql' | 'dm' | 'gaussdb' | 'redis';
   host: string;
   port: number;
   database: string;
@@ -9,6 +9,7 @@ export interface ConnectionConfig {
   password: string;
   schema?: string;
   autoCommit?: boolean;
+  dynamicParams?: Record<string, string> | string; // 可以是对象或JSON字符串
 }
 
 export interface SystemUser {
@@ -40,6 +41,32 @@ export interface TableStructure {
   tableName: string;
   columns: ColumnInfo[];
   primaryKeys: string[];
+  indexes?: IndexInfo[];
+  checkConstraints?: CheckConstraintInfo[];
+  triggers?: TriggerInfo[];
+}
+
+export interface IndexInfo {
+  indexName: string;
+  tableName: string;
+  nonUnique: boolean;
+  type: number;
+  columns: string[];
+}
+
+export interface CheckConstraintInfo {
+  constraintName: string;
+  checkCondition: string;
+}
+
+export interface TriggerInfo {
+  triggerName: string;
+  triggerType?: string;
+  tableName: string;
+  triggeringEvent?: string;
+  status?: string;
+  actionTiming?: string;
+  actionStatement?: string;
 }
 
 export interface ColumnInfo {
@@ -204,6 +231,26 @@ export interface SQLAuditResponse {
   recommendations?: string[];
 }
 
+export interface SQLGenerationRequestPayload {
+  connectionId: number;
+  requirement: string;
+  resultType?: string;
+  preferredTables?: string[];
+  limit?: number;
+  includeExplanation?: boolean;
+  businessContext?: string;
+}
+
+export interface SQLGenerationResponseData {
+  generatedSql?: string;
+  explanation?: string;
+  reasoningSteps?: string[];
+  tables?: string[];
+  parameters?: string[];
+  validationTips?: string[];
+  confidence?: number;
+}
+
 export interface AISuggestion {
   label: string;
   insertText: string;
@@ -283,7 +330,7 @@ export interface ChatResponse {
 }
 
 export interface StreamMessage {
-  type: 'chunk' | 'complete' | 'error';
+  type: 'thinking' | 'chunk' | 'complete' | 'error';
   content?: string;
   conversationId?: string;
   answer?: string;
@@ -291,5 +338,99 @@ export interface StreamMessage {
   suggestedQuestions?: string[];
   relatedTables?: string[];
   message?: string;
+}
+
+export interface ChatPollResponse {
+  taskId: string;
+  status: 'thinking' | 'streaming' | 'complete' | 'error';
+  currentContent: string;
+  completed: boolean;
+  response?: ChatResponse;
+  errorMessage?: string;
+  incrementalContent?: string;
+}
+
+// 连接分组相关类型定义
+export interface ConnectionGroup {
+  id?: number;
+  name: string;
+  description?: string;
+  connectionIds?: number[];
+}
+
+export interface ConnectionGroupDetail {
+  id?: number;
+  name: string;
+  description?: string;
+  connections?: ConnectionInfo[];
+}
+
+export interface ConnectionInfo {
+  id: number;
+  name: string;
+  databaseType: string;
+  host: string;
+  port: number;
+  database: string;
+}
+
+export interface StatisticsQueryRecord {
+  id: number;
+  sql: string;
+  connectionIds: number[];
+  connectionNames: string[];
+  executionStatus: 'SUCCESS' | 'FAILED';
+  errorMessage?: string;
+  totalRecords?: number;
+  executionTimeMs?: number;
+  pageSize?: number;
+  maxRows?: number;
+  resultSummary?: {
+    totalConnections: number;
+    totalRecords: number;
+    connections: Record<string, {
+      connectionId: number;
+      connectionName: string;
+      status: string;
+      total: number;
+      recordsCount: number;
+    }>;
+  };
+  username?: string;
+  createTime?: string;
+}
+
+// 系统设置相关类型定义
+export interface SystemSettingsDTO {
+  sqlExecutionConnectionTimeout: number;
+  sqlQueryConnectionTimeout: number;
+}
+
+// 统计查询相关类型定义
+export interface StatisticsQueryRequest {
+  connectionIds: number[];
+  sql: string;
+  pageSize?: number;
+  maxRows?: number;
+}
+
+export interface StatisticsQueryResult {
+  connectionId: number;
+  connectionName: string;
+  status: 'SUCCESS' | 'FAILED' | 'IN_PROGRESS';
+  errorMessage?: string;
+  records?: Record<string, any>[];
+  total?: number;
+  currentPage?: number;
+  pageSize?: number;
+  hasMore?: boolean;
+  executionTimeMs?: number;
+}
+
+export interface StatisticsQueryStreamMessage {
+  type: 'start' | 'result' | 'complete' | 'error';
+  message?: string;
+  connectionCount?: number;
+  result?: StatisticsQueryResult;
 }
 

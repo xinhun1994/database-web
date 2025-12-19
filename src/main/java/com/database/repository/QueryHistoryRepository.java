@@ -26,6 +26,12 @@ public interface QueryHistoryRepository extends JpaRepository<QueryHistory, Long
     
     void deleteByCreateTimeBefore(LocalDateTime time);
     
+    long deleteByCreateTimeBetween(LocalDateTime startTime, LocalDateTime endTime);
+    
+    long deleteByCreateTimeGreaterThanEqual(LocalDateTime startTime);
+    
+    long deleteByCreateTimeLessThanEqual(LocalDateTime endTime);
+    
     // 模糊搜索：在所有字段中搜索
     @Query("SELECT h FROM QueryHistory h WHERE " +
            "(:keyword IS NULL OR :keyword = '' OR " +

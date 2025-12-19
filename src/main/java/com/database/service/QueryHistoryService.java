@@ -3,6 +3,8 @@ package com.database.service;
 import com.database.common.PageResult;
 import com.database.model.QueryHistory;
 
+import java.time.LocalDateTime;
+
 public interface QueryHistoryService {
     
     QueryHistory save(QueryHistory history);
@@ -18,5 +20,7 @@ public interface QueryHistoryService {
     void deleteById(Long id);
     
     void deleteOldRecords(int daysToKeep);
+    
+    int clearHistory(LocalDateTime startTime, LocalDateTime endTime, Boolean deleteAll);
 }
 

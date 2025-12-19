@@ -63,6 +63,10 @@ public class QueryServiceImpl implements QueryService {
                     convertToDTO(config), dbType);
                 
                 String sql = originalSql;
+                
+                // 去除注释
+                sql = removeComments(sql);
+                
                 // 移除末尾的分号，避免在子查询中导致语法错误
                 if (sql.endsWith(";")) {
                     sql = sql.substring(0, sql.length() - 1).trim();
@@ -128,11 +132,34 @@ public class QueryServiceImpl implements QueryService {
                 Connection conn = connectionManager.getConnection(dto.getConnectionId(), 
                     convertToDTO(config), dbType);
                 String sql = originalSql;
-                // 移除末尾的分号
-                if (sql.endsWith(";")) {
-                    sql = sql.substring(0, sql.length() - 1).trim();
+                
+                // 去除注释
+                sql = removeComments(sql);
+                
+                // 判断是否为PL/SQL块
+                boolean isPlSqlBlock = isPlSqlBlock(sql);
+                
+                // 对于Oracle PL/SQL块，需要特殊处理
+                if (isPlSqlBlock && dbType == DatabaseType.ORACLE) {
+                    // Oracle PL/SQL块：
+                    // 1. 移除末尾的 /（文件分隔符，JDBC不需要）
+                    // 2. 但必须保留END后面的分号
+                    if (sql.endsWith("/")) {
+                        sql = sql.substring(0, sql.length() - 1).trim();
+                    }
+                    // 确保END后面有分号（Oracle PL/SQL块必须）
+                    String upperSql = sql.toUpperCase().trim();
+                    if (upperSql.endsWith("END") && !sql.trim().endsWith(";")) {
+                        sql = sql.trim() + ";";
+                    }
+                } else {
+                    // 普通SQL语句：移除末尾的分号
+                    if (sql.endsWith(";")) {
+                        sql = sql.substring(0, sql.length() - 1).trim();
+                    }
                 }
-                affectedRows = executeUpdate(conn, sql);
+                
+                affectedRows = executeUpdate(conn, sql, dbType, isPlSqlBlock);
             }
             
             long executionTime = System.currentTimeMillis() - startTime;
@@ -279,7 +306,7 @@ public class QueryServiceImpl implements QueryService {
                 Map<String, Object> row = new LinkedHashMap<>();
                 for (int i = 1; i <= columnCount; i++) {
                     String columnName = metaData.getColumnLabel(i);
-                    Object value = rs.getObject(i);
+                    Object value = convertResultSetValue(rs, metaData, i);
                     row.put(columnName, value);
                 }
                 records.add(row);
@@ -289,16 +316,219 @@ public class QueryServiceImpl implements QueryService {
         return new PageResult<>(records, total, current, size);
     }
     
-    private int executeUpdate(Connection conn, String sql) throws SQLException {
-        try (Statement stmt = conn.createStatement()) {
-            return stmt.executeUpdate(sql);
+    /**
+     * 转换ResultSet中的值，将Oracle特定类型转换为Java标准类型
+     * 避免Jackson序列化错误（如oracle.sql.TIMESTAMP包含ByteArrayInputStream）
+     */
+    private Object convertResultSetValue(ResultSet rs, ResultSetMetaData metaData, int columnIndex) throws SQLException {
+        Object value = rs.getObject(columnIndex);
+        
+        if (value == null) {
+            return null;
         }
+        
+        // 检查是否为Oracle特定类型
+        String className = value.getClass().getName();
+        
+        // 处理Oracle TIMESTAMP类型
+        if (className.startsWith("oracle.sql.TIMESTAMP")) {
+            try {
+                // 尝试转换为java.sql.Timestamp
+                Timestamp timestamp = rs.getTimestamp(columnIndex);
+                return timestamp != null ? timestamp : value.toString();
+            } catch (SQLException e) {
+                // 如果转换失败，返回字符串表示
+                return value.toString();
+            }
+        }
+        
+        // 处理Oracle DATE类型
+        if (className.startsWith("oracle.sql.DATE")) {
+            try {
+                java.sql.Date date = rs.getDate(columnIndex);
+                return date != null ? date : value.toString();
+            } catch (SQLException e) {
+                return value.toString();
+            }
+        }
+        
+        // 处理Oracle NUMBER类型（可能包含无法序列化的内部属性）
+        if (className.startsWith("oracle.sql.NUMBER")) {
+            try {
+                // 直接使用getBigDecimal获取标准Java类型
+                java.math.BigDecimal bd = rs.getBigDecimal(columnIndex);
+                return bd != null ? bd : value.toString();
+            } catch (SQLException e) {
+                // 如果转换失败，返回字符串表示
+                return value.toString();
+            }
+        }
+        
+        // 处理其他Oracle特定类型
+        if (className.startsWith("oracle.")) {
+            // 对于其他Oracle类型，尝试转换为字符串或使用toString
+            try {
+                // 根据SQL类型尝试不同的转换方法
+                int sqlType = metaData.getColumnType(columnIndex);
+                switch (sqlType) {
+                    case Types.TIMESTAMP:
+                    case Types.TIMESTAMP_WITH_TIMEZONE:
+                        Timestamp ts = rs.getTimestamp(columnIndex);
+                        return ts != null ? ts : value.toString();
+                    case Types.DATE:
+                        java.sql.Date d = rs.getDate(columnIndex);
+                        return d != null ? d : value.toString();
+                    case Types.TIME:
+                        Time t = rs.getTime(columnIndex);
+                        return t != null ? t : value.toString();
+                    case Types.DECIMAL:
+                    case Types.NUMERIC:
+                        java.math.BigDecimal bd = rs.getBigDecimal(columnIndex);
+                        return bd != null ? bd : value.toString();
+                    default:
+                        // 对于其他类型，尝试toString
+                        return value.toString();
+                }
+            } catch (Exception e) {
+                // 如果转换失败，返回字符串表示
+                return value.toString();
+            }
+        }
+        
+        // 对于Java标准类型，直接返回
+        return value;
+    }
+    
+    private int executeUpdate(Connection conn, String sql, DatabaseType dbType, boolean isPlSqlBlock) throws SQLException {
+        try (Statement stmt = conn.createStatement()) {
+            // 对于Oracle PL/SQL块，使用executeUpdate执行
+            if (isPlSqlBlock && dbType == DatabaseType.ORACLE) {
+                // 确保END后面有分号
+                String upperSql = sql.toUpperCase().trim();
+                if (upperSql.endsWith("END") && !sql.trim().endsWith(";")) {
+                    sql = sql.trim() + ";";
+                }
+                return stmt.executeUpdate(sql);
+            } else {
+                // 普通SQL语句
+                return stmt.executeUpdate(sql);
+            }
+        }
+    }
+    
+    /**
+     * 去除SQL中的注释
+     * 正确处理单行注释（--）和块注释（/** *\/），同时保留字符串中的内容
+     */
+    private String removeComments(String sql) {
+        if (sql == null || sql.trim().isEmpty()) {
+            return sql;
+        }
+        
+        StringBuilder result = new StringBuilder();
+        int len = sql.length();
+        boolean inSingleQuote = false;
+        boolean inDoubleQuote = false;
+        boolean inLineComment = false;
+        boolean inBlockComment = false;
+        
+        for (int i = 0; i < len; i++) {
+            char c = sql.charAt(i);
+            char nextChar = i < len - 1 ? sql.charAt(i + 1) : '\0';
+            
+            // 处理单行注释
+            if (!inSingleQuote && !inDoubleQuote && !inBlockComment && !inLineComment && c == '-' && nextChar == '-') {
+                inLineComment = true;
+                i++; // 跳过第二个 '-'
+                continue;
+            }
+            
+            if (inLineComment) {
+                // 注释内容不添加到结果中
+                if (c == '\n') {
+                    inLineComment = false;
+                    // 换行符保留，用于保持语句结构
+                    result.append(c);
+                }
+                // 其他注释内容直接忽略
+                continue;
+            }
+            
+            // 处理块注释
+            if (!inSingleQuote && !inDoubleQuote && !inBlockComment && !inLineComment && c == '/' && nextChar == '*') {
+                inBlockComment = true;
+                i++; // 跳过 '*'
+                continue;
+            }
+            
+            if (inBlockComment) {
+                // 注释内容不添加到结果中
+                if (c == '*' && nextChar == '/') {
+                    inBlockComment = false;
+                    i++; // 跳过 '/'
+                }
+                // 其他注释内容直接忽略
+                continue;
+            }
+            
+            // 处理单引号字符串
+            if (!inDoubleQuote && c == '\'') {
+                // 检查是否是转义的单引号（Oracle使用两个单引号表示转义）
+                if (inSingleQuote && nextChar == '\'') {
+                    result.append(c).append(nextChar);
+                    i++; // 跳过下一个字符
+                    continue;
+                }
+                inSingleQuote = !inSingleQuote;
+                result.append(c);
+                continue;
+            }
+            
+            // 处理双引号字符串
+            if (!inSingleQuote && c == '"') {
+                inDoubleQuote = !inDoubleQuote;
+                result.append(c);
+                continue;
+            }
+            
+            // 在字符串中，直接添加字符
+            if (inSingleQuote || inDoubleQuote) {
+                result.append(c);
+                continue;
+            }
+            
+            // 非注释、非字符串的字符，添加到结果中
+            result.append(c);
+        }
+        
+        return result.toString();
+    }
+    
+    /**
+     * 判断是否为PL/SQL块
+     */
+    private boolean isPlSqlBlock(String sql) {
+        if (sql == null || sql.trim().isEmpty()) {
+            return false;
+        }
+        String upperSql = sql.toUpperCase().trim();
+        // 检查是否包含PL/SQL块的关键字
+        return upperSql.contains("DECLARE") || 
+               (upperSql.contains("BEGIN") && upperSql.contains("END")) ||
+               upperSql.startsWith("CREATE PROCEDURE") ||
+               upperSql.startsWith("CREATE OR REPLACE PROCEDURE") ||
+               upperSql.startsWith("CREATE FUNCTION") ||
+               upperSql.startsWith("CREATE OR REPLACE FUNCTION");
     }
     
     private String buildPageSql(String sql, Integer current, Integer size, Connection conn) throws SQLException {
         String dbProductName = conn.getMetaData().getDatabaseProductName().toLowerCase();
         
         if (dbProductName.contains("mysql")) {
+            int offset = (current - 1) * size;
+            return sql + " LIMIT " + size + " OFFSET " + offset;
+        } else if (dbProductName.contains("gauss")) {
+            // GaussDB 分页语法与 PostgreSQL 类似
             int offset = (current - 1) * size;
             return sql + " LIMIT " + size + " OFFSET " + offset;
         } else if (dbProductName.contains("oracle")) {

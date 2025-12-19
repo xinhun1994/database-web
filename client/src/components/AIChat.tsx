@@ -19,8 +19,10 @@ import {
   ReloadOutlined,
   ClearOutlined,
 } from '@ant-design/icons';
-import { ConnectionConfig, ChatRequest, StreamMessage } from '../types';
+import { ConnectionConfig, ChatRequest, StreamMessage, ChatPollResponse } from '../types';
 import api from '../utils/api';
+import { useAIConfig } from '../contexts/AIConfigContext';
+import { Alert } from 'antd';
 
 const { TextArea } = Input;
 const { Title, Paragraph } = Typography;
@@ -35,17 +37,21 @@ interface Message {
 }
 
 const AIChat: React.FC = () => {
+  const { aiEnabled, features } = useAIConfig();
+  const chatAvailable = aiEnabled && features.chat;
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
   const [selectedConnectionId, setSelectedConnectionId] = useState<number | undefined>();
   const [question, setQuestion] = useState<string>('');
   const [messages, setMessages] = useState<Message[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [isThinking, setIsThinking] = useState(false);
   const [currentAnswer, setCurrentAnswer] = useState<string>('');
   const [currentConversationId, setCurrentConversationId] = useState<string | undefined>();
   const [suggestedQuestions, setSuggestedQuestions] = useState<string[]>([]);
   const [relatedTables, setRelatedTables] = useState<string[]>([]);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const pollIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
   // 加载连接列表
   useEffect(() => {
@@ -63,17 +69,23 @@ const AIChat: React.FC = () => {
   // 自动滚动到底部
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, currentAnswer]);
+  }, [messages, currentAnswer, isLoading]);
 
-  // 处理流式响应
-  const handleChatStream = useCallback(async (request: ChatRequest) => {
-    // 取消之前的请求
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
+  // 处理轮询响应
+  const handleChatPoll = useCallback(async (request: ChatRequest) => {
+    if (!chatAvailable) {
+      message.warning('AI对话功能已禁用');
+      return;
     }
-    abortControllerRef.current = new AbortController();
+    
+    // 清除之前的轮询
+    if (pollIntervalRef.current) {
+      clearInterval(pollIntervalRef.current);
+      pollIntervalRef.current = null;
+    }
 
     setIsLoading(true);
+    setIsThinking(true);
     setCurrentAnswer('');
     setSuggestedQuestions([]);
     setRelatedTables([]);
@@ -87,123 +99,138 @@ const AIChat: React.FC = () => {
     setMessages((prev) => [...prev, userMessage]);
 
     try {
-      const response = await fetch('/api/ai/chat/stream', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-        body: JSON.stringify({
-          connectionId: request.connectionId,
-          question: request.question,
-          conversationId: request.conversationId || currentConversationId,
-        }),
-        signal: abortControllerRef.current.signal,
+      // 1. 启动任务
+      const startResponse = await api.post('/ai/chat/poll/start', {
+        connectionId: request.connectionId,
+        question: request.question,
+        conversationId: request.conversationId || currentConversationId,
       });
 
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
+      const taskId = startResponse.data?.taskId;
+      if (!taskId) {
+        throw new Error('启动任务失败：未返回任务ID');
       }
 
-      const reader = response.body?.getReader();
-      const decoder = new TextDecoder();
+      let lastLength = 0; // 记录上次接收的内容长度
 
-      if (!reader) {
-        throw new Error('无法读取响应流');
-      }
+      // 2. 开始轮询
+      const poll = async () => {
+        try {
+          const pollResponse = await api.get<ChatPollResponse>(
+            `/ai/chat/poll/${taskId}/incremental`,
+            { params: { lastLength } }
+          );
 
-      let buffer = '';
-      let currentEventType = 'message';
+          const data = pollResponse.data;
+          if (!data) {
+            return;
+          }
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
+          // 更新状态
+          if (data.status === 'thinking') {
+            setIsThinking(true);
+          } else if (data.status === 'streaming') {
+            setIsThinking(false);
+            // 更新增量内容
+            if (data.incrementalContent) {
+              setCurrentAnswer((prev) => prev + data.incrementalContent);
+              lastLength = data.currentContent.length;
+            }
+          } else if (data.status === 'complete' && data.completed) {
+            // 任务完成
+            setIsThinking(false);
+            setIsLoading(false);
+            
+            if (data.response) {
+              const assistantMessage: Message = {
+                role: 'assistant',
+                content: data.response.answer || data.currentContent,
+                timestamp: new Date(),
+                conversationId: data.response.conversationId,
+                suggestedQuestions: data.response.suggestedQuestions,
+                relatedTables: data.response.relatedTables,
+              };
 
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-
-        for (const line of lines) {
-          const trimmedLine = line.trim();
-          if (!trimmedLine) continue;
-
-          // 兼容后端可能返回的 "event:message" / "data:{...}"（冒号后无空格）格式
-          if (trimmedLine.startsWith('event:')) {
-            // 记录事件类型（目前前端暂未使用，仅保留以便后续扩展）
-            currentEventType = trimmedLine.substring('event:'.length).trim();
-          } else if (trimmedLine.startsWith('data:')) {
-            try {
-              const jsonStr = trimmedLine.substring('data:'.length).trim();
-              const data: StreamMessage = JSON.parse(jsonStr);
-
-              if (data.type === 'chunk' && data.content) {
-                // 实时更新当前答案
-                setCurrentAnswer((prev) => prev + data.content);
-              } else if (data.type === 'complete') {
-                // 完成事件，保存完整消息
-                const fullAnswer = data.answer || '';
-                const assistantMessage: Message = {
-                  role: 'assistant',
-                  content: fullAnswer,
-                  timestamp: new Date(),
-                  conversationId: data.conversationId,
-                  suggestedQuestions: data.suggestedQuestions,
-                  relatedTables: data.relatedTables,
-                };
-
-                if (data.conversationId) {
-                  setCurrentConversationId(data.conversationId);
-                }
-                if (data.suggestedQuestions) {
-                  setSuggestedQuestions(data.suggestedQuestions);
-                }
-                if (data.relatedTables) {
-                  setRelatedTables(data.relatedTables);
-                }
-
-                // 添加到消息列表（使用函数式更新确保获取最新的 currentAnswer）
-                setMessages((prev) => {
-                  // 移除可能存在的临时助手消息，添加完整消息
-                  return [...prev, assistantMessage];
-                });
-
-                setCurrentAnswer('');
-                setIsLoading(false);
-              } else if (data.type === 'error') {
-                throw new Error(data.message || 'AI响应错误');
+              if (data.response.conversationId) {
+                setCurrentConversationId(data.response.conversationId);
               }
-            } catch (e) {
-              console.error('解析流式数据失败:', e, '原始数据:', trimmedLine);
+              if (data.response.suggestedQuestions) {
+                setSuggestedQuestions(data.response.suggestedQuestions);
+              }
+              if (data.response.relatedTables) {
+                setRelatedTables(data.response.relatedTables);
+              }
+
+              setMessages((prev) => [...prev, assistantMessage]);
+            }
+
+            setCurrentAnswer('');
+            
+            // 清除轮询
+            if (pollIntervalRef.current) {
+              clearInterval(pollIntervalRef.current);
+              pollIntervalRef.current = null;
+            }
+          } else if (data.status === 'error' && data.completed) {
+            // 任务出错
+            setIsLoading(false);
+            setIsThinking(false);
+            setCurrentAnswer('');
+            
+            const errorMsg = data.errorMessage || 'AI响应失败';
+            message.error(errorMsg);
+            setMessages((prev) => [
+              ...prev,
+              {
+                role: 'assistant',
+                content: `错误: ${errorMsg}`,
+                timestamp: new Date(),
+              },
+            ]);
+
+            // 清除轮询
+            if (pollIntervalRef.current) {
+              clearInterval(pollIntervalRef.current);
+              pollIntervalRef.current = null;
             }
           }
+        } catch (error: any) {
+          console.error('轮询失败:', error);
+          // 轮询失败不中断，继续尝试
         }
-      }
+      };
+
+      // 立即执行一次轮询
+      await poll();
+
+      // 设置定时轮询，每500ms轮询一次
+      pollIntervalRef.current = setInterval(poll, 500);
+
     } catch (error: any) {
-      if (error.name === 'AbortError') {
-        message.info('请求已取消');
-      } else {
-        const errorMsg = error.message || 'AI响应失败';
-        message.error(errorMsg);
-        setMessages((prev) => [
-          ...prev,
-          {
-            role: 'assistant',
-            content: `错误: ${errorMsg}`,
-            timestamp: new Date(),
-          },
-        ]);
-      }
+      const errorMsg = error.message || 'AI响应失败';
+      message.error(errorMsg);
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          content: `错误: ${errorMsg}`,
+          timestamp: new Date(),
+        },
+      ]);
       setIsLoading(false);
+      setIsThinking(false);
       setCurrentAnswer('');
-    } finally {
-      abortControllerRef.current = null;
     }
-  }, [currentConversationId]);
+  }, [chatAvailable, currentConversationId]);
 
   // 发送消息
   const handleSend = () => {
     if (!question.trim()) {
       message.warning('请输入问题');
+      return;
+    }
+    if (!chatAvailable) {
+      message.warning('AI对话功能已禁用');
       return;
     }
 
@@ -214,18 +241,22 @@ const AIChat: React.FC = () => {
     };
 
     setQuestion('');
-    handleChatStream(request);
+    handleChatPoll(request);
   };
 
   // 使用建议问题
   const handleUseSuggestedQuestion = (suggestedQuestion: string) => {
+    if (!chatAvailable) {
+      message.warning('AI对话功能已禁用');
+      return;
+    }
     setQuestion(suggestedQuestion);
     const request: ChatRequest = {
       connectionId: selectedConnectionId,
       question: suggestedQuestion,
       conversationId: currentConversationId,
     };
-    handleChatStream(request);
+    handleChatPoll(request);
   };
 
   // 清空对话
@@ -235,8 +266,13 @@ const AIChat: React.FC = () => {
     setCurrentConversationId(undefined);
     setSuggestedQuestions([]);
     setRelatedTables([]);
+    setIsThinking(false);
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
+    }
+    if (pollIntervalRef.current) {
+      clearInterval(pollIntervalRef.current);
+      pollIntervalRef.current = null;
     }
     setIsLoading(false);
   };
@@ -258,7 +294,7 @@ const AIChat: React.FC = () => {
         );
         return filtered;
       });
-      handleChatStream(request);
+      handleChatPoll(request);
     }
   };
 
@@ -307,6 +343,17 @@ const AIChat: React.FC = () => {
         style={{ flex: 1, display: 'flex', flexDirection: 'column' }}
         bodyStyle={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
       >
+        {/* AI功能禁用提示 */}
+        {!chatAvailable && (
+          <Alert
+            message="AI对话功能已禁用"
+            description="AI功能已被管理员禁用，请联系管理员以启用此功能。"
+            type="warning"
+            showIcon
+            style={{ marginBottom: '16px' }}
+          />
+        )}
+        
         {/* 消息列表 */}
         <div
           style={{
@@ -320,7 +367,11 @@ const AIChat: React.FC = () => {
         >
           {messages.length === 0 && !isLoading && (
             <Empty
-              description="开始与 AI 对话吧！你可以询问数据库相关问题，AI 会帮助你分析和解答。"
+              description={
+                !chatAvailable
+                  ? 'AI对话功能已禁用，无法使用智能问答功能'
+                  : '开始与 AI 对话吧！你可以询问数据库相关问题，AI 会帮助你分析和解答。'
+              }
               style={{ marginTop: '100px' }}
             />
           )}
@@ -464,11 +515,53 @@ const AIChat: React.FC = () => {
             </div>
           )}
 
-          {/* 加载中指示器 */}
+          {/* 加载中指示器 - 显示思考过程 */}
           {isLoading && !currentAnswer && (
-            <div style={{ textAlign: 'center', padding: '20px' }}>
-              <Spin size="large" />
-              <div style={{ marginTop: '12px', color: '#999' }}>AI 正在思考...</div>
+            <div
+              style={{
+                marginBottom: '16px',
+                display: 'flex',
+                flexDirection: 'row',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'row',
+                  maxWidth: '80%',
+                  gap: '12px',
+                }}
+              >
+                <div
+                  style={{
+                    width: '40px',
+                    height: '40px',
+                    borderRadius: '50%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    backgroundColor: '#52c41a',
+                    color: '#fff',
+                    flexShrink: 0,
+                  }}
+                >
+                  <RobotOutlined />
+                </div>
+                <div
+                  style={{
+                    backgroundColor: '#fff',
+                    padding: '12px 16px',
+                    borderRadius: '8px',
+                    boxShadow: '0 2px 8px rgba(0,0,0,0.1)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                  }}
+                >
+                  <Spin size="small" />
+                  <span style={{ color: '#666' }}>AI 正在思考中...</span>
+                </div>
+              </div>
             </div>
           )}
 
@@ -500,16 +593,24 @@ const AIChat: React.FC = () => {
           <TextArea
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
-            placeholder="输入你的问题，按 Enter 发送，Shift+Enter 换行..."
+            placeholder={
+              !chatAvailable
+                ? 'AI对话功能已禁用，无法使用'
+                : '输入你的问题，按 Enter 发送，Shift+Enter 换行...'
+            }
             autoSize={{ minRows: 2, maxRows: 6 }}
             onPressEnter={(e) => {
               if (e.shiftKey) {
                 return; // Shift+Enter 换行
               }
               e.preventDefault();
-              handleSend();
+              if (chatAvailable) {
+                handleSend();
+              } else {
+                message.warning('AI对话功能已禁用，无法发送消息');
+              }
             }}
-            disabled={isLoading}
+            disabled={!chatAvailable || isLoading}
             style={{ flex: 1 }}
           />
           <Button
@@ -517,6 +618,7 @@ const AIChat: React.FC = () => {
             icon={<SendOutlined />}
             onClick={handleSend}
             loading={isLoading}
+            disabled={!chatAvailable}
             style={{ height: 'auto' }}
           >
             发送

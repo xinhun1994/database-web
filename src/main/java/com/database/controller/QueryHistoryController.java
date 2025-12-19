@@ -3,6 +3,7 @@ package com.database.controller;
 import com.database.annotation.RequireRole;
 import com.database.common.PageResult;
 import com.database.common.Result;
+import com.database.dto.history.ClearQueryHistoryRequest;
 import com.database.model.QueryHistory;
 import com.database.service.QueryHistoryService;
 import lombok.RequiredArgsConstructor;
@@ -61,6 +62,16 @@ public class QueryHistoryController {
     public Result<Void> deleteById(@PathVariable Long id) {
         historyService.deleteById(id);
         return Result.success(null);
+    }
+    
+    @PostMapping("/clear")
+    @RequireRole({"ADMIN", "EXECUTE", "QUERY"})
+    public Result<Integer> clearHistory(@RequestBody ClearQueryHistoryRequest request) {
+        if (request == null) {
+            throw new IllegalArgumentException("清除参数不能为空");
+        }
+        int deleted = historyService.clearHistory(request.getStartTime(), request.getEndTime(), request.getDeleteAll());
+        return Result.success(deleted);
     }
 }
 

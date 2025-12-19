@@ -3,12 +3,15 @@ package com.database.controller;
 import com.database.annotation.RequireRole;
 import com.database.common.PageResult;
 import com.database.common.Result;
+import com.database.dto.ExportDTO;
 import com.database.dto.QueryDTO;
 import com.database.dto.UpdateDTO;
+import com.database.service.ExportService;
 import com.database.service.QueryService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
+import javax.servlet.http.HttpServletResponse;
 import javax.validation.Valid;
 import java.util.Map;
 
@@ -18,6 +21,7 @@ import java.util.Map;
 public class QueryController {
     
     private final QueryService queryService;
+    private final ExportService exportService;
     
     // 执行查询：管理员、执行角色、查询角色都可以
     @PostMapping("/execute")
@@ -60,6 +64,40 @@ public class QueryController {
     public Result<Void> rollback(@PathVariable Long connectionId) {
         queryService.rollback(connectionId);
         return Result.success(null);
+    }
+    
+    // 导出查询结果
+    @PostMapping("/export")
+    @RequireRole({"ADMIN", "EXECUTE", "QUERY"})
+    public void export(@Valid @RequestBody ExportDTO dto, HttpServletResponse response) {
+        QueryDTO queryDTO = new QueryDTO();
+        queryDTO.setConnectionId(dto.getConnectionId());
+        queryDTO.setSql(dto.getSql());
+        
+        String format = dto.getFormat().toUpperCase();
+        String exportScope = dto.getExportScope() != null ? dto.getExportScope().toUpperCase() : "ALL";
+        Integer current = dto.getCurrent();
+        Integer size = dto.getSize();
+        Integer batchSize = dto.getBatchSize() != null ? dto.getBatchSize() : 10000;
+        
+        switch (format) {
+            case "INSERT":
+                exportService.exportAsInsertSql(queryDTO, dto.getTableName(), 
+                    dto.getPrimaryKeys(), response, exportScope, current, size, batchSize);
+                break;
+            case "UPDATE":
+                exportService.exportAsUpdateSql(queryDTO, dto.getTableName(), 
+                    dto.getPrimaryKeys(), response, exportScope, current, size, batchSize);
+                break;
+            case "EXCEL":
+                exportService.exportAsExcel(queryDTO, response, exportScope, current, size, batchSize);
+                break;
+            case "JSON":
+                exportService.exportAsJson(queryDTO, response, exportScope, current, size, batchSize);
+                break;
+            default:
+                throw new RuntimeException("不支持的导出格式: " + format);
+        }
     }
 }
 

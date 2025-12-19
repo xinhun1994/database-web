@@ -11,6 +11,8 @@ import {
   Input,
   Typography,
   Tooltip,
+  DatePicker,
+  Checkbox,
 } from 'antd';
 import {
   DeleteOutlined,
@@ -22,9 +24,12 @@ import {
 } from '@ant-design/icons';
 import api from '../utils/api';
 import { QueryHistory as QueryHistoryType, ConnectionConfig } from '../types';
+import type { Dayjs } from 'dayjs';
 
 const { TextArea } = Input;
 const { Text } = Typography;
+
+const { RangePicker } = DatePicker;
 
 const QueryHistoryComponent: React.FC = () => {
   const [histories, setHistories] = useState<QueryHistoryType[]>([]);
@@ -37,6 +42,10 @@ const QueryHistoryComponent: React.FC = () => {
   const [sqlModalVisible, setSqlModalVisible] = useState(false);
   const [selectedSql, setSelectedSql] = useState<string>('');
   const [searchKeyword, setSearchKeyword] = useState<string>('');
+  const [clearModalVisible, setClearModalVisible] = useState(false);
+  const [clearAll, setClearAll] = useState(false);
+  const [clearLoading, setClearLoading] = useState(false);
+  const [clearRange, setClearRange] = useState<[Dayjs | null, Dayjs | null] | null>(null);
 
   useEffect(() => {
     loadConnections();
@@ -118,6 +127,50 @@ const QueryHistoryComponent: React.FC = () => {
   const handleViewSql = (sql: string) => {
     setSelectedSql(sql);
     setSqlModalVisible(true);
+  };
+  
+  const resetClearForm = () => {
+    setClearRange(null);
+    setClearAll(false);
+  };
+  
+  const openClearModal = () => {
+    resetClearForm();
+    setClearModalVisible(true);
+  };
+  
+  const closeClearModal = () => {
+    setClearModalVisible(false);
+    resetClearForm();
+  };
+  
+  const handleClearRecords = async () => {
+    if (!clearAll && (!clearRange || !clearRange[0] || !clearRange[1])) {
+      message.warning('请选择完整的执行时间范围');
+      return;
+    }
+    
+    setClearLoading(true);
+    try {
+      const payload: any = {
+        deleteAll: clearAll,
+      };
+      
+      if (!clearAll && clearRange && clearRange[0] && clearRange[1]) {
+        payload.startTime = clearRange[0].format('YYYY-MM-DD HH:mm:ss');
+        payload.endTime = clearRange[1].format('YYYY-MM-DD HH:mm:ss');
+      }
+      
+      const result = await api.post('/query-history/clear', payload);
+      const deleted = result?.data ?? 0;
+      message.success(`已清除 ${deleted} 条执行记录`);
+      closeClearModal();
+      loadHistories();
+    } catch (error: any) {
+      message.error('清除失败: ' + error.message);
+    } finally {
+      setClearLoading(false);
+    }
   };
 
   const formatExecutionTime = (ms?: number) => {
@@ -314,6 +367,9 @@ const QueryHistoryComponent: React.FC = () => {
           <Button icon={<ReloadOutlined />} onClick={loadHistories}>
             刷新
           </Button>
+          <Button danger icon={<DeleteOutlined />} onClick={openClearModal}>
+            清除记录
+          </Button>
         </Space>
       </div>
 
@@ -336,6 +392,39 @@ const QueryHistoryComponent: React.FC = () => {
           },
         }}
       />
+      
+      <Modal
+        title="清除执行记录"
+        open={clearModalVisible}
+        onOk={handleClearRecords}
+        onCancel={closeClearModal}
+        confirmLoading={clearLoading}
+        destroyOnClose
+      >
+        <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+          <Checkbox
+            checked={clearAll}
+            onChange={(e) => setClearAll(e.target.checked)}
+          >
+            全部清除
+          </Checkbox>
+          {!clearAll && (
+            <div>
+              <RangePicker
+                showTime
+                allowClear
+                value={clearRange}
+                onChange={(values) => setClearRange(values)}
+                style={{ width: '100%' }}
+                format="YYYY-MM-DD HH:mm:ss"
+              />
+              <Text type="secondary" style={{ display: 'block', marginTop: 8 }}>
+                将删除所选时间范围内的执行记录
+              </Text>
+            </div>
+          )}
+        </Space>
+      </Modal>
 
       <Modal
         title="SQL语句"

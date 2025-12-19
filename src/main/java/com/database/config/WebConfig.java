@@ -2,6 +2,7 @@ package com.database.config;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.lang.NonNull;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import org.springframework.web.filter.CorsFilter;
@@ -25,7 +26,7 @@ public class WebConfig implements WebMvcConfigurer {
     }
 
     @Override
-    public void addResourceHandlers(ResourceHandlerRegistry registry) {
+    public void addResourceHandlers(@NonNull ResourceHandlerRegistry registry) {
         // 配置静态资源映射
         // 前端构建后的文件在 classpath:/static/static/ 目录下
         // 当请求 /static/js/main.fe2e9542.js 时：
@@ -34,6 +35,12 @@ public class WebConfig implements WebMvcConfigurer {
         //   - 所以需要在资源位置后面加上 /static/，查找 classpath:/static/static/js/main.fe2e9542.js
         registry.addResourceHandler("/static/**")
                 .addResourceLocations("classpath:/static/static/")
+                .setCachePeriod(3600);
+
+        // Monaco Editor 静态资源（用于离线部署）
+        // 前端构建产物会包含 /monaco/vs/**，必须作为静态文件直接返回，不能被转发到 index.html
+        registry.addResourceHandler("/monaco/**")
+                .addResourceLocations("classpath:/static/monaco/")
                 .setCachePeriod(3600);
         
         // 处理根目录下的其他静态资源文件（如果存在）
@@ -48,7 +55,7 @@ public class WebConfig implements WebMvcConfigurer {
     }
 
     @Override
-    public void addViewControllers(ViewControllerRegistry registry) {
+    public void addViewControllers(@NonNull ViewControllerRegistry registry) {
         // 配置前端路由，根路径返回 index.html（用于SPA应用）
         registry.addViewController("/").setViewName("forward:/index.html");
     }

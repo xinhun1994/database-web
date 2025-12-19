@@ -21,14 +21,26 @@ public class DatabaseObjectController {
     @RequireRole({"ADMIN", "EXECUTE", "QUERY"})
     public Result<List<Map<String, Object>>> getTables(@PathVariable Long connectionId, 
             @RequestParam(required = false) String schema) {
-        return Result.success(objectService.getTables(connectionId, schema));
+        try {
+            return Result.success(objectService.getTables(connectionId, schema));
+        } catch (RuntimeException e) {
+            return Result.error(e.getMessage());
+        } catch (Exception e) {
+            return Result.error("获取表列表失败: " + e.getMessage());
+        }
     }
     
     @GetMapping("/{connectionId}/views")
     @RequireRole({"ADMIN", "EXECUTE", "QUERY"})
     public Result<List<Map<String, Object>>> getViews(@PathVariable Long connectionId, 
             @RequestParam(required = false) String schema) {
-        return Result.success(objectService.getViews(connectionId, schema));
+        try {
+            return Result.success(objectService.getViews(connectionId, schema));
+        } catch (RuntimeException e) {
+            return Result.error(e.getMessage());
+        } catch (Exception e) {
+            return Result.error("获取视图列表失败: " + e.getMessage());
+        }
     }
     
     @GetMapping("/{connectionId}/indexes")

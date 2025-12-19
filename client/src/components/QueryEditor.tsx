@@ -3,6 +3,7 @@ import {
   Card,
   Select,
   Input,
+  InputNumber,
   Button,
   Table,
   Space,
@@ -20,6 +21,8 @@ import {
   Collapse,
   Result,
   Spin,
+  Dropdown,
+  Menu,
 } from 'antd';
 import type { SortOrder } from 'antd/es/table/interface';
 import {
@@ -33,8 +36,11 @@ import {
   BarChartOutlined,
   SafetyCertificateOutlined,
   BulbOutlined,
+  RobotOutlined,
+  CopyOutlined,
 } from '@ant-design/icons';
 import api from '../utils/api';
+import axios from 'axios';
 import { 
   ConnectionConfig, 
   QueryResult, 
@@ -44,17 +50,26 @@ import {
   QueryAnalysisResponse,
   SQLAuditRequest,
   SQLAuditResponse,
+  SQLGenerationRequestPayload,
+  SQLGenerationResponseData,
   DatabaseInsightsRequest,
   DatabaseInsightsResponse,
 } from '../types';
 import EditableTable from './EditableTable';
 import SqlEditor from './SqlEditor';
 import { useAuth } from '../contexts/AuthContext';
+import { useAIConfig } from '../contexts/AIConfigContext';
 
 const { TextArea } = Input;
 
 const QueryEditor: React.FC = () => {
   const { hasAnyRole, user } = useAuth();
+  const { aiEnabled, features } = useAIConfig();
+  const sqlGenerationAvailable = aiEnabled && features.sqlGeneration;
+  const sqlOptimizationAvailable = aiEnabled && features.sqlOptimization;
+  const sqlAuditAvailable = aiEnabled && features.sqlAudit;
+  const queryAnalysisAvailable = aiEnabled && features.queryAnalysis;
+  const insightsAvailable = aiEnabled && features.insights;
   const canExecuteUpdate = hasAnyRole(['ADMIN', 'EXECUTE']);
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
   const [selectedConnectionId, setSelectedConnectionId] = useState<number | undefined>();
@@ -70,6 +85,13 @@ const QueryEditor: React.FC = () => {
   const [editModalVisible, setEditModalVisible] = useState(false);
   const [editingRecord, setEditingRecord] = useState<Record<string, any> | null>(null);
   const [form] = Form.useForm();
+  const [generationForm] = Form.useForm();
+  const [exportModalVisible, setExportModalVisible] = useState(false);
+  const [exportFormat, setExportFormat] = useState<string>('');
+  const [exportTableName, setExportTableName] = useState<string>('');
+  const [exportForm] = Form.useForm();
+  const [exportLoading, setExportLoading] = useState(false);
+  const [exportScope, setExportScope] = useState<'CURRENT_PAGE' | 'ALL'>('CURRENT_PAGE');
   const [searchTexts, setSearchTexts] = useState<Record<string, string>>({});
   const [filteredRecords, setFilteredRecords] = useState<Record<string, Record<string, any>[]>>({});
   const [localPagination, setLocalPagination] = useState<Record<string, { current: number; pageSize: number }>>({});
@@ -102,6 +124,10 @@ const QueryEditor: React.FC = () => {
   const [lastAnalysisPayload, setLastAnalysisPayload] = useState<QueryAnalysisRequest | null>(null);
   const [lastAuditPayload, setLastAuditPayload] = useState<SQLAuditRequest | null>(null);
   const [lastInsightsPayload, setLastInsightsPayload] = useState<DatabaseInsightsRequest | null>(null);
+  const [generationModalVisible, setGenerationModalVisible] = useState(false);
+  const [generationLoading, setGenerationLoading] = useState(false);
+  const [generationResult, setGenerationResult] = useState<SQLGenerationResponseData | null>(null);
+  const [generationError, setGenerationError] = useState<string | null>(null);
   
   const { Text } = Typography;
   const { Panel } = Collapse;
@@ -166,9 +192,29 @@ const QueryEditor: React.FC = () => {
       return 'UNKNOWN';
     }
     const trimmedSql = sql.trim();
-    const upperSql = trimmedSql.toUpperCase();
     
-    // 移除可能的注释和空白
+    // 检查是否是文件引用格式（更严格的检测）
+    // 1. 以@开头
+    // 2. 整个字符串是文件路径格式（以.sql结尾，且不包含SQL关键字）
+    // 3. 格式为：filename.sql(数字) 或 filename.sql (数字)
+    if (trimmedSql.startsWith('@')) {
+      return 'FILE_REFERENCE';
+    }
+    
+    // 检查是否只包含文件路径格式（不包含SQL关键字）
+    // 先检查是否看起来像文件路径：包含.sql且不包含SQL关键字
+    const upperSql = trimmedSql.toUpperCase();
+    const sqlKeywords = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'DROP', 
+                        'ALTER', 'TRUNCATE', 'FROM', 'WHERE', 'JOIN', 'INNER', 
+                        'LEFT', 'RIGHT', 'ON', 'AND', 'OR', 'GROUP', 'ORDER', 'HAVING'];
+    const hasSqlKeyword = sqlKeywords.some(keyword => upperSql.includes(keyword));
+    
+    // 如果包含.sql但没有任何SQL关键字，且格式匹配文件路径，则认为是文件引用
+    if (!hasSqlKeyword && trimmedSql.match(/^[^;]*\.sql(\s*\([\d-]+\))?\s*$/i)) {
+      return 'FILE_REFERENCE';
+    }
+    
+    // 移除可能的注释和空白，获取第一个单词
     const firstWord = upperSql.split(/\s+/)[0];
     
     if (firstWord === 'SELECT') {
@@ -187,6 +233,8 @@ const QueryEditor: React.FC = () => {
       return 'ALTER';
     } else if (firstWord === 'TRUNCATE') {
       return 'TRUNCATE';
+    } else if (firstWord.startsWith('DECLARE') || firstWord.startsWith('BEGIN')) {
+      return 'PLSQL';
     } else {
       return 'OTHER';
     }
@@ -197,7 +245,7 @@ const QueryEditor: React.FC = () => {
     return detectSqlType(sql) === 'SELECT';
   };
 
-  // 解析SQL语句，支持分号分隔的多个SQL
+  // 解析SQL语句，支持分号分隔的多个SQL，正确处理PL/SQL块
   const parseSqlStatements = (sqlText: string): string[] => {
     if (!sqlText.trim()) return [];
     
@@ -214,13 +262,180 @@ const QueryEditor: React.FC = () => {
       }
     }
     
-    // 没有选中文本，解析所有SQL语句（用分号分隔）
-    const statements = sqlText
-      .split(';')
-      .map(s => s.trim())
-      .filter(s => s.length > 0);
+    // 没有选中文本，智能解析SQL语句
+    // 需要识别多个独立的PL/SQL块，每个块以 / 结尾
+    const statements: string[] = [];
+    const trimmedSql = sqlText.trim();
     
-    return statements.length > 0 ? statements : [sqlText.trim()];
+    // 状态变量
+    let inSingleQuote = false;
+    let inDoubleQuote = false;
+    let inLineComment = false;
+    let inBlockComment = false;
+    let inPlSqlBlock = false;
+    let blockDepth = 0; // PL/SQL块嵌套深度
+    let currentStatement = '';
+    
+    for (let i = 0; i < trimmedSql.length; i++) {
+      const c = trimmedSql[i];
+      const nextChar = i < trimmedSql.length - 1 ? trimmedSql[i + 1] : '\0';
+      const prevChar = i > 0 ? trimmedSql[i - 1] : '\0';
+      
+      // 处理单行注释
+      if (!inSingleQuote && !inDoubleQuote && !inBlockComment && !inLineComment && c === '-' && nextChar === '-') {
+        inLineComment = true;
+        i++; // 跳过第二个 '-'
+        continue;
+      }
+      
+      if (inLineComment) {
+        if (c === '\n') {
+          inLineComment = false;
+          currentStatement += c; // 保留换行符
+        }
+        continue;
+      }
+      
+      // 处理块注释
+      if (!inSingleQuote && !inDoubleQuote && !inBlockComment && !inLineComment && c === '/' && nextChar === '*') {
+        inBlockComment = true;
+        i++; // 跳过 '*'
+        continue;
+      }
+      
+      if (inBlockComment) {
+        if (c === '*' && nextChar === '/') {
+          inBlockComment = false;
+          i++; // 跳过 '/'
+        }
+        continue;
+      }
+      
+      // 处理单引号字符串
+      if (!inDoubleQuote && c === "'") {
+        if (inSingleQuote && nextChar === "'") {
+          // 转义的单引号
+          currentStatement += c + nextChar;
+          i++;
+          continue;
+        }
+        inSingleQuote = !inSingleQuote;
+        currentStatement += c;
+        continue;
+      }
+      
+      // 处理双引号字符串
+      if (!inSingleQuote && c === '"') {
+        inDoubleQuote = !inDoubleQuote;
+        currentStatement += c;
+        continue;
+      }
+      
+      // 在字符串中，直接添加字符
+      if (inSingleQuote || inDoubleQuote) {
+        currentStatement += c;
+        continue;
+      }
+      
+      // 检测PL/SQL块关键字（只在非注释、非字符串状态下）
+      if (!inLineComment && !inBlockComment) {
+        const remaining = trimmedSql.substring(i);
+        const upperRemaining = remaining.toUpperCase();
+        
+        // 检测DECLARE
+        if (upperRemaining.startsWith('DECLARE') && 
+            (remaining.length === 7 || !/[A-Z0-9_]/.test(remaining[7]))) {
+          if (!inPlSqlBlock) {
+            inPlSqlBlock = true;
+            blockDepth = 0;
+          }
+        }
+        // 检测BEGIN
+        else if (upperRemaining.startsWith('BEGIN') && 
+                 (remaining.length === 5 || !/[A-Z0-9_]/.test(remaining[5]))) {
+          if (!inPlSqlBlock) {
+            inPlSqlBlock = true;
+            blockDepth = 1;
+          } else {
+            blockDepth++;
+          }
+        }
+        // 检测END
+        else if (inPlSqlBlock && upperRemaining.startsWith('END') &&
+                 (remaining.length === 3 || !/[A-Z0-9_]/.test(remaining[3]))) {
+          // 检查是否是END IF, END LOOP等嵌套结构
+          if (upperRemaining.startsWith('END IF') || 
+              upperRemaining.startsWith('END LOOP') || 
+              upperRemaining.startsWith('END CASE') || 
+              upperRemaining.startsWith('END WHILE') ||
+              upperRemaining.startsWith('END FOR')) {
+            if (blockDepth > 0) {
+              blockDepth--;
+            }
+          } else {
+            // 最外层的END
+            if (blockDepth > 0) {
+              blockDepth--;
+            }
+          }
+        }
+      }
+      
+      // 添加字符到当前语句
+      currentStatement += c;
+      
+      // 检查语句结束
+      let isStatementEnd = false;
+      
+      // Oracle的 / 分隔符（单独一行，前后可能有空白）
+      // 对于PL/SQL块，/ 表示块结束
+      if (!inLineComment && !inBlockComment && !inSingleQuote && !inDoubleQuote &&
+          c === '/' && (i === 0 || prevChar === '\n' || /\s/.test(prevChar))) {
+        // 检查后面是否是换行或文件结束
+        let j = i + 1;
+        let foundNewline = false;
+        while (j < trimmedSql.length && /\s/.test(trimmedSql[j])) {
+          if (trimmedSql[j] === '\n') {
+            foundNewline = true;
+            break;
+          }
+          j++;
+        }
+        // 如果 / 后面是换行或文件结束，且当前在PL/SQL块中
+        if ((foundNewline || j >= trimmedSql.length) && inPlSqlBlock && blockDepth === 0) {
+          isStatementEnd = true;
+        }
+      }
+      
+      // 分号结束（但不在PL/SQL块中）
+      if (!inLineComment && !inBlockComment && !inSingleQuote && !inDoubleQuote &&
+          c === ';' && !inPlSqlBlock) {
+        isStatementEnd = true;
+      }
+      
+      // 文件结束
+      if (i === trimmedSql.length - 1) {
+        isStatementEnd = true;
+      }
+      
+      if (isStatementEnd) {
+        const stmt = currentStatement.trim();
+        if (stmt.length > 0) {
+          statements.push(stmt);
+        }
+        currentStatement = '';
+        inPlSqlBlock = false;
+        blockDepth = 0;
+      }
+    }
+    
+    // 处理最后一个未完成的语句
+    const lastStmt = currentStatement.trim();
+    if (lastStmt.length > 0) {
+      statements.push(lastStmt);
+    }
+    
+    return statements.length > 0 ? statements : [trimmedSql];
   };
 
   const loadConnectionInfo = async () => {
@@ -333,6 +548,22 @@ const QueryEditor: React.FC = () => {
       return;
     }
 
+    // 检查是否有文件引用格式
+    const fileReferences: string[] = [];
+    sqlStatements.forEach((stmt, index) => {
+      const sqlType = detectSqlType(stmt);
+      if (sqlType === 'FILE_REFERENCE') {
+        fileReferences.push(`第 ${index + 1} 条: ${stmt}`);
+      }
+    });
+
+    if (fileReferences.length > 0) {
+      message.error(
+        `检测到文件引用格式，请输入实际的SQL语句：\n${fileReferences.join('\n')}\n如需执行SQL文件，请使用"批量执行SQL脚本"功能。`
+      );
+      return;
+    }
+
     // 验证所有 SQL 语句都是 SELECT 查询
     const nonSelectStatements: string[] = [];
     sqlStatements.forEach((stmt, index) => {
@@ -429,6 +660,22 @@ const QueryEditor: React.FC = () => {
       return;
     }
 
+    // 检查是否有文件引用格式
+    const fileReferences: string[] = [];
+    sqlStatements.forEach((stmt, index) => {
+      const sqlType = detectSqlType(stmt);
+      if (sqlType === 'FILE_REFERENCE') {
+        fileReferences.push(`第 ${index + 1} 条: ${stmt}`);
+      }
+    });
+
+    if (fileReferences.length > 0) {
+      message.error(
+        `检测到文件引用格式，请输入实际的SQL语句：\n${fileReferences.join('\n')}\n如需执行SQL文件，请使用"批量执行SQL脚本"功能。`
+      );
+      return;
+    }
+
     setLoading(true);
     let totalAffectedRows = 0;
     const errors: string[] = [];
@@ -502,6 +749,206 @@ const QueryEditor: React.FC = () => {
       message.success('回滚成功');
     } catch (error: any) {
       message.error('回滚失败: ' + error.message);
+    }
+  };
+
+  // 导出功能
+  const handleExport = async (format: string, scope: 'CURRENT_PAGE' | 'ALL' = 'CURRENT_PAGE') => {
+    const currentResult = queryResults[parseInt(activeTab)];
+    if (!currentResult || !currentResult.result) {
+      message.warning('没有可导出的查询结果');
+      return;
+    }
+
+    if (!selectedConnectionId) {
+      message.warning('请先选择连接');
+      return;
+    }
+
+    const sqlForExport = currentResult.sql || sql;
+    if (!sqlForExport.trim()) {
+      message.warning('没有可导出的SQL语句');
+      return;
+    }
+
+    setExportScope(scope);
+
+    // 对于SQL导出，需要表名
+    if (format === 'INSERT' || format === 'UPDATE') {
+      // 尝试从SQL中提取表名
+      const tableName = extractTableName(sqlForExport);
+      setExportFormat(format);
+      setExportTableName(tableName || '');
+      setExportModalVisible(true);
+      exportForm.setFieldsValue({ tableName: tableName || '' });
+      return;
+    }
+
+    // 直接导出Excel或JSON
+    await performExport(format, null, [], sqlForExport, scope);
+  };
+
+  const handleExportConfirm = async () => {
+    try {
+      const values = await exportForm.validateFields();
+      const currentResult = queryResults[parseInt(activeTab)];
+      const sqlForExport = currentResult?.sql || sql;
+      
+      let primaryKeys: string[] = [];
+      
+      // 对于UPDATE，尝试获取主键信息
+      if (exportFormat === 'UPDATE' && selectedConnectionId && values.tableName) {
+        try {
+          // 解析表名（可能包含schema）
+          const tableParts = values.tableName.split('.');
+          const schema = tableParts.length > 1 ? tableParts[0] : undefined;
+          const actualTableName = tableParts.length > 1 ? tableParts[1] : tableParts[0];
+          
+          const params: any = { tableName: actualTableName };
+          if (schema) {
+            params.schema = schema;
+          }
+          
+          const structureResult = await api.get(`/object/${selectedConnectionId}/table-structure`, { params });
+          if (structureResult.data?.primaryKeys) {
+            primaryKeys = structureResult.data.primaryKeys;
+          }
+        } catch (error) {
+          console.warn('获取主键信息失败，将使用所有列作为WHERE条件', error);
+        }
+      }
+
+      setExportModalVisible(false);
+      await performExport(exportFormat, values.tableName, primaryKeys, sqlForExport, exportScope);
+    } catch (error: any) {
+      // 表单验证失败，不关闭对话框
+      if (error.errorFields) {
+        return;
+      }
+      message.error('导出失败: ' + error.message);
+    }
+  };
+
+  const performExport = async (format: string, tableName: string | null, primaryKeys: string[], sqlForExport: string, scope: 'CURRENT_PAGE' | 'ALL' = 'CURRENT_PAGE') => {
+    if (!selectedConnectionId) return;
+
+    setExportLoading(true);
+    // 使用 ref 来保存 hideLoading 函数，以便在进度回调中更新
+    const hideLoadingRef = { current: message.loading('正在导出数据，请稍候...', 0) as (() => void) | null };
+
+    try {
+      const currentResult = queryResults[parseInt(activeTab)];
+      const currentPage = currentResult?.result?.current || current || 1;
+      const pageSize = currentResult?.result?.size || size || 20;
+
+      const exportData = {
+        connectionId: selectedConnectionId,
+        sql: sqlForExport,
+        format: format,
+        tableName: tableName,
+        primaryKeys: primaryKeys,
+        exportScope: scope,
+        current: scope === 'CURRENT_PAGE' ? currentPage : undefined,
+        size: scope === 'CURRENT_PAGE' ? pageSize : undefined,
+        batchSize: 10000, // 分片大小，默认10000条
+      };
+
+      // 使用axios直接调用，因为需要处理文件下载
+      const token = localStorage.getItem('token');
+      
+      // 添加超时设置（5分钟）
+      const response = await axios({
+        method: 'POST',
+        url: '/api/query/export',
+        data: exportData,
+        responseType: 'blob',
+        timeout: 300000, // 5分钟超时
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': token ? `Bearer ${token}` : '',
+        },
+        // 添加进度回调
+        onDownloadProgress: (progressEvent) => {
+          // 关闭之前的 loading 消息
+          if (hideLoadingRef.current) {
+            hideLoadingRef.current();
+          }
+          
+          if (progressEvent.total && progressEvent.total > 0) {
+            const percentCompleted = Math.round((progressEvent.loaded * 100) / progressEvent.total);
+            // 更新 loading 消息
+            hideLoadingRef.current = message.loading(`正在导出数据... ${percentCompleted}%`, 0);
+          } else {
+            // 如果没有总大小，显示已下载大小
+            const loadedMB = (progressEvent.loaded / 1024 / 1024).toFixed(2);
+            hideLoadingRef.current = message.loading(`正在导出数据... 已下载 ${loadedMB} MB`, 0);
+          }
+        },
+      });
+
+      // 关闭 loading 消息
+      if (hideLoadingRef.current) {
+        hideLoadingRef.current();
+      }
+
+      // 确定文件扩展名
+      let extension = '';
+      let formatName = '';
+      switch (format) {
+        case 'INSERT':
+          extension = '.sql';
+          formatName = 'INSERT SQL';
+          break;
+        case 'UPDATE':
+          extension = '.sql';
+          formatName = 'UPDATE SQL';
+          break;
+        case 'EXCEL':
+          extension = '.xlsx';
+          formatName = 'Excel';
+          break;
+        case 'JSON':
+          extension = '.json';
+          formatName = 'JSON';
+          break;
+      }
+
+      // 创建下载链接
+      const url = window.URL.createObjectURL(new Blob([response.data]));
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', `export${extension}`);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+
+      message.success(`${formatName} 导出成功`);
+    } catch (error: any) {
+      // 关闭 loading 消息
+      if (hideLoadingRef.current) {
+        hideLoadingRef.current();
+      }
+      let errorMessage = '导出失败';
+      
+      if (error.code === 'ECONNABORTED' || error.message?.includes('timeout')) {
+        errorMessage = '导出超时，数据量可能过大，请尝试缩小查询范围';
+      } else if (error.response?.data) {
+        // 尝试解析 blob 错误响应
+        try {
+          const text = await new Blob([error.response.data]).text();
+          const json = JSON.parse(text);
+          errorMessage = json.message || '导出失败';
+        } catch {
+          errorMessage = error.response?.data?.message || error.message || '导出失败';
+        }
+      } else {
+        errorMessage = error.message || '导出失败';
+      }
+      
+      message.error(errorMessage);
+    } finally {
+      setExportLoading(false);
     }
   };
 
@@ -906,6 +1353,100 @@ const QueryEditor: React.FC = () => {
     }
   };
 
+  const handleOpenGenerationModal = () => {
+    if (!sqlGenerationAvailable) {
+      message.warning('AI生成SQL功能已禁用');
+      return;
+    }
+    if (!selectedConnectionId) {
+      message.warning('请先选择连接');
+      return;
+    }
+    setGenerationResult(null);
+    setGenerationError(null);
+    generationForm.resetFields();
+    generationForm.setFieldsValue({
+      requirement: '',
+      preferredTables: [],
+      resultType: 'SELECT',
+      limit: 100,
+      includeExplanation: true,
+      businessContext: '',
+    });
+    setGenerationModalVisible(true);
+  };
+
+  const handleCloseGenerationModal = () => {
+    setGenerationModalVisible(false);
+    setGenerationLoading(false);
+    setGenerationError(null);
+    setGenerationResult(null);
+    generationForm.resetFields();
+  };
+
+  const handleExecuteSqlGeneration = async () => {
+    try {
+      const values = await generationForm.validateFields();
+      if (!selectedConnectionId) {
+        message.warning('请先选择连接');
+        return;
+      }
+      if (!sqlGenerationAvailable) {
+        message.warning('AI生成SQL功能已禁用');
+        return;
+      }
+      const payload: SQLGenerationRequestPayload = {
+        connectionId: selectedConnectionId,
+        requirement: values.requirement.trim(),
+        resultType: values.resultType,
+        preferredTables: Array.isArray(values.preferredTables)
+          ? values.preferredTables.filter((item: string) => item && item.trim())
+          : undefined,
+        limit: values.limit,
+        includeExplanation: values.includeExplanation,
+        businessContext: values.businessContext?.trim() || undefined,
+      };
+      setGenerationLoading(true);
+      setGenerationError(null);
+      const result = await api.post('/ai/sql/generate', payload);
+      setGenerationResult(result.data);
+      if (!result.data?.generatedSql) {
+        message.warning('AI未返回可用的SQL，请稍后重试');
+      }
+    } catch (error: any) {
+      if (error?.errorFields) {
+        return;
+      }
+      const errorMessage = error?.message || 'SQL生成失败';
+      setGenerationError(errorMessage);
+      message.error('SQL生成失败: ' + errorMessage);
+    } finally {
+      setGenerationLoading(false);
+    }
+  };
+
+  const handleApplyGeneratedSql = (generatedSql?: string) => {
+    if (!generatedSql) {
+      message.warning('当前没有可应用的SQL');
+      return;
+    }
+    setSql(generatedSql);
+    message.success('已将AI生成的SQL写入编辑器');
+  };
+
+  const handleCopyGeneratedSql = async (generatedSql?: string) => {
+    if (!generatedSql) {
+      message.warning('暂无可复制的SQL');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(generatedSql);
+      message.success('已复制到剪贴板');
+    } catch (err) {
+      message.error('复制失败，请手动复制');
+    }
+  };
+
   // SQL优化处理函数
   const handleOptimizeSQL = async () => {
     if (!selectedConnectionId) {
@@ -914,6 +1455,10 @@ const QueryEditor: React.FC = () => {
     }
     if (!sql.trim()) {
       message.warning('请输入SQL语句');
+      return;
+    }
+    if (!sqlOptimizationAvailable) {
+      message.warning('AI SQL优化功能已禁用');
       return;
     }
 
@@ -943,6 +1488,10 @@ const QueryEditor: React.FC = () => {
       message.warning('请输入SQL语句');
       return;
     }
+    if (!sqlAuditAvailable) {
+      message.warning('SQL安全审计功能已禁用');
+      return;
+    }
 
     const sqlToAudit = selectedSqlText && selectedSqlText.trim()
       ? selectedSqlText.trim()
@@ -964,6 +1513,10 @@ const QueryEditor: React.FC = () => {
   const handleAnalyzeQueryResult = async (queryResult: QueryResult, sql: string) => {
     if (!selectedConnectionId) {
       message.warning('请先选择连接');
+      return;
+    }
+    if (!queryAnalysisAvailable) {
+      message.warning('AI查询分析功能已禁用');
       return;
     }
     if (!queryResult || !queryResult.records || queryResult.records.length === 0) {
@@ -997,6 +1550,10 @@ const QueryEditor: React.FC = () => {
   const handleGenerateInsights = async () => {
     if (!selectedConnectionId) {
       message.warning('请先选择连接');
+      return;
+    }
+    if (!insightsAvailable) {
+      message.warning('数据库洞察功能已禁用');
       return;
     }
 
@@ -1183,11 +1740,24 @@ const QueryEditor: React.FC = () => {
               </Button>
             )}
             <Button
+              icon={<RobotOutlined />}
+              onClick={handleOpenGenerationModal}
+              loading={generationLoading}
+              disabled={!sqlGenerationAvailable || !selectedConnectionId}
+              title={
+                !sqlGenerationAvailable ? 'AI生成SQL功能已禁用' : '根据自然语言生成SQL'
+              }
+            >
+              AI生成SQL
+            </Button>
+            <Button
               icon={<ThunderboltOutlined />}
               onClick={handleOptimizeSQL}
               loading={optimizationLoading}
-              disabled={!selectedConnectionId || !sql.trim()}
-              title="AI SQL优化建议"
+              disabled={!sqlOptimizationAvailable || !selectedConnectionId || !sql.trim()}
+              title={
+                !sqlOptimizationAvailable ? 'AI SQL优化功能已禁用' : 'AI SQL优化建议'
+              }
             >
               SQL优化
             </Button>
@@ -1195,8 +1765,8 @@ const QueryEditor: React.FC = () => {
               icon={<SafetyCertificateOutlined />}
               onClick={handleAuditSQL}
               loading={auditLoading}
-              disabled={!selectedConnectionId || !sql.trim()}
-              title="SQL安全审计"
+              disabled={!sqlAuditAvailable || !selectedConnectionId || !sql.trim()}
+              title={!sqlAuditAvailable ? 'SQL安全审计功能已禁用' : 'SQL安全审计'}
             >
               安全审计
             </Button>
@@ -1204,8 +1774,8 @@ const QueryEditor: React.FC = () => {
               icon={<BulbOutlined />}
               onClick={handleGenerateInsights}
               loading={insightsLoading}
-              disabled={!selectedConnectionId}
-              title="生成数据库洞察"
+              disabled={!insightsAvailable || !selectedConnectionId}
+              title={!insightsAvailable ? '数据库洞察功能已禁用' : '生成数据库洞察'}
             >
               数据洞察
             </Button>
@@ -1274,7 +1844,8 @@ const QueryEditor: React.FC = () => {
                         <Button
                           icon={<BarChartOutlined />}
                           onClick={() => handleAnalyzeQueryResult(queryResult, item.sql)}
-                          title="AI查询结果分析"
+                          disabled={!queryAnalysisAvailable}
+                          title={!queryAnalysisAvailable ? "AI查询分析功能已禁用" : "AI查询结果分析"}
                         >
                           数据分析
                         </Button>
@@ -1310,14 +1881,51 @@ const QueryEditor: React.FC = () => {
                           allowClear
                           style={{ width: 250 }}
                         />
-                        <Button
-                          icon={<DownloadOutlined />}
-                          onClick={() => {
-                            message.info('导出功能开发中...');
-                          }}
+                        <Dropdown
+                          overlay={
+                            <Menu>
+                              <Menu.SubMenu key="currentPage" title="导出当前页">
+                                <Menu.Item key="EXCEL_CURRENT" icon={<DownloadOutlined />} onClick={() => handleExport('EXCEL', 'CURRENT_PAGE')}>
+                                  导出为Excel
+                                </Menu.Item>
+                                <Menu.Item key="JSON_CURRENT" icon={<DownloadOutlined />} onClick={() => handleExport('JSON', 'CURRENT_PAGE')}>
+                                  导出为JSON
+                                </Menu.Item>
+                                <Menu.Divider />
+                                <Menu.Item key="INSERT_CURRENT" icon={<DownloadOutlined />} onClick={() => handleExport('INSERT', 'CURRENT_PAGE')}>
+                                  导出为INSERT SQL
+                                </Menu.Item>
+                                <Menu.Item key="UPDATE_CURRENT" icon={<DownloadOutlined />} onClick={() => handleExport('UPDATE', 'CURRENT_PAGE')}>
+                                  导出为UPDATE SQL
+                                </Menu.Item>
+                              </Menu.SubMenu>
+                              <Menu.SubMenu key="all" title="导出所有数据">
+                                <Menu.Item key="EXCEL_ALL" icon={<DownloadOutlined />} onClick={() => handleExport('EXCEL', 'ALL')}>
+                                  导出为Excel（分片导出）
+                                </Menu.Item>
+                                <Menu.Item key="JSON_ALL" icon={<DownloadOutlined />} onClick={() => handleExport('JSON', 'ALL')}>
+                                  导出为JSON（分片导出）
+                                </Menu.Item>
+                                <Menu.Divider />
+                                <Menu.Item key="INSERT_ALL" icon={<DownloadOutlined />} onClick={() => handleExport('INSERT', 'ALL')}>
+                                  导出为INSERT SQL（分片导出）
+                                </Menu.Item>
+                                <Menu.Item key="UPDATE_ALL" icon={<DownloadOutlined />} onClick={() => handleExport('UPDATE', 'ALL')}>
+                                  导出为UPDATE SQL（分片导出）
+                                </Menu.Item>
+                              </Menu.SubMenu>
+                            </Menu>
+                          }
+                          trigger={['click']}
                         >
-                          导出
-                        </Button>
+                          <Button 
+                            icon={<DownloadOutlined />} 
+                            loading={exportLoading}
+                            disabled={exportLoading}
+                          >
+                            导出
+                          </Button>
+                        </Dropdown>
                       </Space>
                     </div>
                     <div ref={tableContainerRef}>
@@ -1406,6 +2014,194 @@ const QueryEditor: React.FC = () => {
                 </Form.Item>
               ))}
         </Form>
+      </Modal>
+
+      <Modal
+        title="AI生成SQL"
+        open={generationModalVisible}
+        onCancel={handleCloseGenerationModal}
+        width={820}
+        destroyOnClose
+        footer={[
+          <Button key="close" onClick={handleCloseGenerationModal}>
+            关闭
+          </Button>,
+          <Button
+            key="generate"
+            type="primary"
+            loading={generationLoading}
+            onClick={handleExecuteSqlGeneration}
+            disabled={!sqlGenerationAvailable}
+          >
+            生成SQL
+          </Button>,
+        ]}
+      >
+        {!sqlGenerationAvailable && (
+          <Alert
+            message="AI生成SQL功能已禁用"
+            description="请联系管理员启用该功能后再使用此能力。"
+            type="warning"
+            showIcon
+            style={{ marginBottom: 16 }}
+          />
+        )}
+        <Form form={generationForm} layout="vertical">
+          <Form.Item
+            label="业务需求描述"
+            name="requirement"
+            rules={[{ required: true, message: '请输入要生成的SQL需求描述' }]}
+          >
+            <TextArea rows={4} placeholder="例如：查询最近30天内金额超过1000元的订单及客户信息" />
+          </Form.Item>
+          <Form.Item label="期望SQL类型" name="resultType">
+            <Select placeholder="默认由AI判断">
+              <Select.Option value="SELECT">SELECT</Select.Option>
+              <Select.Option value="INSERT">INSERT</Select.Option>
+              <Select.Option value="UPDATE">UPDATE</Select.Option>
+              <Select.Option value="DELETE">DELETE</Select.Option>
+            </Select>
+          </Form.Item>
+          <Form.Item label="优先表/视图" name="preferredTables">
+            <Select
+              mode="tags"
+              placeholder="可输入希望使用的表名，按回车确认"
+              tokenSeparators={[',', ';', ' ']}
+            />
+          </Form.Item>
+          <Form.Item label="最大返回行数" name="limit">
+            <InputNumber min={1} style={{ width: '100%' }} placeholder="例如100" />
+          </Form.Item>
+          <Form.Item
+            label="需要详细解释"
+            name="includeExplanation"
+            valuePropName="checked"
+          >
+            <Switch />
+          </Form.Item>
+          <Form.Item label="补充业务上下文" name="businessContext">
+            <TextArea rows={3} placeholder="可选：提供业务背景、过滤条件、输出要求等" />
+          </Form.Item>
+        </Form>
+
+        {generationError && (
+          <Alert
+            message="SQL生成失败"
+            description={generationError}
+            type="error"
+            showIcon
+            style={{ marginBottom: 16 }}
+          />
+        )}
+
+        {generationLoading && !generationResult && (
+          <div style={{ textAlign: 'center', padding: '24px 0' }}>
+            <Spin />
+            <div style={{ marginTop: 8 }}>正在根据需求生成SQL...</div>
+          </div>
+        )}
+
+        {generationResult && (
+          <div style={{ marginTop: 16 }}>
+            <Text strong style={{ fontSize: 16 }}>
+              生成的SQL
+            </Text>
+            <pre
+              style={{
+                background: '#f6f8fa',
+                padding: '12px',
+                borderRadius: 4,
+                marginTop: 12,
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-word',
+                maxHeight: 240,
+                overflow: 'auto',
+              }}
+            >
+              {generationResult.generatedSql || 'AI暂未返回SQL，请重新生成。'}
+            </pre>
+            <Space style={{ marginTop: 12 }}>
+              <Button
+                type="primary"
+                onClick={() => handleApplyGeneratedSql(generationResult.generatedSql)}
+              >
+                应用到编辑器
+              </Button>
+              <Button
+                icon={<CopyOutlined />}
+                onClick={() => handleCopyGeneratedSql(generationResult.generatedSql)}
+              >
+                复制SQL
+              </Button>
+            </Space>
+
+            {generationResult.explanation && (
+              <div style={{ marginTop: 16 }}>
+                <Text strong>用途说明：</Text>
+                <div style={{ marginTop: 8 }}>{generationResult.explanation}</div>
+              </div>
+            )}
+
+            {generationResult.reasoningSteps && generationResult.reasoningSteps.length > 0 && (
+              <div style={{ marginTop: 16 }}>
+                <Text strong>推理步骤：</Text>
+                <List
+                  size="small"
+                  dataSource={generationResult.reasoningSteps}
+                  renderItem={(item, index) => (
+                    <List.Item>
+                      <span style={{ marginRight: 8 }}>{index + 1}.</span>
+                      <span>{item}</span>
+                    </List.Item>
+                  )}
+                />
+              </div>
+            )}
+
+            <Space size="large" style={{ marginTop: 16, flexWrap: 'wrap' }}>
+              {generationResult.tables && generationResult.tables.length > 0 && (
+                <div>
+                  <Text strong>涉及表：</Text>
+                  <Space wrap style={{ marginTop: 8 }}>
+                    {generationResult.tables.map((table) => (
+                      <Tag key={table} color="blue">
+                        {table}
+                      </Tag>
+                    ))}
+                  </Space>
+                </div>
+              )}
+              {generationResult.parameters && generationResult.parameters.length > 0 && (
+                <div>
+                  <Text strong>参数提示：</Text>
+                  <Space direction="vertical" size={4} style={{ marginTop: 8 }}>
+                    {generationResult.parameters.map((param) => (
+                      <Tag key={param} color="purple">
+                        {param}
+                      </Tag>
+                    ))}
+                  </Space>
+                </div>
+              )}
+            </Space>
+
+            {generationResult.validationTips && generationResult.validationTips.length > 0 && (
+              <div style={{ marginTop: 16 }}>
+                <Text strong>执行建议：</Text>
+                <List
+                  size="small"
+                  dataSource={generationResult.validationTips}
+                  renderItem={(tip, index) => (
+                    <List.Item>
+                      <span style={{ marginRight: 8 }}>{index + 1}.</span>
+                      <span>{tip}</span>
+                    </List.Item>
+                  )}
+                />
+              </div>
+            )}
+          </div>
+        )}
       </Modal>
 
       {/* SQL安全审计Modal */}
@@ -2226,6 +3022,43 @@ const QueryEditor: React.FC = () => {
             subTitle="执行SQL查询后点击“数据分析”按钮即可生成洞察。"
           />
         )}
+      </Modal>
+
+      {/* 导出对话框 */}
+      <Modal
+        title="导出设置"
+        open={exportModalVisible}
+        onOk={handleExportConfirm}
+        confirmLoading={exportLoading}
+        onCancel={() => {
+          setExportModalVisible(false);
+          setExportFormat('');
+          setExportTableName('');
+          exportForm.resetFields();
+        }}
+        okText="确定"
+        cancelText="取消"
+      >
+        <Form form={exportForm} layout="vertical">
+          <Form.Item
+            label="导出范围"
+            name="exportScope"
+            initialValue={exportScope}
+          >
+            <Select value={exportScope} onChange={(value) => setExportScope(value)}>
+              <Select.Option value="CURRENT_PAGE">当前页</Select.Option>
+              <Select.Option value="ALL">所有数据（分片导出，避免内存溢出）</Select.Option>
+            </Select>
+          </Form.Item>
+          <Form.Item
+            label="表名"
+            name="tableName"
+            rules={[{ required: true, message: '请输入表名' }]}
+            help={exportFormat === 'UPDATE' ? 'UPDATE语句需要表名和主键信息' : 'INSERT语句需要表名'}
+          >
+            <Input placeholder="请输入表名（支持schema.table格式）" />
+          </Form.Item>
+        </Form>
       </Modal>
     </div>
   );

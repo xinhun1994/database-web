@@ -1,6 +1,7 @@
 package com.database.controller;
 
 import com.database.common.Result;
+import com.database.config.AIConfig;
 import com.database.dto.ai.SQLAutocompleteRequest;
 import com.database.dto.ai.SQLAutocompleteResponse;
 import com.database.service.ai.SQLAutocompleteService;
@@ -20,9 +21,15 @@ import javax.validation.Valid;
 public class SQLAutocompleteController {
     
     private final SQLAutocompleteService sqlAutocompleteService;
+    private final AIConfig aiConfig;
     
     @PostMapping("/autocomplete")
     public Result<SQLAutocompleteResponse> autocomplete(@Valid @RequestBody SQLAutocompleteRequest request) {
+        if (!aiConfig.isAutocompleteEnabled()) {
+            log.warn("SQL智能补全功能已禁用，拒绝请求");
+            return Result.error("AI补全已禁用，请联系管理员");
+        }
+        
         log.debug("收到SQL补全请求: connectionId={}, position=({}, {})",
                 request.getConnectionId(),
                 request.getPosition().getLine(),

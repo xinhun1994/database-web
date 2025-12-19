@@ -1,0 +1,115 @@
+import React from 'react';
+import { useLocation, Navigate } from 'react-router-dom';
+import Layout from './Layout';
+import ProtectedRoute from './ProtectedRoute';
+import ConnectionManager from './ConnectionManager';
+import DatabaseExplorer from './DatabaseExplorer';
+import QueryEditor from './QueryEditor';
+import UserManagement from './UserManagement';
+import QueryHistory from './QueryHistory';
+import AIChat from './AIChat';
+import BatchExecution from './BatchExecution';
+import Settings from './Settings';
+import StatisticsQuery from './StatisticsQuery';
+import RouteCacheContainer from './RouteCacheContainer';
+
+/**
+ * 所有路由组件
+ * 使用 RouteCacheContainer 来缓存页面状态
+ * 所有路由都会被渲染，但只显示当前匹配的路由
+ */
+const AllRoutes: React.FC = () => {
+  const location = useLocation();
+  const currentPath = location.pathname;
+
+  // 处理默认路由重定向
+  if (currentPath === '/') {
+    return (
+      <ProtectedRoute>
+        <Layout>
+          <Navigate to="/explorer" replace />
+        </Layout>
+      </ProtectedRoute>
+    );
+  }
+
+  return (
+    <div style={{ position: 'relative', width: '100%', height: '100%' }}>
+      {/* 所有需要缓存的路由，都渲染但只显示当前匹配的 */}
+      <RouteCacheContainer cacheKey="/connection" isActive={currentPath === '/connection'}>
+        <ProtectedRoute requiredRoles={['ADMIN']}>
+          <Layout>
+            <ConnectionManager />
+          </Layout>
+        </ProtectedRoute>
+      </RouteCacheContainer>
+      
+      <RouteCacheContainer cacheKey="/explorer" isActive={currentPath === '/explorer'}>
+        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']}>
+          <Layout>
+            <DatabaseExplorer />
+          </Layout>
+        </ProtectedRoute>
+      </RouteCacheContainer>
+      
+      <RouteCacheContainer cacheKey="/query" isActive={currentPath === '/query'}>
+        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']}>
+          <Layout>
+            <QueryEditor />
+          </Layout>
+        </ProtectedRoute>
+      </RouteCacheContainer>
+      
+      <RouteCacheContainer cacheKey="/query-history" isActive={currentPath === '/query-history'}>
+        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']}>
+          <Layout>
+            <QueryHistory />
+          </Layout>
+        </ProtectedRoute>
+      </RouteCacheContainer>
+      
+      <RouteCacheContainer cacheKey="/ai-chat" isActive={currentPath === '/ai-chat'}>
+        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']}>
+          <Layout>
+            <AIChat />
+          </Layout>
+        </ProtectedRoute>
+      </RouteCacheContainer>
+      
+      <RouteCacheContainer cacheKey="/batch-execution" isActive={currentPath === '/batch-execution'}>
+        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE']}>
+          <Layout>
+            <BatchExecution />
+          </Layout>
+        </ProtectedRoute>
+      </RouteCacheContainer>
+      
+      <RouteCacheContainer cacheKey="/statistics-query" isActive={currentPath === '/statistics-query'}>
+        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']}>
+          <Layout>
+            <StatisticsQuery />
+          </Layout>
+        </ProtectedRoute>
+      </RouteCacheContainer>
+      
+      <RouteCacheContainer cacheKey="/user" isActive={currentPath === '/user'}>
+        <ProtectedRoute requiredRoles={['ADMIN']}>
+          <Layout>
+            <UserManagement />
+          </Layout>
+        </ProtectedRoute>
+      </RouteCacheContainer>
+      
+      <RouteCacheContainer cacheKey="/settings" isActive={currentPath === '/settings'}>
+        <ProtectedRoute requiredRoles={['ADMIN']}>
+          <Layout>
+            <Settings />
+          </Layout>
+        </ProtectedRoute>
+      </RouteCacheContainer>
+    </div>
+  );
+};
+
+export default AllRoutes;
+

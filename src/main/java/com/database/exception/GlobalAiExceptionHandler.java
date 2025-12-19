@@ -55,6 +55,17 @@ public class GlobalAiExceptionHandler {
         return ResponseEntity.badRequest().body(body);
     }
     
+    @ExceptionHandler(RuntimeException.class)
+    public ResponseEntity<Result<Void>> handleRuntimeException(RuntimeException ex) {
+        log.error("运行时异常", ex);
+        String message = ex.getMessage();
+        if (message == null || message.trim().isEmpty()) {
+            message = "系统繁忙，请稍后重试";
+        }
+        Result<Void> body = Result.error(500, message);
+        return ResponseEntity.status(500).body(body);
+    }
+    
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Result<Void>> handleGenericException(Exception ex) {
         log.error("系统异常", ex);
