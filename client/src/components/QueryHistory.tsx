@@ -72,7 +72,11 @@ const QueryHistoryComponent: React.FC = () => {
   const loadConnections = async () => {
     try {
       const result = await api.get('/connection');
-      setConnections(result.data || []);
+      // 排除Redis类型的连接
+      const filteredConnections = (result.data || []).filter(
+        (conn: ConnectionConfig) => conn.databaseType !== 'redis'
+      );
+      setConnections(filteredConnections);
     } catch (error: any) {
       message.error('加载连接列表失败: ' + error.message);
     }
@@ -346,6 +350,19 @@ const QueryHistoryComponent: React.FC = () => {
             onChange={(value) => {
               setSelectedConnectionId(value);
               setCurrent(1);
+            }}
+            showSearch
+            filterOption={(input, option) => {
+              const conn = connections.find(c => c.id === option?.value);
+              if (!conn) return false;
+              const searchText = input.toLowerCase();
+              return (
+                conn.name?.toLowerCase().includes(searchText) ||
+                conn.databaseType?.toLowerCase().includes(searchText) ||
+                conn.host?.toLowerCase().includes(searchText) ||
+                conn.database?.toLowerCase().includes(searchText) ||
+                false
+              );
             }}
           >
             {connections.map((conn) => (

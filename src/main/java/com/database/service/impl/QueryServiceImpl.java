@@ -283,10 +283,12 @@ public class QueryServiceImpl implements QueryService {
     
     private PageResult<Map<String, Object>> executeSelectQuery(Connection conn, String sql, 
             Integer current, Integer size) throws SQLException {
+        DatabaseType dbType = getDatabaseType(conn);
+        
         // 计算总数
         String countSql = "SELECT COUNT(*) as total FROM (" + sql + ") t";
         long total = 0;
-        try (Statement stmt = conn.createStatement();
+        try (Statement stmt = connectionManager.createStatementWithTimeout(conn, dbType);
              ResultSet rs = stmt.executeQuery(countSql)) {
             if (rs.next()) {
                 total = rs.getLong("total");
@@ -297,7 +299,7 @@ public class QueryServiceImpl implements QueryService {
         String pageSql = buildPageSql(sql, current, size, conn);
         List<Map<String, Object>> records = new ArrayList<>();
         
-        try (Statement stmt = conn.createStatement();
+        try (Statement stmt = connectionManager.createStatementWithTimeout(conn, dbType);
              ResultSet rs = stmt.executeQuery(pageSql)) {
             ResultSetMetaData metaData = rs.getMetaData();
             int columnCount = metaData.getColumnCount();
@@ -314,6 +316,23 @@ public class QueryServiceImpl implements QueryService {
         }
         
         return new PageResult<>(records, total, current, size);
+    }
+    
+    /**
+     * 从连接中获取数据库类型
+     */
+    private DatabaseType getDatabaseType(Connection conn) throws SQLException {
+        String driverName = conn.getMetaData().getDriverName().toLowerCase();
+        if (driverName.contains("oracle")) {
+            return DatabaseType.ORACLE;
+        } else if (driverName.contains("mysql")) {
+            return DatabaseType.MYSQL;
+        } else if (driverName.contains("dm")) {
+            return DatabaseType.DM;
+        } else if (driverName.contains("gaussdb") || driverName.contains("postgresql")) {
+            return DatabaseType.GAUSSDB;
+        }
+        return DatabaseType.MYSQL; // 默认
     }
     
     /**

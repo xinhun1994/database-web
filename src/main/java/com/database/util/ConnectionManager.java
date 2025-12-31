@@ -8,17 +8,29 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import redis.clients.jedis.Jedis;
+import redis.clients.jedis.JedisCluster;
 import redis.clients.jedis.JedisPool;
 import redis.clients.jedis.JedisPoolConfig;
+import redis.clients.jedis.HostAndPort;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
+import java.util.Iterator;
 import java.util.Map;
+import java.util.Set;
+import java.util.HashSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import javax.annotation.PostConstruct;
+import javax.annotation.PreDestroy;
 
 @Component
 @Slf4j
@@ -26,6 +38,12 @@ public class ConnectionManager {
     
     private final Map<Long, Connection> connectionCache = new ConcurrentHashMap<>();
     private final Map<Long, JedisPool> redisPoolCache = new ConcurrentHashMap<>();
+    private final Map<Long, JedisCluster> redisClusterCache = new ConcurrentHashMap<>();
+    private final ScheduledExecutorService cleanupExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "ConnectionCleanup");
+        t.setDaemon(true);
+        return t;
+    });
     
     @Autowired(required = false)
     private SystemSettingsService systemSettingsService;
@@ -33,14 +51,15 @@ public class ConnectionManager {
     // 默认超时时间（毫秒）
     private static final Long DEFAULT_CONNECTION_TIMEOUT = 60000L; // 60秒
     
+    // 连接清理间隔（分钟）
+    private static final int CONNECTION_CLEANUP_INTERVAL = 5;
+    
     public Connection getConnection(ConnectionDTO dto, DatabaseType dbType) throws SQLException {
-        // VPN环境下增加重试次数，提高连接成功率
-        return getConnectionWithRetry(dto, dbType, 5); // 默认重试5次（VPN环境下）
+        return getConnectionWithRetry(dto, dbType, 5); // 默认重试5次
     }
     
     /**
      * 带重试机制的数据库连接方法
-     * 针对VPN环境下的网络不稳定问题，增加重试机制
      */
     private Connection getConnectionWithRetry(ConnectionDTO dto, DatabaseType dbType, int maxRetries) throws SQLException {
         String url = buildJdbcUrl(dto, dbType);
@@ -62,40 +81,43 @@ public class ConnectionManager {
                 
                 // Oracle连接属性
                 // oracle.net.CONNECT_TIMEOUT: 连接超时（毫秒），默认是0（无限等待）
-                // VPN环境下网络延迟较大，增加连接超时时间
-                // 如果配置的超时时间小于120秒，在VPN环境下使用120秒作为最小超时时间
-                long actualTimeout = Math.max(connectionTimeout, 120000L); // 至少120秒
-                props.setProperty("oracle.net.CONNECT_TIMEOUT", String.valueOf(actualTimeout));
+                props.setProperty("oracle.net.CONNECT_TIMEOUT", String.valueOf(connectionTimeout));
                 
                 // oracle.jdbc.ReadTimeout: 读取超时（毫秒），增加超时时间以支持长时间执行的SQL
-                props.setProperty("oracle.jdbc.ReadTimeout", "600000"); // 10分钟读取超时
+                // 注意：这个超时是Statement级别的，需要配合Statement.setQueryTimeout使用
+                Long queryTimeout = getQueryConnectionTimeout();
+                long readTimeout = Math.max(queryTimeout != null ? queryTimeout : 600000L, 600000L); // 至少10分钟
+                props.setProperty("oracle.jdbc.ReadTimeout", String.valueOf(readTimeout));
                 
                 // oracle.net.READ_TIMEOUT: 网络读取超时（毫秒）
-                props.setProperty("oracle.net.READ_TIMEOUT", "600000"); // 10分钟网络读取超时
+                props.setProperty("oracle.net.READ_TIMEOUT", String.valueOf(readTimeout));
                 
-                // 针对VPN环境的优化：启用TCP keepalive
-                props.setProperty("oracle.net.keepAlive", "true"); // 启用TCP keepalive
+                // oracle.jdbc.defaultRowPrefetch: 行预取数量，减少网络往返次数
+                props.setProperty("oracle.jdbc.defaultRowPrefetch", "50");
                 
-                // VPN代理环境下的额外优化参数
+                // 启用TCP keepalive
+                props.setProperty("oracle.net.keepAlive", "true");
+                
                 // oracle.net.TCP_NODELAY: 禁用Nagle算法，减少延迟
                 props.setProperty("oracle.net.TCP_NODELAY", "true");
                 
                 // oracle.jdbc.TcpNoDelay: 同上，JDBC层面的TCP_NODELAY
                 props.setProperty("oracle.jdbc.TcpNoDelay", "true");
                 
-                // oracle.net.recvBufferSize: 接收缓冲区大小（字节），增加缓冲区以应对网络延迟
+                // oracle.net.recvBufferSize: 接收缓冲区大小（字节）
                 props.setProperty("oracle.net.recvBufferSize", "32768"); // 32KB
                 
                 // oracle.net.sendBufferSize: 发送缓冲区大小（字节）
                 props.setProperty("oracle.net.sendBufferSize", "32768"); // 32KB
                 
-                // oracle.net.retryCount: 网络重试次数，VPN环境下增加重试
+                // oracle.net.retryCount: 网络重试次数
                 props.setProperty("oracle.net.retryCount", "3");
                 
                 // oracle.net.retryDelay: 重试延迟（毫秒）
                 props.setProperty("oracle.net.retryDelay", "1000");
                 
-                log.debug("Oracle连接配置（VPN优化）: CONNECT_TIMEOUT={}ms, keepAlive=true, TCP_NODELAY=true", actualTimeout);
+                log.info("Oracle连接配置: CONNECT_TIMEOUT={}ms, ReadTimeout={}ms, keepAlive=true, TCP_NODELAY=true", 
+                    connectionTimeout, readTimeout);
             }
             
             try {
@@ -111,7 +133,7 @@ public class ConnectionManager {
                 String errorMsg = e.getMessage();
                 boolean shouldRetry = false;
                 
-                // 判断是否应该重试：网络相关错误在VPN环境下可以重试
+                // 判断是否应该重试：网络相关错误可以重试
                 if (errorMsg != null) {
                     if (errorMsg.contains("IO 错误") || 
                         errorMsg.contains("Got minus one from a read call") ||
@@ -127,7 +149,6 @@ public class ConnectionManager {
                 }
                 
                 if (shouldRetry && attempt < maxRetries) {
-                    // VPN环境下使用更长的等待时间，给网络更多恢复时间
                     long waitTime = attempt * 2000; // 递增等待时间：2秒、4秒、6秒、8秒、10秒...
                     log.warn("数据库连接失败（第{}次尝试），{}ms后重试: host={}, port={}, database={}, error={}", 
                         attempt, waitTime, dto.getHost(), dto.getPort(), dto.getDatabase(), errorMsg);
@@ -180,15 +201,26 @@ public class ConnectionManager {
         } else {
             // 验证缓存的连接是否仍然有效
             try {
-                if (conn.isClosed() || !conn.isValid(2)) { // 2秒验证超时
+                int validationTimeout = dbType == DatabaseType.ORACLE ? 30 : 10; // Oracle使用30秒，其他数据库10秒
+                if (conn.isClosed() || !conn.isValid(validationTimeout)) {
                     log.warn("缓存的连接已失效，重新创建连接: connectionId={}", connectionId);
                     connectionCache.remove(connectionId);
+                    try {
+                        conn.close();
+                    } catch (SQLException ignored) {
+                        // 忽略关闭失败的错误
+                    }
                     conn = getConnection(dto, dbType);
                     connectionCache.put(connectionId, conn);
                 }
             } catch (SQLException e) {
                 log.warn("验证连接失败，重新创建连接: connectionId={}", connectionId, e);
                 connectionCache.remove(connectionId);
+                try {
+                    conn.close();
+                } catch (SQLException ignored) {
+                    // 忽略关闭失败的错误
+                }
                 conn = getConnection(dto, dbType);
                 connectionCache.put(connectionId, conn);
             }
@@ -212,18 +244,31 @@ public class ConnectionManager {
     }
     
     public Jedis getJedis(ConnectionDTO dto, int databaseIndex) {
-        String key = dto.getHost() + ":" + dto.getPort();
+        // 检查是否为集群模式，如果是集群模式但调用了这个方法，抛出异常
+        if (isRedisCluster(dto)) {
+            throw new UnsupportedOperationException("集群模式不支持单机Jedis操作，请使用getJedisCluster方法");
+        }
+        
+        // 连接池的key需要包含host、port和password，确保不同密码的连接使用不同的连接池
+        String password = dto.getPassword() != null ? dto.getPassword() : "";
+        String key = dto.getHost() + ":" + dto.getPort() + ":" + password;
+        // 使用完整的key字符串的hashCode作为缓存key
         JedisPool pool = redisPoolCache.computeIfAbsent((long) key.hashCode(), k -> {
             JedisPoolConfig config = new JedisPoolConfig();
-            config.setMaxTotal(10);
-            config.setMaxIdle(5);
-            config.setMinIdle(1);
+            config.setMaxTotal(20); // 增加最大连接数，避免连接池耗尽
+            config.setMaxIdle(10);
+            config.setMinIdle(2);
             config.setTestOnBorrow(true);
             config.setTestOnReturn(false);
             config.setTestWhileIdle(true);
             config.setTestOnCreate(true);
-            config.setMaxWait(Duration.ofMillis(3000));
-            return new JedisPool(config, dto.getHost(), dto.getPort(), 3000);
+            config.setMaxWait(Duration.ofMillis(5000)); // 增加等待时间
+            // 如果提供了密码，创建带认证的连接池
+            if (password != null && !password.trim().isEmpty()) {
+                return new JedisPool(config, dto.getHost(), dto.getPort(), 3000, password);
+            } else {
+                return new JedisPool(config, dto.getHost(), dto.getPort(), 3000);
+            }
         });
         Jedis jedis = pool.getResource();
         // 切换到指定的数据库
@@ -233,33 +278,204 @@ public class ConnectionManager {
         return jedis;
     }
     
-    public ConnectionTestResult testRedisConnection(ConnectionDTO dto) {
-        Jedis jedis = null;
-        try {
-            jedis = getJedis(dto);
-            String result = jedis.ping();
-            if ("PONG".equals(result)) {
-                return ConnectionTestResult.success();
+    /**
+     * 获取JedisCluster（集群模式）
+     */
+    public JedisCluster getJedisCluster(ConnectionDTO dto) {
+        String password = dto.getPassword() != null ? dto.getPassword() : "";
+        String clusterNodes = getClusterNodes(dto);
+        String key = clusterNodes + ":" + password;
+        
+        return redisClusterCache.computeIfAbsent((long) key.hashCode(), k -> {
+            // 解析集群节点
+            Set<HostAndPort> nodes = parseClusterNodes(clusterNodes);
+            
+            JedisPoolConfig poolConfig = new JedisPoolConfig();
+            poolConfig.setMaxTotal(20);
+            poolConfig.setMaxIdle(10);
+            poolConfig.setMinIdle(2);
+            poolConfig.setTestOnBorrow(true);
+            poolConfig.setTestWhileIdle(true);
+            poolConfig.setMaxWait(Duration.ofMillis(5000));
+            
+            // 创建JedisCluster
+            if (password != null && !password.trim().isEmpty()) {
+                return new JedisCluster(nodes, 3000, 3000, 5, password, poolConfig);
             } else {
-                return ConnectionTestResult.error("Redis连接测试失败: 未收到预期的响应");
+                return new JedisCluster(nodes, 3000, 3000, 5, poolConfig);
             }
-        } catch (redis.clients.jedis.exceptions.JedisConnectionException e) {
-            log.error("Redis连接测试失败", e);
-            String errorMessage = extractRedisErrorMessage(e);
-            return ConnectionTestResult.error(errorMessage);
+        });
+    }
+    
+    /**
+     * 检查是否为Redis集群模式
+     */
+    private boolean isRedisCluster(ConnectionDTO dto) {
+        try {
+            if (dto.getDynamicParams() == null) {
+                return false;
+            }
+            
+            Map<String, String> params = null;
+            Object dynamicParams = dto.getDynamicParams();
+            
+            if (dynamicParams instanceof Map) {
+                @SuppressWarnings("unchecked")
+                Map<String, String> mapParams = (Map<String, String>) dynamicParams;
+                params = mapParams;
+            } else if (dynamicParams instanceof String) {
+                // 如果是字符串，尝试解析
+                String strParams = (String) dynamicParams;
+                if (strParams != null && !strParams.trim().isEmpty() && strParams.trim().startsWith("{")) {
+                    try {
+                        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+                        params = mapper.readValue(strParams, 
+                            new com.fasterxml.jackson.core.type.TypeReference<Map<String, String>>() {});
+                    } catch (Exception e) {
+                        log.warn("解析dynamicParams字符串失败", e);
+                    }
+                }
+            }
+            
+            if (params != null && !params.isEmpty()) {
+                String clusterMode = params.get("redisClusterMode");
+                boolean isCluster = "true".equals(clusterMode);
+                log.debug("检查Redis集群模式: dynamicParams={}, redisClusterMode={}, isCluster={}", 
+                    dto.getDynamicParams(), clusterMode, isCluster);
+                return isCluster;
+            }
         } catch (Exception e) {
-            log.error("Redis连接测试失败", e);
-            String errorMessage = e.getMessage();
-            if (errorMessage == null || errorMessage.trim().isEmpty()) {
-                errorMessage = "Redis连接失败: " + e.getClass().getSimpleName();
-            }
-            return ConnectionTestResult.error(errorMessage);
-        } finally {
-            if (jedis != null) {
+            log.warn("检查Redis集群模式时发生异常", e);
+        }
+        return false;
+    }
+    
+    /**
+     * 获取集群节点配置
+     */
+    private String getClusterNodes(ConnectionDTO dto) {
+        if (dto.getDynamicParams() == null) {
+            return null;
+        }
+        
+        Map<String, String> params = null;
+        Object dynamicParams = dto.getDynamicParams();
+        
+        if (dynamicParams instanceof Map) {
+            @SuppressWarnings("unchecked")
+            Map<String, String> mapParams = (Map<String, String>) dynamicParams;
+            params = mapParams;
+        } else if (dynamicParams instanceof String) {
+            String strParams = (String) dynamicParams;
+            if (strParams != null && !strParams.trim().isEmpty() && strParams.trim().startsWith("{")) {
                 try {
-                    jedis.close();
+                    com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+                    params = mapper.readValue(strParams, 
+                        new com.fasterxml.jackson.core.type.TypeReference<Map<String, String>>() {});
                 } catch (Exception e) {
-                    log.warn("关闭Jedis连接失败", e);
+                    log.warn("解析dynamicParams字符串失败", e);
+                }
+            }
+        }
+        
+        if (params != null) {
+            return params.get("redisClusterNodes");
+        }
+        return null;
+    }
+    
+    /**
+     * 解析集群节点字符串
+     */
+    private Set<HostAndPort> parseClusterNodes(String nodesStr) {
+        Set<HostAndPort> nodes = new HashSet<>();
+        if (nodesStr != null && !nodesStr.trim().isEmpty()) {
+            String[] nodeStrs = nodesStr.split(",");
+            for (String nodeStr : nodeStrs) {
+                nodeStr = nodeStr.trim();
+                if (!nodeStr.isEmpty()) {
+                    String[] parts = nodeStr.split(":");
+                    if (parts.length == 2) {
+                        String host = parts[0].trim();
+                        int port = Integer.parseInt(parts[1].trim());
+                        nodes.add(new HostAndPort(host, port));
+                    }
+                }
+            }
+        }
+        return nodes;
+    }
+    
+    public ConnectionTestResult testRedisConnection(ConnectionDTO dto) {
+        // 检查是否为集群模式
+        boolean isCluster = isRedisCluster(dto);
+        
+        log.debug("测试Redis连接: host={}, port={}, isCluster={}, dynamicParams={}", 
+            dto.getHost(), dto.getPort(), isCluster, dto.getDynamicParams());
+        
+        if (isCluster) {
+            // 集群模式测试
+            JedisCluster cluster = null;
+            try {
+                cluster = getJedisCluster(dto);
+                // JedisCluster的ping方法返回String，但需要指定节点
+                // 我们使用get方法测试连接
+                cluster.get("__test_connection__");
+                return ConnectionTestResult.success();
+            } catch (redis.clients.jedis.exceptions.JedisConnectionException e) {
+                log.error("Redis集群连接测试失败", e);
+                String errorMessage = extractRedisErrorMessage(e);
+                return ConnectionTestResult.error(errorMessage);
+            } catch (Exception e) {
+                log.error("Redis集群连接测试失败", e);
+                String errorMessage = e.getMessage();
+                if (errorMessage == null || errorMessage.trim().isEmpty()) {
+                    errorMessage = "Redis集群连接失败: " + e.getClass().getSimpleName();
+                }
+                return ConnectionTestResult.error(errorMessage);
+            } finally {
+                if (cluster != null) {
+                    try {
+                        cluster.close();
+                    } catch (Exception e) {
+                        log.warn("关闭JedisCluster连接失败", e);
+                    }
+                }
+            }
+        } else {
+            // 单机模式测试
+            // 如果host是"cluster"占位符，说明应该是集群模式但配置有误
+            if ("cluster".equals(dto.getHost())) {
+                return ConnectionTestResult.error("检测到集群模式占位符，但dynamicParams中未找到redisClusterMode配置，请检查连接配置");
+            }
+            
+            Jedis jedis = null;
+            try {
+                jedis = getJedis(dto);
+                String result = jedis.ping();
+                if ("PONG".equals(result)) {
+                    return ConnectionTestResult.success();
+                } else {
+                    return ConnectionTestResult.error("Redis连接测试失败: 未收到预期的响应");
+                }
+            } catch (redis.clients.jedis.exceptions.JedisConnectionException e) {
+                log.error("Redis连接测试失败", e);
+                String errorMessage = extractRedisErrorMessage(e);
+                return ConnectionTestResult.error(errorMessage);
+            } catch (Exception e) {
+                log.error("Redis连接测试失败", e);
+                String errorMessage = e.getMessage();
+                if (errorMessage == null || errorMessage.trim().isEmpty()) {
+                    errorMessage = "Redis连接失败: " + e.getClass().getSimpleName();
+                }
+                return ConnectionTestResult.error(errorMessage);
+            } finally {
+                if (jedis != null) {
+                    try {
+                        jedis.close();
+                    } catch (Exception e) {
+                        log.warn("关闭Jedis连接失败", e);
+                    }
                 }
             }
         }
@@ -332,11 +548,9 @@ public class ConnectionManager {
                            "1. 主机地址或端口不正确\n" +
                            "2. 数据库服务未启动\n" +
                            "3. 防火墙阻止连接\n" +
-                           "4. 网络延迟或超时（VPN代理环境下常见）\n" +
+                           "4. 网络延迟或超时\n" +
                            "5. SID或服务名配置错误\n" +
-                           "6. VPN代理配置问题或网络不稳定\n" +
                            "建议：\n" +
-                           "- 检查VPN连接是否正常\n" +
                            "- 尝试增加连接超时时间\n" +
                            "- 检查数据库服务器是否可达\n" +
                            "请检查连接参数和网络连接";
@@ -440,6 +654,47 @@ public class ConnectionManager {
             }
         }
         return DEFAULT_CONNECTION_TIMEOUT;
+    }
+    
+    /**
+     * 创建带超时设置的Statement
+     * 用于防止长时间查询占用连接
+     */
+    public Statement createStatementWithTimeout(Connection conn, DatabaseType dbType) throws SQLException {
+        Statement stmt = conn.createStatement();
+        Long queryTimeout = getQueryConnectionTimeout();
+        if (queryTimeout != null && queryTimeout > 0) {
+            // 将毫秒转换为秒，Statement.setQueryTimeout使用秒作为单位
+            int timeoutSeconds = (int) (queryTimeout / 1000);
+            // 对于Oracle，如果超时时间超过30分钟，可能需要特殊处理
+            if (dbType == DatabaseType.ORACLE && timeoutSeconds > 1800) {
+                // Oracle的查询超时建议不超过30分钟，超过的话使用30分钟
+                timeoutSeconds = 1800;
+            }
+            stmt.setQueryTimeout(timeoutSeconds);
+        } else {
+            // 如果没有配置超时，使用默认值（10分钟）
+            stmt.setQueryTimeout(600);
+        }
+        return stmt;
+    }
+    
+    /**
+     * 创建带超时设置的PreparedStatement
+     */
+    public PreparedStatement prepareStatementWithTimeout(Connection conn, String sql, DatabaseType dbType) throws SQLException {
+        PreparedStatement ps = conn.prepareStatement(sql);
+        Long queryTimeout = getQueryConnectionTimeout();
+        if (queryTimeout != null && queryTimeout > 0) {
+            int timeoutSeconds = (int) (queryTimeout / 1000);
+            if (dbType == DatabaseType.ORACLE && timeoutSeconds > 1800) {
+                timeoutSeconds = 1800;
+            }
+            ps.setQueryTimeout(timeoutSeconds);
+        } else {
+            ps.setQueryTimeout(600);
+        }
+        return ps;
     }
     
     private String buildJdbcUrl(ConnectionDTO dto, DatabaseType dbType) {
@@ -548,6 +803,104 @@ public class ConnectionManager {
             // 仅兜底，不影响后续 DriverManager 的正常报错与提示
             log.debug("显式加载JDBC驱动失败（忽略，继续由DriverManager处理）: dbType={}, err={}", dbType, t.getMessage());
         }
+    }
+    
+    /**
+     * 初始化连接清理任务
+     * 定期清理失效的连接，防止连接泄漏
+     */
+    @PostConstruct
+    public void initConnectionCleanup() {
+        cleanupExecutor.scheduleWithFixedDelay(this::cleanupInvalidConnections, 
+            CONNECTION_CLEANUP_INTERVAL, CONNECTION_CLEANUP_INTERVAL, TimeUnit.MINUTES);
+        log.info("连接清理任务已启动，清理间隔: {}分钟", CONNECTION_CLEANUP_INTERVAL);
+    }
+    
+    /**
+     * 清理失效的连接
+     */
+    private void cleanupInvalidConnections() {
+        if (connectionCache.isEmpty()) {
+            return;
+        }
+        
+        int cleanedCount = 0;
+        Iterator<Map.Entry<Long, Connection>> iterator = connectionCache.entrySet().iterator();
+        
+        while (iterator.hasNext()) {
+            Map.Entry<Long, Connection> entry = iterator.next();
+            Long connectionId = entry.getKey();
+            Connection conn = entry.getValue();
+            
+            try {
+                // 检查连接是否已关闭或失效
+                if (conn == null || conn.isClosed()) {
+                    iterator.remove();
+                    cleanedCount++;
+                    log.debug("清理已关闭的连接: connectionId={}", connectionId);
+                    continue;
+                }
+                
+                // 验证连接是否仍然有效（使用较短的超时时间，避免阻塞）
+                if (!conn.isValid(5)) {
+                    iterator.remove();
+                    try {
+                        conn.close();
+                    } catch (SQLException ignored) {
+                        // 忽略关闭失败的错误
+                    }
+                    cleanedCount++;
+                    log.warn("清理失效的连接: connectionId={}", connectionId);
+                }
+            } catch (SQLException e) {
+                // 如果验证连接时出错，认为连接已失效，移除它
+                iterator.remove();
+                try {
+                    if (conn != null && !conn.isClosed()) {
+                        conn.close();
+                    }
+                } catch (SQLException ignored) {
+                    // 忽略关闭失败的错误
+                }
+                cleanedCount++;
+                log.warn("清理异常连接: connectionId={}, error={}", connectionId, e.getMessage());
+            }
+        }
+        
+        if (cleanedCount > 0) {
+            log.info("连接清理完成: 清理了{}个失效连接，当前活跃连接数: {}", 
+                cleanedCount, connectionCache.size());
+        }
+    }
+    
+    /**
+     * 关闭清理任务
+     */
+    @PreDestroy
+    public void shutdownConnectionCleanup() {
+        cleanupExecutor.shutdown();
+        try {
+            if (!cleanupExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
+                cleanupExecutor.shutdownNow();
+            }
+        } catch (InterruptedException e) {
+            cleanupExecutor.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
+        
+        // 关闭所有缓存的连接
+        for (Map.Entry<Long, Connection> entry : connectionCache.entrySet()) {
+            try {
+                Connection conn = entry.getValue();
+                if (conn != null && !conn.isClosed()) {
+                    conn.close();
+                }
+            } catch (SQLException e) {
+                log.warn("关闭连接失败: connectionId={}", entry.getKey(), e);
+            }
+        }
+        connectionCache.clear();
+        log.info("所有连接已关闭");
     }
 }
 

@@ -40,6 +40,7 @@ import {
   CopyOutlined,
 } from '@ant-design/icons';
 import api from '../utils/api';
+import { copyToClipboard } from '../utils/copyToClipboard';
 import axios from 'axios';
 import { 
   ConnectionConfig, 
@@ -146,6 +147,19 @@ const QueryEditor: React.FC = () => {
     loadConnections();
   }, []);
 
+  const loadConnections = async () => {
+    try {
+      const result = await api.get('/connection');
+      // 排除Redis类型的连接
+      const filteredConnections = (result.data || []).filter(
+        (conn: ConnectionConfig) => conn.databaseType !== 'redis'
+      );
+      setConnections(filteredConnections);
+    } catch (error: any) {
+      message.error('加载连接列表失败: ' + error.message);
+    }
+  };
+
   // 当查询结果变化时，如果之前有选中的列，保持选中状态
   useEffect(() => {
     queryResults.forEach((item, index) => {
@@ -176,15 +190,6 @@ const QueryEditor: React.FC = () => {
       setSelectedConnection(undefined);
     }
   }, [selectedConnectionId, connections]);
-
-  const loadConnections = async () => {
-    try {
-      const result = await api.get('/connection');
-      setConnections(result.data || []);
-    } catch (error: any) {
-      message.error('加载连接列表失败: ' + error.message);
-    }
-  };
 
   // 检测 SQL 语句类型
   const detectSqlType = (sql: string): string => {
@@ -1435,14 +1440,14 @@ const QueryEditor: React.FC = () => {
   };
 
   const handleCopyGeneratedSql = async (generatedSql?: string) => {
-    if (!generatedSql) {
+    if (!generatedSql || generatedSql.trim() === '') {
       message.warning('暂无可复制的SQL');
       return;
     }
-    try {
-      await navigator.clipboard.writeText(generatedSql);
+    const success = await copyToClipboard(generatedSql);
+    if (success) {
       message.success('已复制到剪贴板');
-    } catch (err) {
+    } else {
       message.error('复制失败，请手动复制');
     }
   };
@@ -1672,6 +1677,19 @@ const QueryEditor: React.FC = () => {
               placeholder="请选择连接"
               value={selectedConnectionId}
               onChange={setSelectedConnectionId}
+              showSearch
+              filterOption={(input, option) => {
+                const conn = connections.find(c => c.id === option?.value);
+                if (!conn) return false;
+                const searchText = input.toLowerCase();
+                return (
+                  conn.name?.toLowerCase().includes(searchText) ||
+                  conn.databaseType?.toLowerCase().includes(searchText) ||
+                  conn.host?.toLowerCase().includes(searchText) ||
+                  conn.database?.toLowerCase().includes(searchText) ||
+                  false
+                );
+              }}
             >
               {connections.map((conn) => (
                 <Select.Option key={conn.id} value={conn.id}>

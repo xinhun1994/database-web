@@ -11,6 +11,7 @@ import AIChat from './AIChat';
 import BatchExecution from './BatchExecution';
 import Settings from './Settings';
 import StatisticsQuery from './StatisticsQuery';
+import RedisManager from './RedisManager';
 import RouteCacheContainer from './RouteCacheContainer';
 
 /**
@@ -88,6 +89,14 @@ const AllRoutes: React.FC = () => {
         <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']}>
           <Layout>
             <StatisticsQuery />
+          </Layout>
+        </ProtectedRoute>
+      </RouteCacheContainer>
+      
+      <RouteCacheContainer cacheKey="/redis" isActive={currentPath === '/redis'}>
+        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']}>
+          <Layout>
+            <RedisManager />
           </Layout>
         </ProtectedRoute>
       </RouteCacheContainer>

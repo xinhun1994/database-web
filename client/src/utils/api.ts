@@ -47,3 +47,39 @@ api.interceptors.response.use(
 
 export default api;
 
+// Redis管理相关API
+import type {
+  RedisKeyListRequest,
+  RedisKeyListResponse,
+  RedisValueRequest,
+  RedisValue,
+  RedisValueUpdateRequest,
+  RedisDeleteRequest,
+  RedisFlushRequest,
+  Result,
+} from '../types';
+
+export const getRedisKeys = (params: RedisKeyListRequest): Promise<Result<RedisKeyListResponse>> => {
+  return api.get('/redis/keys', { params });
+};
+
+export const getRedisValue = (params: RedisValueRequest): Promise<Result<RedisValue>> => {
+  return api.get('/redis/value', { params });
+};
+
+export const updateRedisValue = (data: RedisValueUpdateRequest): Promise<Result<void>> => {
+  return api.put('/redis/value', data);
+};
+
+export const deleteRedisKeys = (data: RedisDeleteRequest): Promise<Result<void>> => {
+  return api.delete('/redis/keys', { data });
+};
+
+export const flushRedisDatabase = (data: RedisFlushRequest): Promise<Result<void>> => {
+  return api.post('/redis/flush', data);
+};
+
+export const getRedisDatabaseKeyCount = (connectionId: number, database: number): Promise<Result<number>> => {
+  return api.get('/redis/database/count', { params: { connectionId, database } });
+};
+

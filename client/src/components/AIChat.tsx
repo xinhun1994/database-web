@@ -58,7 +58,11 @@ const AIChat: React.FC = () => {
     const loadConnections = async () => {
       try {
         const result = await api.get('/connection');
-        setConnections(result.data || []);
+        // 排除Redis类型的连接
+        const filteredConnections = (result.data || []).filter(
+          (conn: ConnectionConfig) => conn.databaseType !== 'redis'
+        );
+        setConnections(filteredConnections);
       } catch (error: any) {
         message.error('加载连接列表失败: ' + (error.message || '未知错误'));
       }
@@ -315,6 +319,19 @@ const AIChat: React.FC = () => {
               value={selectedConnectionId}
               onChange={setSelectedConnectionId}
               allowClear
+              showSearch
+              filterOption={(input, option) => {
+                const conn = connections.find(c => c.id === option?.value);
+                if (!conn) return false;
+                const searchText = input.toLowerCase();
+                return (
+                  conn.name?.toLowerCase().includes(searchText) ||
+                  conn.databaseType?.toLowerCase().includes(searchText) ||
+                  conn.host?.toLowerCase().includes(searchText) ||
+                  conn.database?.toLowerCase().includes(searchText) ||
+                  false
+                );
+              }}
             >
               {connections.map((conn) => (
                 <Select.Option key={conn.id} value={conn.id}>

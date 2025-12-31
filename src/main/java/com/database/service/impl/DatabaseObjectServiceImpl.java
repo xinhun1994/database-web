@@ -61,7 +61,7 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                     : "SELECT TABLE_NAME, COMMENTS FROM ALL_TAB_COMMENTS WHERE OWNER = ? AND TABLE_TYPE = 'TABLE'";
                 
                 Map<String, String> commentsMap = new HashMap<>();
-                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                try (PreparedStatement ps = connectionManager.prepareStatementWithTimeout(conn, sql, dbType)) {
                     ps.setString(1, schemaPattern);
                     try (ResultSet rs = ps.executeQuery()) {
                         while (rs.next()) {
@@ -89,7 +89,7 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                              "WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE'";
                 
                 Map<String, String> commentsMap = new HashMap<>();
-                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                try (PreparedStatement ps = connectionManager.prepareStatementWithTimeout(conn, sql, dbType)) {
                     ps.setString(1, schemaPattern);
                     try (ResultSet rs = ps.executeQuery()) {
                         while (rs.next()) {

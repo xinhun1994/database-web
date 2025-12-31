@@ -8,6 +8,33 @@ import GlobalErrorBoundary from './components/GlobalErrorBoundary';
 // 配置 Monaco Loader 使用本地静态资源（避免访问外网 CDN）
 // 依赖 `public/monaco/vs` 下存在 `loader.js` 等文件（由 scripts/copy-monaco-assets.js 负责复制）
 if (typeof window !== 'undefined') {
+  // 修复 getModifierState 错误：只在 body 元素上添加事件监听器包装（Monaco Editor 通常在 body 上监听）
+  const originalBodyAddEventListener = HTMLBodyElement.prototype.addEventListener;
+  HTMLBodyElement.prototype.addEventListener = function(this: HTMLBodyElement, type: string, listener: any, options?: any) {
+    if (listener && typeof listener === 'function' && (type === 'keydown' || type === 'keyup' || type === 'keypress')) {
+      const wrappedListener = function(this: HTMLBodyElement, event: any) {
+        // 确保事件对象有 getModifierState 方法
+        if (event && typeof event.getModifierState !== 'function') {
+          event.getModifierState = function(key: string) {
+            if (!this.modifiers) {
+              this.modifiers = {
+                Alt: false,
+                Control: false,
+                Meta: false,
+                Shift: false,
+              };
+            }
+            return this.modifiers[key] || false;
+          };
+        }
+        // 保持原始的 this 上下文
+        return listener.call(this, event);
+      };
+      return originalBodyAddEventListener.call(this, type, wrappedListener, options);
+    }
+    return originalBodyAddEventListener.call(this, type, listener, options);
+  };
+
   const publicUrl = (process.env.PUBLIC_URL || '').replace(/\/$/, '');
   // Monaco AMD 资源的根路径（workerMain 内部会基于 baseUrl 继续加载 vs/loader.js 等）
   // 必须在任何可能触发 worker 的代码之前设置
@@ -112,15 +139,22 @@ if (typeof window !== 'undefined') {
         const isHandleErrorError = 
           msg.includes('[object Event]') || 
           msg.includes('handleError') ||
+          msg.includes('getModifierState') ||
+          msg.includes('t.getModifierState') ||
           src.includes('handleError') ||
           src.includes('bundle.js') ||
+          src.includes('editor.main.js') ||
+          src.includes('monaco') ||
           (error && (error instanceof Event || String(error).includes('[object Event]'))) ||
           (error && error instanceof Error && error.stack && (
             error.stack.includes('handleError') || 
-            error.stack.includes('[object Event]')
+            error.stack.includes('[object Event]') ||
+            error.stack.includes('getModifierState') ||
+            error.stack.includes('editor.main.js')
           ));
         
         if (isHandleErrorError) {
+          // 静默处理，不输出到控制台
           return true;
         }
         
@@ -131,6 +165,32 @@ if (typeof window !== 'undefined') {
       };
     }
   };
+  
+  // 添加全局错误监听器来捕获未处理的错误
+  window.addEventListener('error', (event) => {
+    const msg = String(event.message || '');
+    const src = String(event.filename || '');
+    
+    if (msg.includes('getModifierState') || 
+        msg.includes('t.getModifierState') ||
+        src.includes('editor.main.js') ||
+        src.includes('monaco')) {
+      event.preventDefault();
+      event.stopPropagation();
+      return false;
+    }
+  }, true);
+  
+  // 捕获未处理的 Promise 拒绝
+  window.addEventListener('unhandledrejection', (event) => {
+    const reason = String(event.reason || '');
+    if (reason.includes('getModifierState') || 
+        reason.includes('editor.main.js') ||
+        reason.includes('monaco')) {
+      event.preventDefault();
+      return false;
+    }
+  });
   
   // 立即检查
   checkAndReapplyErrorHandling();

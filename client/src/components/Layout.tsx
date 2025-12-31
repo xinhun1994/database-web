@@ -59,6 +59,11 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
       icon: <BarChartOutlined />,
       label: <Link to="/statistics-query">统计查询</Link>,
     },
+    {
+      key: '/redis',
+      icon: <DatabaseOutlined />,
+      label: <Link to="/redis">Redis管理</Link>,
+    },
     ...(hasRole('ADMIN') || hasRole('EXECUTE') ? [{
       key: '/batch-execution',
       icon: <FileTextOutlined />,

@@ -21,6 +21,7 @@ import {
   Col,
   Empty,
   Checkbox,
+  Collapse,
 } from 'antd';
 import {
   UploadOutlined,
@@ -39,6 +40,7 @@ import type { UploadProps } from 'antd/es/upload';
 import api from '../utils/api';
 import axios from 'axios';
 import { ConnectionConfig, ConnectionGroupDetail } from '../types';
+import { splitSqlScript } from '../utils/sqlSplitter';
 
 const { TextArea } = Input;
 const { Text } = Typography;
@@ -148,7 +150,11 @@ const BatchExecution: React.FC = () => {
     const loadConnections = async () => {
       try {
         const result = await api.get('/connection');
-        setConnections(result.data || []);
+        // 排除Redis类型的连接
+        const filteredConnections = (result.data || []).filter(
+          (conn: ConnectionConfig) => conn.databaseType !== 'redis'
+        );
+        setConnections(filteredConnections);
       } catch (error: any) {
         message.error('加载连接列表失败: ' + (error.message || '未知错误'));
       }
@@ -2786,15 +2792,70 @@ const BatchExecution: React.FC = () => {
             关闭
           </Button>
         ]}
-        width={900}
+        width={1000}
       >
-        <TextArea
-          rows={20}
-          value={viewingFile?.content || ''}
-          readOnly
-          style={{ fontFamily: 'monospace', fontSize: '13px' }}
-          placeholder="文件内容为空"
-        />
+        {viewingFile?.content ? (
+          (() => {
+            const sqlStatements = splitSqlScript(viewingFile.content);
+            if (sqlStatements.length === 0) {
+              return (
+                <TextArea
+                  rows={20}
+                  value={viewingFile.content}
+                  readOnly
+                  style={{ fontFamily: 'monospace', fontSize: '13px' }}
+                  placeholder="文件内容为空"
+                />
+              );
+            }
+            
+            const collapseItems = sqlStatements.map((stmt, index) => {
+              // 获取SQL预览文本（去除多余空白，取前80个字符）
+              const previewText = stmt.sql.replace(/\s+/g, ' ').trim();
+              const preview = previewText.length > 80 
+                ? previewText.substring(0, 80) + '...' 
+                : previewText;
+              
+              return {
+                key: `sql-${index}`,
+                label: (
+                  <span style={{ fontWeight: 500, fontSize: '14px' }}>
+                    第 {index + 1} 个脚本: {preview}
+                  </span>
+                ),
+                children: (
+                  <TextArea
+                    value={stmt.sql}
+                    readOnly
+                    rows={Math.min(20, Math.max(5, stmt.sql.split('\n').length))}
+                    style={{ 
+                      fontFamily: 'monospace', 
+                      fontSize: '13px',
+                      backgroundColor: '#f5f5f5',
+                    }}
+                  />
+                ),
+              };
+            });
+            
+            return (
+              <div>
+                <div style={{ marginBottom: 16 }}>
+                  <Typography.Text type="secondary">
+                    共 {sqlStatements.length} 个SQL脚本
+                  </Typography.Text>
+                </div>
+                <Collapse
+                  items={collapseItems}
+                  defaultActiveKey={collapseItems.length > 0 ? [collapseItems[0].key] : []}
+                  style={{ maxHeight: '600px', overflowY: 'auto' }}
+                />
+              </div>
+            );
+          })()
+        ) : (
+          <Empty description="文件内容为空" />
+        )}
       </Modal>
     </div>
   );

@@ -455,3 +455,65 @@ export interface TableExportProgressMessage {
   message?: string;
 }
 
+// Redis管理相关类型定义
+export interface RedisKey {
+  key: string;
+  type: 'string' | 'list' | 'set' | 'hash' | 'zset';
+  ttl: number; // 过期时间（秒，-1表示永不过期）
+  size: number; // 值的大小
+}
+
+export interface RedisValue {
+  key: string;
+  type: 'string' | 'list' | 'set' | 'hash' | 'zset';
+  value: any; // 根据类型不同结构不同
+  ttl: number;
+  size: number;
+}
+
+export interface RedisKeyListRequest {
+  connectionId: number;
+  database: number; // 0-15
+  pattern?: string; // 过滤模式（可选，支持通配符）
+  page?: number;
+  size?: number;
+}
+
+export interface RedisKeyListResponse {
+  keys: RedisKey[];
+  total: number;
+  database: number;
+  keyCount: number; // 当前database的key总数
+}
+
+export interface RedisValueRequest {
+  connectionId: number;
+  database: number;
+  key: string;
+}
+
+export interface RedisValueUpdateRequest {
+  connectionId: number;
+  database: number;
+  key: string;
+  type: 'string' | 'list' | 'set' | 'hash' | 'zset';
+  value: any; // 新值
+  ttl?: number; // 过期时间（可选，秒）
+}
+
+export interface RedisDeleteRequest {
+  connectionId: number;
+  database: number;
+  keys: string[];
+}
+
+export interface RedisFlushRequest {
+  connectionId: number;
+  database?: number; // 可选，如果为空则清空所有database
+}
+
+export interface RedisZSetItem {
+  member: string;
+  score: number;
+}
+

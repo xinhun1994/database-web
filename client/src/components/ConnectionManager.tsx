@@ -33,6 +33,7 @@ const ConnectionManager: React.FC = () => {
   const [editingId, setEditingId] = useState<number | undefined>();
   const [form] = Form.useForm();
   const [databaseType, setDatabaseType] = useState<'oracle' | 'mysql' | 'dm' | 'gaussdb' | 'redis' | undefined>();
+  const [redisClusterMode, setRedisClusterMode] = useState<boolean>(false);
 
   // 分组管理相关状态
   const [groups, setGroups] = useState<ConnectionGroupDetail[]>([]);
@@ -68,10 +69,19 @@ const ConnectionManager: React.FC = () => {
   const handleAdd = () => {
     setEditingId(undefined);
     setDatabaseType(undefined);
+    setRedisClusterMode(false);
     form.resetFields();
     form.setFieldsValue({ 
       autoCommit: true,
       dynamicParams: [{ key: '', value: '' }],
+      username: '',
+      password: '',
+      database: '',
+      host: '',
+      port: undefined,
+      schema: '',
+      redisClusterMode: false,
+      redisClusterNodes: undefined,
     });
     setModalVisible(true);
   };
@@ -95,6 +105,18 @@ const ConnectionManager: React.FC = () => {
       }
     }
     
+    // 提取Redis集群配置
+    let redisClusterMode = false;
+    let redisClusterNodes = undefined;
+    if (record.databaseType === 'redis') {
+      redisClusterMode = dynamicParams.redisClusterMode === 'true';
+      redisClusterNodes = dynamicParams.redisClusterNodes;
+      // 从dynamicParams中移除集群配置，避免在动态参数列表中显示
+      delete dynamicParams.redisClusterMode;
+      delete dynamicParams.redisClusterNodes;
+    }
+    setRedisClusterMode(redisClusterMode);
+    
     // 转换为表单需要的格式：数组格式 [{key: 'param1', value: 'value1'}, ...]
     const paramsArray = Object.entries(dynamicParams)
       .filter(([key]) => key && key.trim()) // 过滤掉空的key
@@ -105,13 +127,16 @@ const ConnectionManager: React.FC = () => {
     
     form.setFieldsValue({
       ...record,
-      dynamicParams: paramsArray.length > 0 ? paramsArray : [{ key: '', value: '' }],
+      redisClusterMode: redisClusterMode,
+      redisClusterNodes: redisClusterNodes,
+      dynamicParams: record.databaseType === 'redis' ? undefined : (paramsArray.length > 0 ? paramsArray : [{ key: '', value: '' }]),
     });
     setModalVisible(true);
   };
 
   const handleDatabaseTypeChange = (value: 'oracle' | 'mysql' | 'dm' | 'gaussdb' | 'redis') => {
     setDatabaseType(value);
+    setRedisClusterMode(false);
     // 切换数据库类型时，重置相关字段
     if (value === 'redis') {
       form.setFieldsValue({
@@ -119,10 +144,16 @@ const ConnectionManager: React.FC = () => {
         username: undefined,
         schema: undefined,
         autoCommit: undefined,
+        redisClusterMode: false,
+        redisClusterNodes: undefined,
+        host: undefined,
+        port: undefined,
       });
     } else {
       form.setFieldsValue({
         autoCommit: true,
+        redisClusterMode: false,
+        redisClusterNodes: undefined,
       });
     }
 
@@ -250,6 +281,43 @@ const ConnectionManager: React.FC = () => {
         values.username = values.username || '';
         values.schema = undefined;
         values.autoCommit = undefined;
+        
+        // 处理Redis集群配置
+        if (values.redisClusterMode && values.redisClusterNodes) {
+          // 集群模式下，host和port可以为空或使用默认值（实际不使用）
+          if (!values.host || values.host.trim() === '') {
+            values.host = 'cluster'; // 使用占位符，实际不使用
+          }
+          if (!values.port) {
+            values.port = 6379; // 使用默认端口，实际不使用
+          }
+          
+          // 将集群配置存储到dynamicParams中
+          if (!values.dynamicParams) {
+            values.dynamicParams = {};
+          }
+          if (typeof values.dynamicParams === 'object' && !Array.isArray(values.dynamicParams)) {
+            values.dynamicParams.redisClusterMode = 'true';
+            values.dynamicParams.redisClusterNodes = values.redisClusterNodes;
+          } else {
+            values.dynamicParams = {
+              redisClusterMode: 'true',
+              redisClusterNodes: values.redisClusterNodes,
+            };
+          }
+        } else {
+          // 非集群模式，清除集群配置
+          if (values.dynamicParams && typeof values.dynamicParams === 'object' && !Array.isArray(values.dynamicParams)) {
+            delete values.dynamicParams.redisClusterMode;
+            delete values.dynamicParams.redisClusterNodes;
+            if (Object.keys(values.dynamicParams).length === 0) {
+              values.dynamicParams = undefined;
+            }
+          }
+        }
+        // 移除临时字段
+        delete values.redisClusterMode;
+        delete values.redisClusterNodes;
       }
       
       // 处理动态参数：将数组格式转换为对象格式
@@ -261,6 +329,8 @@ const ConnectionManager: React.FC = () => {
           }
         });
         values.dynamicParams = Object.keys(paramsObj).length > 0 ? paramsObj : undefined;
+      } else if (values.dynamicParams && typeof values.dynamicParams === 'object') {
+        // 已经是对象格式，保持不变
       } else {
         values.dynamicParams = undefined;
       }
@@ -432,12 +502,21 @@ const ConnectionManager: React.FC = () => {
       return connections;
     }
     const searchLower = connectionSearchText.toLowerCase();
-    return connections.filter(conn => 
-      conn.name.toLowerCase().includes(searchLower) ||
-      conn.databaseType.toLowerCase().includes(searchLower) ||
-      conn.host.toLowerCase().includes(searchLower) ||
-      (conn.database && conn.database.toLowerCase().includes(searchLower))
-    );
+    return connections.filter(conn => {
+      // 搜索连接名称
+      if (conn.name?.toLowerCase().includes(searchLower)) return true;
+      // 搜索数据库类型
+      if (conn.databaseType?.toLowerCase().includes(searchLower)) return true;
+      // 搜索主机地址
+      if (conn.host?.toLowerCase().includes(searchLower)) return true;
+      // 搜索端口
+      if (conn.port?.toString().includes(searchLower)) return true;
+      // 搜索数据库名
+      if (conn.database?.toLowerCase().includes(searchLower)) return true;
+      // 搜索用户名
+      if (conn.username?.toLowerCase().includes(searchLower)) return true;
+      return false;
+    });
   }, [connections, connectionSearchText]);
 
   // 处理连接选择
@@ -588,16 +667,28 @@ const ConnectionManager: React.FC = () => {
     <div>
       <Tabs activeKey={activeTab} onChange={setActiveTab}>
         <Tabs.TabPane tab="连接管理" key="connections">
-          <div style={{ marginBottom: 16 }}>
+          <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <Button type="primary" icon={<PlusOutlined />} onClick={handleAdd}>
               新建连接
             </Button>
+            <Input
+              placeholder="搜索连接（名称、类型、主机、端口、数据库、用户名）"
+              prefix={<SearchOutlined />}
+              value={connectionSearchText}
+              onChange={(e) => setConnectionSearchText(e.target.value)}
+              allowClear
+              style={{ width: 350 }}
+            />
           </div>
           <Table
             columns={columns}
-            dataSource={connections}
+            dataSource={filteredConnections}
             rowKey="id"
             loading={loading}
+            pagination={{
+              showSizeChanger: true,
+              showTotal: (total) => `共 ${total} 条`,
+            }}
           />
         </Tabs.TabPane>
         
@@ -649,6 +740,7 @@ const ConnectionManager: React.FC = () => {
         onCancel={() => {
           setModalVisible(false);
           setDatabaseType(undefined);
+          setRedisClusterMode(false);
         }}
         width={600}
       >
@@ -679,9 +771,23 @@ const ConnectionManager: React.FC = () => {
           <Form.Item
             name="host"
             label="主机地址"
-            rules={[{ required: true, message: '请输入主机地址' }]}
+            rules={[
+              {
+                validator: (_: any, value: string) => {
+                  // 如果是Redis集群模式，host不是必填
+                  if (databaseType === 'redis' && redisClusterMode) {
+                    return Promise.resolve();
+                  }
+                  if (!value || value.trim() === '') {
+                    return Promise.reject(new Error('请输入主机地址'));
+                  }
+                  return Promise.resolve();
+                },
+              },
+            ]}
           >
             <Input
+              disabled={databaseType === 'redis' && redisClusterMode}
               placeholder={
                 databaseType === 'gaussdb'
                   ? '例如: 3.151.15.139:8000,3.151.15.17:8000'
@@ -692,9 +798,23 @@ const ConnectionManager: React.FC = () => {
           <Form.Item
             name="port"
             label="端口"
-            rules={[{ required: true, message: '请输入端口' }]}
+            rules={[
+              {
+                validator: (_: any, value: number) => {
+                  // 如果是Redis集群模式，port不是必填
+                  if (databaseType === 'redis' && redisClusterMode) {
+                    return Promise.resolve();
+                  }
+                  if (!value) {
+                    return Promise.reject(new Error('请输入端口'));
+                  }
+                  return Promise.resolve();
+                },
+              },
+            ]}
           >
             <InputNumber
+              disabled={databaseType === 'redis' && redisClusterMode}
               min={1}
               max={65535}
               style={{ width: '100%' }}
@@ -739,6 +859,70 @@ const ConnectionManager: React.FC = () => {
           >
             <Input.Password placeholder={databaseType === 'redis' ? '密码（可选）' : '请输入密码'} />
           </Form.Item>
+          {databaseType === 'redis' && (
+            <>
+              <Form.Item
+                name="redisClusterMode"
+                label="集群模式"
+                valuePropName="checked"
+              >
+                <Switch
+                  onChange={(checked) => {
+                    setRedisClusterMode(checked);
+                    if (checked) {
+                      // 开启集群模式时，清空host和port
+                      form.setFieldsValue({ 
+                        redisClusterNodes: undefined,
+                        host: undefined,
+                        port: undefined,
+                      });
+                    } else {
+                      // 关闭集群模式时，清空集群节点
+                      form.setFieldsValue({ redisClusterNodes: undefined });
+                    }
+                  }}
+                />
+              </Form.Item>
+              {redisClusterMode && (
+                <Form.Item
+                  name="redisClusterNodes"
+                  label="集群节点"
+                  rules={[
+                    { required: true, message: '请输入集群节点' },
+                    {
+                      validator: (_: any, value: string) => {
+                        if (!value || value.trim() === '') {
+                          return Promise.reject(new Error('请输入集群节点'));
+                        }
+                        // 验证节点格式：host:port,host:port
+                        const nodes = value.split(',').map(n => n.trim()).filter(n => n);
+                        if (nodes.length === 0) {
+                          return Promise.reject(new Error('至少需要一个集群节点'));
+                        }
+                        for (const node of nodes) {
+                          const parts = node.split(':');
+                          if (parts.length !== 2) {
+                            return Promise.reject(new Error(`节点格式错误: ${node}，应为 host:port`));
+                          }
+                          const port = parseInt(parts[1]);
+                          if (isNaN(port) || port < 1 || port > 65535) {
+                            return Promise.reject(new Error(`端口无效: ${parts[1]}`));
+                          }
+                        }
+                        return Promise.resolve();
+                      },
+                    },
+                  ]}
+                  tooltip="格式：host1:port1,host2:port2,host3:port3（多个节点用逗号分隔）"
+                >
+                  <Input
+                    placeholder="例如: 192.168.1.10:6379,192.168.1.11:6379,192.168.1.12:6379"
+                    style={{ fontFamily: 'monospace' }}
+                  />
+                </Form.Item>
+              )}
+            </>
+          )}
           {(databaseType === 'oracle' || databaseType === 'gaussdb') && (
             <Form.Item
               name="schema"
@@ -780,30 +964,14 @@ const ConnectionManager: React.FC = () => {
                       <Form.Item
                         {...restField}
                         name={[name, 'value']}
-                        rules={[
-                          ({ getFieldValue }) => ({
-                            validator(_, value) {
-                              const key = getFieldValue(['dynamicParams', name, 'key']);
-                              if (!key || !key.trim()) {
-                                return Promise.resolve();
-                              }
-                              if (!value || !value.trim()) {
-                                return Promise.reject(new Error('请输入参数值'));
-                              }
-                              return Promise.resolve();
-                            },
-                          }),
-                        ]}
                         style={{ marginBottom: 0, flex: 1 }}
                       >
-                        <Input placeholder="参数值（如：users）" />
+                        <Input placeholder="参数值（可为空，如：users）" />
                       </Form.Item>
-                      {fields.length > 1 && (
-                        <MinusCircleOutlined
-                          onClick={() => remove(name)}
-                          style={{ color: '#ff4d4f', cursor: 'pointer' }}
-                        />
-                      )}
+                      <MinusCircleOutlined
+                        onClick={() => remove(name)}
+                        style={{ color: '#ff4d4f', cursor: 'pointer' }}
+                      />
                     </Space>
                   ))}
                   <Form.Item style={{ marginBottom: 0 }}>
@@ -859,6 +1027,19 @@ const ConnectionManager: React.FC = () => {
               mode="multiple"
               placeholder="请选择要添加到分组的连接"
               style={{ width: '100%' }}
+              showSearch
+              filterOption={(input, option) => {
+                const conn = connections.find(c => c.id === option?.value);
+                if (!conn) return false;
+                const searchText = input.toLowerCase();
+                return (
+                  conn.name?.toLowerCase().includes(searchText) ||
+                  conn.databaseType?.toLowerCase().includes(searchText) ||
+                  conn.host?.toLowerCase().includes(searchText) ||
+                  conn.database?.toLowerCase().includes(searchText) ||
+                  false
+                );
+              }}
             >
               {connections.map(conn => (
                 <Select.Option key={conn.id} value={conn.id}>

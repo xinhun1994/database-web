@@ -87,7 +87,11 @@ const StatisticsQuery: React.FC = () => {
           api.get('/connection'),
           api.get('/connection-group/details'),
         ]);
-        setConnections(connectionsRes.data || []);
+        // 排除Redis类型的连接
+        const filteredConnections = (connectionsRes.data || []).filter(
+          (conn: ConnectionConfig) => conn.databaseType !== 'redis'
+        );
+        setConnections(filteredConnections);
         setGroups(groupsRes.data || []);
       } catch (error: any) {
         message.error('加载数据失败: ' + (error.message || '未知错误'));
@@ -887,6 +891,19 @@ const StatisticsQuery: React.FC = () => {
                 style={{ width: '100%' }}
                 value={selectedConnectionIds}
                 onChange={setSelectedConnectionIds}
+                showSearch
+                filterOption={(input, option) => {
+                  const conn = connections.find(c => c.id === option?.value);
+                  if (!conn) return false;
+                  const searchText = input.toLowerCase();
+                  return (
+                    conn.name?.toLowerCase().includes(searchText) ||
+                    conn.databaseType?.toLowerCase().includes(searchText) ||
+                    conn.host?.toLowerCase().includes(searchText) ||
+                    conn.database?.toLowerCase().includes(searchText) ||
+                    false
+                  );
+                }}
                 options={connections.map(conn => ({
                   label: `${conn.name} (${conn.databaseType})`,
                   value: conn.id,
