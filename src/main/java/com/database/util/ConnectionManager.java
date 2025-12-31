@@ -29,6 +29,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.annotation.PostConstruct;
 import javax.annotation.PreDestroy;
 
@@ -36,7 +37,38 @@ import javax.annotation.PreDestroy;
 @Slf4j
 public class ConnectionManager {
     
-    private final Map<Long, Connection> connectionCache = new ConcurrentHashMap<>();
+    /**
+     * 连接包装类，用于跟踪连接的使用状态
+     */
+    private static class ConnectionWrapper {
+        private final Connection connection;
+        private final AtomicLong lastAccessTime = new AtomicLong(System.currentTimeMillis());
+        private volatile boolean markedForRemoval = false;
+        
+        ConnectionWrapper(Connection connection) {
+            this.connection = connection;
+        }
+        
+        Connection getConnection() {
+            lastAccessTime.set(System.currentTimeMillis());
+            markedForRemoval = false;
+            return connection;
+        }
+        
+        long getIdleTime() {
+            return System.currentTimeMillis() - lastAccessTime.get();
+        }
+        
+        boolean isMarkedForRemoval() {
+            return markedForRemoval;
+        }
+        
+        void markForRemoval() {
+            this.markedForRemoval = true;
+        }
+    }
+    
+    private final Map<Long, ConnectionWrapper> connectionCache = new ConcurrentHashMap<>();
     private final Map<Long, JedisPool> redisPoolCache = new ConcurrentHashMap<>();
     private final Map<Long, JedisCluster> redisClusterCache = new ConcurrentHashMap<>();
     private final ScheduledExecutorService cleanupExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -53,6 +85,9 @@ public class ConnectionManager {
     
     // 连接清理间隔（分钟）
     private static final int CONNECTION_CLEANUP_INTERVAL = 5;
+    
+    // 连接最大空闲时间（毫秒），超过此时间的空闲连接才会被清理
+    private static final long MAX_IDLE_TIME_MS = 30 * 60 * 1000; // 30分钟
     
     public Connection getConnection(ConnectionDTO dto, DatabaseType dbType) throws SQLException {
         return getConnectionWithRetry(dto, dbType, 5); // 默认重试5次
@@ -182,59 +217,139 @@ public class ConnectionManager {
     }
     
     public Connection getConnection(Long connectionId, ConnectionDTO dto, DatabaseType dbType) throws SQLException {
-        Connection conn = connectionCache.get(connectionId);
-        if (conn == null || conn.isClosed()) {
-            try {
-                conn = getConnection(dto, dbType);
-                // 验证连接是否真正可用
-                if (conn != null && !conn.isClosed()) {
-                    try (java.sql.Statement stmt = conn.createStatement()) {
-                        stmt.executeQuery(getTestSql(dbType)).close();
-                    }
-                }
-                connectionCache.put(connectionId, conn);
-            } catch (SQLException e) {
-                // 如果连接失败，从缓存中移除
-                connectionCache.remove(connectionId);
-                throw e;
-            }
-        } else {
-            // 验证缓存的连接是否仍然有效
-            try {
-                int validationTimeout = dbType == DatabaseType.ORACLE ? 30 : 10; // Oracle使用30秒，其他数据库10秒
-                if (conn.isClosed() || !conn.isValid(validationTimeout)) {
-                    log.warn("缓存的连接已失效，重新创建连接: connectionId={}", connectionId);
-                    connectionCache.remove(connectionId);
+        ConnectionWrapper wrapper = connectionCache.get(connectionId);
+        
+        if (wrapper == null) {
+            // 创建新连接
+            synchronized (this) {
+                // 双重检查，避免重复创建
+                wrapper = connectionCache.get(connectionId);
+                if (wrapper == null) {
                     try {
-                        conn.close();
-                    } catch (SQLException ignored) {
-                        // 忽略关闭失败的错误
+                        Connection conn = getConnection(dto, dbType);
+                        // 验证连接是否真正可用
+                        if (conn != null && !conn.isClosed()) {
+                            try (java.sql.Statement stmt = conn.createStatement()) {
+                                stmt.executeQuery(getTestSql(dbType)).close();
+                            }
+                        }
+                        wrapper = new ConnectionWrapper(conn);
+                        connectionCache.put(connectionId, wrapper);
+                        log.debug("创建新连接并缓存: connectionId={}", connectionId);
+                    } catch (SQLException e) {
+                        // 如果连接失败，从缓存中移除
+                        connectionCache.remove(connectionId);
+                        throw e;
                     }
-                    conn = getConnection(dto, dbType);
-                    connectionCache.put(connectionId, conn);
                 }
-            } catch (SQLException e) {
-                log.warn("验证连接失败，重新创建连接: connectionId={}", connectionId, e);
+            }
+        }
+        
+        // 获取连接并更新最后访问时间
+        Connection conn = wrapper.getConnection();
+        
+        // 验证连接是否仍然有效（仅在获取时验证，避免频繁验证）
+        // 使用较短的超时时间（3秒），快速失败，避免长时间阻塞
+        // 如果连接失效，立即重新创建，而不是等待长时间超时
+        try {
+            // 首先快速检查连接是否已关闭
+            if (conn.isClosed()) {
+                log.warn("缓存的连接已关闭，重新创建连接: connectionId={}", connectionId);
                 connectionCache.remove(connectionId);
                 try {
                     conn.close();
                 } catch (SQLException ignored) {
                     // 忽略关闭失败的错误
                 }
-                conn = getConnection(dto, dbType);
-                connectionCache.put(connectionId, conn);
+                // 创建新连接
+                synchronized (this) {
+                    wrapper = connectionCache.get(connectionId);
+                    if (wrapper == null) {
+                        conn = getConnection(dto, dbType);
+                        wrapper = new ConnectionWrapper(conn);
+                        connectionCache.put(connectionId, wrapper);
+                        conn = wrapper.getConnection();
+                    } else {
+                        conn = wrapper.getConnection();
+                    }
+                }
+            } else {
+                // 使用较短的超时时间进行验证（3秒），快速失败
+                // 这样可以避免在连接失效时长时间阻塞
+                int validationTimeout = 3; // 统一使用3秒，快速失败
+                if (!conn.isValid(validationTimeout)) {
+                    log.warn("缓存的连接已失效，重新创建连接: connectionId={}", connectionId);
+                    // 从缓存中移除
+                    connectionCache.remove(connectionId);
+                    try {
+                        conn.close();
+                    } catch (SQLException ignored) {
+                        // 忽略关闭失败的错误
+                    }
+                    // 创建新连接
+                    synchronized (this) {
+                        // 再次检查，避免重复创建
+                        wrapper = connectionCache.get(connectionId);
+                        if (wrapper == null) {
+                            conn = getConnection(dto, dbType);
+                            wrapper = new ConnectionWrapper(conn);
+                            connectionCache.put(connectionId, wrapper);
+                            conn = wrapper.getConnection();
+                        } else {
+                            conn = wrapper.getConnection();
+                        }
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            log.warn("验证连接失败，重新创建连接: connectionId={}, error={}", connectionId, e.getMessage());
+            connectionCache.remove(connectionId);
+            try {
+                if (conn != null && !conn.isClosed()) {
+                    conn.close();
+                }
+            } catch (SQLException ignored) {
+                // 忽略关闭失败的错误
+            }
+            // 创建新连接
+            synchronized (this) {
+                wrapper = connectionCache.get(connectionId);
+                if (wrapper == null) {
+                    conn = getConnection(dto, dbType);
+                    wrapper = new ConnectionWrapper(conn);
+                    connectionCache.put(connectionId, wrapper);
+                    conn = wrapper.getConnection();
+                } else {
+                    conn = wrapper.getConnection();
+                }
             }
         }
+        
         return conn;
     }
     
     public void closeConnection(Long connectionId) {
-        Connection conn = connectionCache.remove(connectionId);
-        if (conn != null) {
+        ConnectionWrapper wrapper = connectionCache.remove(connectionId);
+        if (wrapper != null) {
+            // 标记连接为待移除，防止清理任务同时操作
+            wrapper.markForRemoval();
+            
+            // 等待一小段时间，让正在使用连接的线程完成操作
+            // 注意：这里不等待太久，因为连接应该很快被释放
             try {
-                conn.close();
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            
+            try {
+                Connection conn = wrapper.connection;
+                if (conn != null && !conn.isClosed()) {
+                    conn.close();
+                    log.debug("关闭连接: connectionId={}", connectionId);
+                }
             } catch (SQLException e) {
-                log.error("关闭连接失败", e);
+                log.error("关闭连接失败: connectionId={}", connectionId, e);
             }
         }
     }
@@ -818,6 +933,7 @@ public class ConnectionManager {
     
     /**
      * 清理失效的连接
+     * 只清理真正空闲且无效的连接，避免关闭正在使用的连接导致数据丢失
      */
     private void cleanupInvalidConnections() {
         if (connectionCache.isEmpty()) {
@@ -825,15 +941,30 @@ public class ConnectionManager {
         }
         
         int cleanedCount = 0;
-        Iterator<Map.Entry<Long, Connection>> iterator = connectionCache.entrySet().iterator();
+        int skippedCount = 0;
+        Iterator<Map.Entry<Long, ConnectionWrapper>> iterator = connectionCache.entrySet().iterator();
         
         while (iterator.hasNext()) {
-            Map.Entry<Long, Connection> entry = iterator.next();
+            Map.Entry<Long, ConnectionWrapper> entry = iterator.next();
             Long connectionId = entry.getKey();
-            Connection conn = entry.getValue();
+            ConnectionWrapper wrapper = entry.getValue();
             
+            // 如果连接已被标记为待移除，跳过清理（由closeConnection处理）
+            if (wrapper.isMarkedForRemoval()) {
+                skippedCount++;
+                continue;
+            }
+            
+            // 只清理空闲时间超过阈值的连接
+            long idleTime = wrapper.getIdleTime();
+            if (idleTime < MAX_IDLE_TIME_MS) {
+                // 连接最近被使用过，跳过清理
+                continue;
+            }
+            
+            Connection conn = wrapper.connection;
             try {
-                // 检查连接是否已关闭或失效
+                // 检查连接是否已关闭
                 if (conn == null || conn.isClosed()) {
                     iterator.remove();
                     cleanedCount++;
@@ -842,7 +973,11 @@ public class ConnectionManager {
                 }
                 
                 // 验证连接是否仍然有效（使用较短的超时时间，避免阻塞）
-                if (!conn.isValid(5)) {
+                // 注意：只在连接空闲且超过最大空闲时间时才验证
+                // 使用非常短的超时时间（1秒），避免阻塞正在使用连接的线程
+                if (!conn.isValid(1)) {
+                    // 连接无效，标记为待移除并清理
+                    wrapper.markForRemoval();
                     iterator.remove();
                     try {
                         conn.close();
@@ -850,10 +985,16 @@ public class ConnectionManager {
                         // 忽略关闭失败的错误
                     }
                     cleanedCount++;
-                    log.warn("清理失效的连接: connectionId={}", connectionId);
+                    log.info("清理失效的空闲连接: connectionId={}, idleTime={}ms", 
+                        connectionId, idleTime);
+                } else {
+                    // 连接仍然有效，但空闲时间较长，保留它
+                    log.debug("连接仍然有效，保留: connectionId={}, idleTime={}ms", 
+                        connectionId, idleTime);
                 }
             } catch (SQLException e) {
                 // 如果验证连接时出错，认为连接已失效，移除它
+                wrapper.markForRemoval();
                 iterator.remove();
                 try {
                     if (conn != null && !conn.isClosed()) {
@@ -868,8 +1009,8 @@ public class ConnectionManager {
         }
         
         if (cleanedCount > 0) {
-            log.info("连接清理完成: 清理了{}个失效连接，当前活跃连接数: {}", 
-                cleanedCount, connectionCache.size());
+            log.info("连接清理完成: 清理了{}个失效连接，跳过了{}个连接，当前活跃连接数: {}", 
+                cleanedCount, skippedCount, connectionCache.size());
         }
     }
     
@@ -889,9 +1030,19 @@ public class ConnectionManager {
         }
         
         // 关闭所有缓存的连接
-        for (Map.Entry<Long, Connection> entry : connectionCache.entrySet()) {
+        for (Map.Entry<Long, ConnectionWrapper> entry : connectionCache.entrySet()) {
             try {
-                Connection conn = entry.getValue();
+                ConnectionWrapper wrapper = entry.getValue();
+                wrapper.markForRemoval();
+                
+                // 等待一小段时间，让正在使用连接的线程完成操作
+                try {
+                    Thread.sleep(100);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                
+                Connection conn = wrapper.connection;
                 if (conn != null && !conn.isClosed()) {
                     conn.close();
                 }

@@ -95,19 +95,120 @@ export const getColumns = async (connectionId: number, tableName: string, schema
     if (schema) {
       params.schema = schema;
     }
+    console.log(`[getColumns] 调用API: /object/${connectionId}/table-structure`, { params });
     const result = await api.get(`/object/${connectionId}/table-structure`, { params });
-    const columns = result.data?.columns || [];
-    return columns.map((col: any) => col.columnName || col.COLUMN_NAME || col.name).filter(Boolean);
-  } catch (error) {
-    console.error('获取字段列表失败:', error);
+    console.log(`[getColumns] API响应:`, result.data);
+    
+    // 检查响应数据
+    if (!result.data) {
+      console.warn(`[getColumns] API响应数据为空`);
+      return [];
+    }
+    
+    const columns = result.data.columns || [];
+    console.log(`[getColumns] 原始字段数据:`, columns);
+    
+    if (columns.length === 0) {
+      console.warn(`[getColumns] 字段数组为空，表名: ${tableName}, schema: ${schema}`);
+    }
+    
+    const columnNames = columns.map((col: any) => {
+      // 尝试多种可能的字段名格式
+      return col.columnName || col.COLUMN_NAME || col.name || col.column_name || col.COLUMN_NAME_ || col.NAME;
+    }).filter(Boolean);
+    
+    console.log(`[getColumns] 提取的字段名 (${columnNames.length}个):`, columnNames);
+    return columnNames;
+  } catch (error: any) {
+    console.error('[getColumns] 获取字段列表失败:', error);
+    console.error('[getColumns] 错误详情:', {
+      message: error?.message,
+      response: error?.response?.data,
+      status: error?.response?.status,
+      tableName,
+      schema,
+    });
     return [];
   }
 };
 
+// 解析SQL中的表别名映射关系（别名 -> 表名）
+export const parseTableAliasMap = (sql: string, offset: number): Map<string, string> => {
+  const aliasMap = new Map<string, string>();
+  // 获取当前位置之前的 SQL
+  const beforePosition = sql.substring(0, offset);
+  
+  // 匹配 FROM table_name alias 或 FROM table_name AS alias 格式
+  // 也匹配 JOIN table_name alias 或 JOIN table_name AS alias 格式
+  // 支持 schema.table_name 格式
+  // 表名和别名都支持下划线等字符
+  
+  // 使用更简单直接的正则表达式
+  // 匹配模式1: FROM table_name alias (无AS，别名紧跟在表名后)
+  // 匹配模式2: FROM table_name AS alias (有AS)
+  const patterns = [
+    // 匹配 FROM/JOIN table_name alias (无AS)
+    // 表名和别名之间至少有一个空格，别名后面可能是空格、逗号、WHERE等关键字
+    /\b(?:FROM|JOIN|INNER\s+JOIN|LEFT\s+JOIN|RIGHT\s+JOIN|FULL\s+JOIN|OUTER\s+JOIN)\s+([a-zA-Z_][\w.]*?)\s+([a-zA-Z_][\w]*)(?=\s|$|,|WHERE|JOIN|ON|GROUP|ORDER|HAVING|LIMIT)/gi,
+    // 匹配 FROM/JOIN table_name AS alias (有AS)
+    /\b(?:FROM|JOIN|INNER\s+JOIN|LEFT\s+JOIN|RIGHT\s+JOIN|FULL\s+JOIN|OUTER\s+JOIN)\s+([a-zA-Z_][\w.]*?)\s+AS\s+([a-zA-Z_][\w]*)(?=\s|$|,|WHERE|JOIN|ON|GROUP|ORDER|HAVING|LIMIT)/gi,
+  ];
+  
+  patterns.forEach((pattern, index) => {
+    // 重置正则表达式的 lastIndex
+    pattern.lastIndex = 0;
+    let match;
+    while ((match = pattern.exec(beforePosition)) !== null) {
+      const tableName = match[1] ? match[1].trim() : null;
+      const alias = match[2] ? match[2].trim() : null;
+      
+      if (alias && tableName) {
+        // 移除表名中的schema部分（如果有），只保留表名
+        const pureTableName = tableName.includes('.') 
+          ? tableName.split('.').pop() || tableName 
+          : tableName;
+        aliasMap.set(alias.toLowerCase(), pureTableName);
+        // 调试日志
+        console.log(`[别名解析] 找到别名映射: ${alias} -> ${pureTableName} (原始表名: ${tableName}, 模式: ${index + 1})`);
+      }
+    }
+  });
+  
+  console.log(`[别名解析] 最终别名映射:`, Array.from(aliasMap.entries()));
+  return aliasMap;
+};
+
 // 从 SQL 中解析表名（用于获取字段）
+// 支持根据别名解析表名
 export const parseTableName = (sql: string, offset: number): string | null => {
   // 获取当前位置之前的 SQL
   const beforePosition = sql.substring(0, offset);
+  
+  // 检查是否在输入别名. 的情况（例如：a. 或 a.col）
+  // 匹配模式：标识符后面跟点号，可能是别名.字段
+  // 使用 \S+ 匹配非空白字符，支持表名和别名中的下划线等字符
+  const aliasDotMatch = beforePosition.match(/([\w]+)\.([\w]*)$/);
+  if (aliasDotMatch) {
+    const potentialAlias = aliasDotMatch[1].trim().toLowerCase();
+    console.log(`[表名解析] 检测到别名点号: ${potentialAlias}.`);
+    console.log(`[表名解析] 当前SQL片段:`, beforePosition.substring(Math.max(0, beforePosition.length - 100)));
+    
+    // 解析别名映射（只解析一次）
+    const aliasMap = parseTableAliasMap(sql, offset);
+    
+    // 调试日志
+    console.log(`[表名解析] 别名映射结果:`, Array.from(aliasMap.entries()));
+    
+    // 如果找到别名对应的表名，返回表名
+    if (aliasMap.has(potentialAlias)) {
+      const tableName = aliasMap.get(potentialAlias) || null;
+      console.log(`[表名解析] 找到表名: ${tableName} (通过别名: ${potentialAlias})`);
+      return tableName;
+    } else {
+      console.log(`[表名解析] 未找到别名 ${potentialAlias} 对应的表名`);
+      console.log(`[表名解析] 可用的别名:`, Array.from(aliasMap.keys()));
+    }
+  }
   
   // 查找最近的 FROM 或 JOIN 关键字
   const fromMatch = beforePosition.match(/(?:FROM|JOIN)\s+([\w.]+)/gi);
@@ -181,12 +282,27 @@ export const getAllCompletions = async (
       tables: cached.tables,
       views: cached.views,
       getColumns: async (tableName: string) => {
-        if (cached.columns[tableName]) {
+        // 如果缓存中有且不为空，直接返回
+        if (cached.columns[tableName] && cached.columns[tableName].length > 0) {
+          console.log(`[getColumns缓存] 使用缓存: ${tableName} -> ${cached.columns[tableName].length} 个字段`);
           return cached.columns[tableName];
         }
-        // 如果缓存中没有，则获取
+        // 如果缓存中没有该表名，或者缓存为空数组（可能是之前的查询失败），则重新获取
+        const hasCachedEmpty = cached.columns.hasOwnProperty(tableName) && cached.columns[tableName].length === 0;
+        if (hasCachedEmpty) {
+          console.log(`[getColumns缓存] 缓存为空数组，重新查询: ${tableName}`);
+        } else {
+          console.log(`[getColumns缓存] 缓存未命中，重新获取: ${tableName}`);
+        }
+        console.log(`[getColumns缓存] 调用API: connectionId=${connectionId}, schema=${schema}, tableName=${tableName}`);
         const columns = await getColumns(connectionId, tableName, schema);
+        // 更新缓存
         cached.columns[tableName] = columns;
+        if (columns.length > 0) {
+          console.log(`[getColumns缓存] 更新缓存: ${tableName} -> ${columns.length} 个字段`);
+        } else {
+          console.warn(`[getColumns缓存] 获取到的字段为空，已更新缓存: ${tableName}`);
+        }
         return columns;
       },
     };
@@ -212,11 +328,27 @@ export const getAllCompletions = async (
     views,
     getColumns: async (tableName: string) => {
       const cached = cache[cacheKey];
-      if (cached.columns[tableName]) {
+      // 如果缓存中有且不为空，直接返回
+      if (cached.columns[tableName] && cached.columns[tableName].length > 0) {
+        console.log(`[getColumns缓存] 使用缓存: ${tableName} -> ${cached.columns[tableName].length} 个字段`);
         return cached.columns[tableName];
       }
+      // 如果缓存中没有该表名，或者缓存为空数组（可能是之前的查询失败），则重新获取
+      const hasCachedEmpty = cached.columns.hasOwnProperty(tableName) && cached.columns[tableName].length === 0;
+      if (hasCachedEmpty) {
+        console.log(`[getColumns缓存] 缓存为空数组，重新查询: ${tableName}`);
+      } else {
+        console.log(`[getColumns缓存] 缓存未命中，重新获取: ${tableName}`);
+      }
+      console.log(`[getColumns缓存] 调用API: connectionId=${connectionId}, schema=${schema}, tableName=${tableName}`);
       const columns = await getColumns(connectionId, tableName, schema);
+      // 更新缓存
       cached.columns[tableName] = columns;
+      if (columns.length > 0) {
+        console.log(`[getColumns缓存] 更新缓存: ${tableName} -> ${columns.length} 个字段`);
+      } else {
+        console.warn(`[getColumns缓存] 获取到的字段为空，已更新缓存: ${tableName}`);
+      }
       return columns;
     },
   };

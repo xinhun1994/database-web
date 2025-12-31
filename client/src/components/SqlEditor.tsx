@@ -320,9 +320,51 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
       const offset = model.getOffsetAt(position);
       const suggestions: monaco.languages.CompletionItem[] = [];
 
+      // 检查是否在输入别名. 的情况（例如：a. 或 a.col）
+      const aliasDotMatch = textUntilPosition.match(/([\w]+)\.([\w]*)$/);
+      const isAliasDotContext = aliasDotMatch !== null;
+
       // 使用 ref 获取最新的补全数据
       const currentCompletions = completionsRef.current;
 
+      // 尝试获取字段名补全（优先处理）
+      const tableName = parseTableName(textUntilPosition, offset);
+      if (tableName) {
+        console.log(`[字段补全] 解析到表名: ${tableName}, 当前词: ${word.word}, 是否别名上下文: ${isAliasDotContext}`);
+        try {
+          // 清除该表名的缓存，强制重新获取
+          const columns = await currentCompletions.getColumns(tableName);
+          console.log(`[字段补全] 获取到 ${columns.length} 个字段:`, columns);
+          if (columns.length > 0) {
+            columns.forEach((column) => {
+              if (column.toLowerCase().includes(word.word.toLowerCase()) || word.word === '') {
+                suggestions.push({
+                  label: column,
+                  kind: monaco.languages.CompletionItemKind.Field,
+                  insertText: column,
+                  range,
+                  detail: `字段 (${tableName})`,
+                  documentation: `字段: ${column} (来自表 ${tableName})`,
+                });
+              }
+            });
+          } else {
+            console.warn(`[字段补全] 表 ${tableName} 的字段列表为空，可能是API调用失败或表不存在`);
+          }
+        } catch (error) {
+          console.error('[字段补全] 获取字段列表失败:', error);
+        }
+      } else {
+        console.log(`[字段补全] 未解析到表名, 当前SQL: ${textUntilPosition.substring(Math.max(0, textUntilPosition.length - 100))}`);
+      }
+
+      // 如果是别名点号上下文（例如：a.），只显示字段提示，不显示其他类型的提示
+      if (isAliasDotContext && tableName) {
+        console.log(`[字段补全] 别名点号上下文，只显示字段提示`);
+        return { suggestions };
+      }
+
+      // 如果不是别名点号上下文，显示其他类型的提示
       // 添加关键字补全
       currentCompletions.keywords.forEach((keyword) => {
         if (keyword.toLowerCase().startsWith(word.word.toLowerCase()) || word.word === '') {
@@ -363,28 +405,6 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
           });
         }
       });
-
-      // 尝试获取字段名补全
-      const tableName = parseTableName(textUntilPosition, offset);
-      if (tableName) {
-        try {
-          const columns = await currentCompletions.getColumns(tableName);
-          columns.forEach((column) => {
-            if (column.toLowerCase().includes(word.word.toLowerCase()) || word.word === '') {
-              suggestions.push({
-                label: column,
-                kind: monaco.languages.CompletionItemKind.Field,
-                insertText: column,
-                range,
-                detail: `字段 (${tableName})`,
-                documentation: `字段: ${column} (来自表 ${tableName})`,
-              });
-            }
-          });
-        } catch (error) {
-          console.error('获取字段列表失败:', error);
-        }
-      }
 
       // AI智能补全建议（仅在AI功能启用时）
       if (aiAutocompleteEnabled && connectionIdRef.current) {

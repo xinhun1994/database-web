@@ -216,7 +216,8 @@ public class QueryServiceImpl implements QueryService {
                 first = false;
             }
             
-            try (PreparedStatement ps = conn.prepareStatement(sql.toString())) {
+            // 使用带超时的PreparedStatement，避免长时间阻塞
+            try (PreparedStatement ps = connectionManager.prepareStatementWithTimeout(conn, sql.toString(), dbType)) {
                 for (int i = 0; i < params.size(); i++) {
                     ps.setObject(i + 1, params.get(i));
                 }
@@ -419,7 +420,8 @@ public class QueryServiceImpl implements QueryService {
     }
     
     private int executeUpdate(Connection conn, String sql, DatabaseType dbType, boolean isPlSqlBlock) throws SQLException {
-        try (Statement stmt = conn.createStatement()) {
+        // 使用带超时的Statement，避免长时间阻塞
+        try (Statement stmt = connectionManager.createStatementWithTimeout(conn, dbType)) {
             // 对于Oracle PL/SQL块，使用executeUpdate执行
             if (isPlSqlBlock && dbType == DatabaseType.ORACLE) {
                 // 确保END后面有分号

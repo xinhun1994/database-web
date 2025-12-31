@@ -41,6 +41,9 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
             String[] types = {"TABLE"};
             
             List<Map<String, Object>> tables = new ArrayList<>();
+            // 注意：metaData.getTables() 内部会创建 Statement，我们无法直接控制其超时
+            // 但可以通过 Connection 级别的网络超时设置来间接控制
+            // 这里先尝试获取表列表，如果超时会在后续的 SQLException 中捕获
             try (ResultSet rs = metaData.getTables(catalog, schemaPattern, tableNamePattern, types)) {
                 while (rs.next()) {
                     Map<String, Object> table = new HashMap<>();
@@ -127,7 +130,7 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                             "LEFT JOIN pg_catalog.pg_description d ON d.objoid = c.oid AND d.objsubid = 0 " +
                             "WHERE c.relkind IN ('r','p') AND n.nspname = ?";
                     Map<String, String> commentsMap = new HashMap<>();
-                    try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                    try (PreparedStatement ps = connectionManager.prepareStatementWithTimeout(conn, sql, dbType)) {
                         ps.setString(1, schemaToUse);
                         try (ResultSet rs = ps.executeQuery()) {
                             while (rs.next()) {
@@ -152,9 +155,12 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
             
             return tables;
         } catch (SQLException e) {
-            log.error("获取表列表失败", e);
+            log.error("获取表列表失败: connectionId={}, schema={}, error={}", connectionId, schema, e.getMessage(), e);
             String errorMessage = extractConnectionErrorMessage(e);
             throw new RuntimeException("获取表列表失败: " + errorMessage);
+        } catch (Exception e) {
+            log.error("获取表列表时发生未知错误: connectionId={}, schema={}", connectionId, schema, e);
+            throw new RuntimeException("获取表列表失败: " + e.getMessage());
         }
     }
     
@@ -479,10 +485,26 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
             String catalog = null;
             String schemaPattern = schema != null ? schema : config.getSchema();
             
+            log.info("获取表结构: connectionId={}, schema={}, tableName={}, dbType={}", 
+                connectionId, schemaPattern, tableName, dbType);
+            
             Map<String, Object> structure = new HashMap<>();
             List<Map<String, Object>> columns = new ArrayList<>();
             
-            try (ResultSet rs = metaData.getColumns(catalog, schemaPattern, tableName, "%")) {
+            // 对于Oracle/DM数据库，表名通常是大写的，需要转换
+            String actualTableName = tableName;
+            if (dbType == DatabaseType.ORACLE || dbType == DatabaseType.DM) {
+                actualTableName = tableName.toUpperCase();
+                if (!actualTableName.equals(tableName)) {
+                    log.info("Oracle/DM数据库，将表名转换为大写: {} -> {}", tableName, actualTableName);
+                }
+            }
+            
+            // 首先尝试使用 DatabaseMetaData 获取字段
+            log.debug("尝试使用 DatabaseMetaData.getColumns: catalog={}, schemaPattern={}, tableName={}", 
+                catalog, schemaPattern, actualTableName);
+            try (ResultSet rs = metaData.getColumns(catalog, schemaPattern, actualTableName, "%")) {
+                int count = 0;
                 while (rs.next()) {
                     Map<String, Object> column = new HashMap<>();
                     column.put("columnName", rs.getString("COLUMN_NAME"));
@@ -494,7 +516,25 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                     column.put("remarks", rs.getString("REMARKS"));
                     column.put("columnDef", rs.getString("COLUMN_DEF"));
                     columns.add(column);
+                    count++;
                 }
+                log.debug("DatabaseMetaData.getColumns 返回 {} 个字段", count);
+            } catch (SQLException e) {
+                log.warn("DatabaseMetaData.getColumns 异常: {}", e.getMessage());
+            }
+            
+            // 如果 DatabaseMetaData 返回空，尝试使用 SQL 直接查询（针对不同数据库类型）
+            if (columns.isEmpty()) {
+                log.warn("DatabaseMetaData 未返回字段，尝试使用 SQL 直接查询: tableName={}, schema={}, dbType={}", 
+                    actualTableName, schemaPattern, dbType);
+                columns = getColumnsBySql(conn, dbType, schemaPattern, actualTableName);
+            }
+            
+            if (columns.isEmpty()) {
+                log.warn("无法获取表字段信息: tableName={}, schema={}, dbType={}", 
+                    tableName, schemaPattern, dbType);
+            } else {
+                log.debug("成功获取 {} 个字段: tableName={}", columns.size(), tableName);
             }
             
             // 如果通过 DatabaseMetaData 无法获取字段备注，使用 SQL 直接查询
@@ -623,8 +663,14 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                 }
             }
             
-            structure.put("tableName", tableName);
+            structure.put("tableName", actualTableName);
             structure.put("columns", columns);
+            
+            // 如果字段为空，记录警告日志
+            if (columns.isEmpty()) {
+                log.warn("表结构字段列表为空: connectionId={}, schema={}, tableName={}, dbType={}", 
+                    connectionId, schemaPattern, tableName, dbType);
+            }
             
             // 获取主键
             List<String> primaryKeys = new ArrayList<>();
@@ -1548,6 +1594,119 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
         }
         
         return typeName;
+    }
+    
+    /**
+     * 通过SQL直接查询字段信息（作为DatabaseMetaData的备选方案）
+     */
+    private List<Map<String, Object>> getColumnsBySql(Connection conn, DatabaseType dbType, 
+            String schema, String tableName) throws SQLException {
+        List<Map<String, Object>> columns = new ArrayList<>();
+        
+        log.debug("getColumnsBySql: dbType={}, schema={}, tableName={}", dbType, schema, tableName);
+        
+        try {
+            String sql;
+            if (dbType == DatabaseType.ORACLE || dbType == DatabaseType.DM) {
+                // Oracle/达梦：从 ALL_TAB_COLUMNS 获取字段信息
+                sql = "SELECT COLUMN_NAME, DATA_TYPE, DATA_LENGTH, DATA_PRECISION, DATA_SCALE, " +
+                      "NULLABLE, DATA_DEFAULT " +
+                      "FROM ALL_TAB_COLUMNS " +
+                      "WHERE OWNER = ? AND TABLE_NAME = ? " +
+                      "ORDER BY COLUMN_ID";
+                log.debug("执行SQL查询: {}", sql);
+            } else if (dbType == DatabaseType.MYSQL) {
+                // MySQL：从 INFORMATION_SCHEMA.COLUMNS 获取字段信息
+                sql = "SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH AS COLUMN_SIZE, " +
+                      "NUMERIC_PRECISION, NUMERIC_SCALE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_COMMENT AS REMARKS " +
+                      "FROM INFORMATION_SCHEMA.COLUMNS " +
+                      "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? " +
+                      "ORDER BY ORDINAL_POSITION";
+            } else if (dbType == DatabaseType.GAUSSDB) {
+                // GaussDB：从 INFORMATION_SCHEMA.COLUMNS 获取字段信息
+                sql = "SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH AS COLUMN_SIZE, " +
+                      "NUMERIC_PRECISION, NUMERIC_SCALE, IS_NULLABLE, COLUMN_DEFAULT " +
+                      "FROM INFORMATION_SCHEMA.COLUMNS " +
+                      "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? " +
+                      "ORDER BY ORDINAL_POSITION";
+            } else {
+                return columns; // 不支持的数据库类型
+            }
+            
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, schema);
+                ps.setString(2, tableName);
+                log.debug("SQL参数: schema={}, tableName={}", schema, tableName);
+                try (ResultSet rs = ps.executeQuery()) {
+                    int count = 0;
+                    while (rs.next()) {
+                        count++;
+                        Map<String, Object> column = new HashMap<>();
+                        column.put("columnName", rs.getString("COLUMN_NAME"));
+                        column.put("typeName", rs.getString("DATA_TYPE"));
+                        
+                        // 处理列大小
+                        Object columnSize = rs.getObject("COLUMN_SIZE");
+                        if (columnSize == null) {
+                            columnSize = rs.getObject("DATA_LENGTH");
+                        }
+                        if (columnSize != null) {
+                            column.put("columnSize", columnSize instanceof Number ? 
+                                ((Number) columnSize).intValue() : Integer.parseInt(columnSize.toString()));
+                        }
+                        
+                        // 处理精度和小数位数
+                        Object precision = rs.getObject("DATA_PRECISION");
+                        if (precision != null) {
+                            column.put("decimalDigits", precision instanceof Number ? 
+                                ((Number) precision).intValue() : Integer.parseInt(precision.toString()));
+                        } else {
+                            Object scale = rs.getObject("DATA_SCALE");
+                            if (scale != null) {
+                                column.put("decimalDigits", scale instanceof Number ? 
+                                    ((Number) scale).intValue() : Integer.parseInt(scale.toString()));
+                            }
+                        }
+                        
+                        // 处理可空性
+                        String nullable = rs.getString("IS_NULLABLE");
+                        if (nullable != null) {
+                            column.put("nullable", "YES".equalsIgnoreCase(nullable) ? 1 : 0);
+                        } else {
+                            String nullableStr = rs.getString("NULLABLE");
+                            if (nullableStr != null) {
+                                column.put("nullable", "Y".equalsIgnoreCase(nullableStr) ? 1 : 0);
+                            }
+                        }
+                        
+                        // 处理默认值
+                        String columnDef = rs.getString("DATA_DEFAULT");
+                        if (columnDef == null) {
+                            columnDef = rs.getString("COLUMN_DEFAULT");
+                        }
+                        column.put("columnDef", columnDef);
+                        
+                        // 处理备注
+                        String remarks = rs.getString("REMARKS");
+                        if (remarks == null) {
+                            remarks = rs.getString("COLUMN_COMMENT");
+                        }
+                        column.put("remarks", remarks);
+                        
+                        columns.add(column);
+                    }
+                    log.debug("SQL查询返回 {} 行数据", count);
+                }
+            }
+            
+            log.info("通过SQL查询获取到 {} 个字段: tableName={}, schema={}", 
+                columns.size(), tableName, schema);
+        } catch (SQLException e) {
+            log.error("通过SQL查询字段信息失败: tableName={}, schema={}, error={}", 
+                tableName, schema, e.getMessage(), e);
+        }
+        
+        return columns;
     }
 }
 
