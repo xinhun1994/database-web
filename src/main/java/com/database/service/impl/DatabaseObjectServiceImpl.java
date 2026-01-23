@@ -12,6 +12,7 @@ import org.apache.poi.xssf.streaming.SXSSFWorkbook;
 import org.springframework.stereotype.Service;
 
 import java.io.OutputStream;
+import java.math.BigDecimal;
 import java.sql.*;
 import java.util.*;
 
@@ -335,28 +336,62 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
             Connection conn = connectionManager.getConnection(connectionId, 
                 convertToDTO(config), dbType);
             
-            String sql;
-            if (dbType == DatabaseType.ORACLE) {
-                sql = "SELECT SYNONYM_NAME, TABLE_OWNER, TABLE_NAME FROM ALL_SYNONYMS WHERE OWNER = ?";
-            } else {
-                sql = "SELECT SYNONYM_NAME, TABLE_OWNER, TABLE_NAME FROM DBA_SYNONYMS WHERE OWNER = ?";
-            }
-            
             List<Map<String, Object>> synonyms = new ArrayList<>();
             String schemaPattern = schema != null ? schema : config.getSchema();
             
-            try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                ps.setString(1, schemaPattern);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        Map<String, Object> synonym = new HashMap<>();
-                        synonym.put("synonymName", rs.getString("SYNONYM_NAME"));
-                        synonym.put("tableOwner", rs.getString("TABLE_OWNER"));
-                        synonym.put("tableName", rs.getString("TABLE_NAME"));
-                        synonyms.add(synonym);
+            // 优先使用 ALL_SYNONYMS（普通用户可访问），如果失败则尝试 DBA_SYNONYMS（需要DBA权限）
+            String[] sqlOptions;
+            if (dbType == DatabaseType.ORACLE) {
+                sqlOptions = new String[]{
+                    "SELECT SYNONYM_NAME, TABLE_OWNER, TABLE_NAME FROM ALL_SYNONYMS WHERE OWNER = ?",
+                    "SELECT SYNONYM_NAME, TABLE_OWNER, TABLE_NAME FROM DBA_SYNONYMS WHERE OWNER = ?"
+                };
+            } else {
+                // 达梦数据库：优先使用 ALL_SYNONYMS，避免权限问题
+                sqlOptions = new String[]{
+                    "SELECT SYNONYM_NAME, TABLE_OWNER, TABLE_NAME FROM ALL_SYNONYMS WHERE OWNER = ?",
+                    "SELECT SYNONYM_NAME, TABLE_OWNER, TABLE_NAME FROM DBA_SYNONYMS WHERE OWNER = ?"
+                };
+            }
+            
+            SQLException lastException = null;
+            for (String sql : sqlOptions) {
+                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                    ps.setString(1, schemaPattern);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            Map<String, Object> synonym = new HashMap<>();
+                            synonym.put("synonymName", rs.getString("SYNONYM_NAME"));
+                            synonym.put("tableOwner", rs.getString("TABLE_OWNER"));
+                            synonym.put("tableName", rs.getString("TABLE_NAME"));
+                            synonyms.add(synonym);
+                        }
+                        // 成功执行，返回结果
+                        return synonyms;
+                    }
+                } catch (SQLException e) {
+                    lastException = e;
+                    // 如果是权限错误，尝试下一个SQL选项
+                    String errorMsg = e.getMessage();
+                    if (errorMsg != null && (errorMsg.contains("No select privilege") 
+                            || errorMsg.contains("insufficient privileges")
+                            || errorMsg.contains("权限不足")
+                            || errorMsg.contains("ORA-00942"))) {
+                        log.warn("使用 {} 查询同义词失败（权限不足），尝试其他视图: {}", sql, e.getMessage());
+                        synonyms.clear(); // 清空之前的结果
+                        continue; // 尝试下一个SQL选项
+                    } else {
+                        // 其他错误，直接抛出
+                        throw e;
                     }
                 }
             }
+            
+            // 所有SQL选项都失败了
+            if (lastException != null) {
+                throw lastException;
+            }
+            
             return synonyms;
         } catch (SQLException e) {
             log.error("获取同义词列表失败", e);
@@ -467,6 +502,75 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
         } catch (SQLException e) {
             log.error("获取触发器列表失败", e);
             throw new RuntimeException("获取触发器列表失败: " + e.getMessage());
+        }
+    }
+    
+    @Override
+    public List<Map<String, Object>> getSequences(Long connectionId, String schema) {
+        ConnectionConfig config = repository.findById(connectionId)
+                .orElseThrow(() -> new RuntimeException("连接配置不存在"));
+        
+        DatabaseType dbType = DatabaseType.fromCode(config.getDatabaseType());
+        
+        // Oracle、DM、GaussDB支持序列，MySQL不支持
+        if (dbType == DatabaseType.MYSQL) {
+            return Collections.emptyList();
+        }
+        
+        try {
+            Connection conn = connectionManager.getConnection(connectionId, 
+                convertToDTO(config), dbType);
+            
+            String sql;
+            String schemaPattern = schema != null ? schema : config.getSchema();
+            
+            List<Map<String, Object>> sequences = new ArrayList<>();
+            
+            if (dbType == DatabaseType.ORACLE) {
+                sql = "SELECT SEQUENCE_NAME, MIN_VALUE, MAX_VALUE, INCREMENT_BY, CYCLE_FLAG, ORDER_FLAG, CACHE_SIZE, LAST_NUMBER " +
+                      "FROM ALL_SEQUENCES WHERE SEQUENCE_OWNER = ? ORDER BY SEQUENCE_NAME";
+            } else if (dbType == DatabaseType.DM) {
+                sql = "SELECT SEQUENCE_NAME, MIN_VALUE, MAX_VALUE, INCREMENT_BY, CYCLE_FLAG, ORDER_FLAG, CACHE_SIZE, LAST_NUMBER " +
+                      "FROM DBA_SEQUENCES WHERE SEQUENCE_OWNER = ? ORDER BY SEQUENCE_NAME";
+            } else if (dbType == DatabaseType.GAUSSDB) {
+                sql = "SELECT sequence_name, min_value, max_value, increment, cycle, cache_size, last_value " +
+                      "FROM information_schema.sequences WHERE sequence_schema = ? ORDER BY sequence_name";
+            } else {
+                return Collections.emptyList();
+            }
+            
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, schemaPattern);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        Map<String, Object> sequence = new HashMap<>();
+                        if (dbType == DatabaseType.GAUSSDB) {
+                            sequence.put("sequenceName", rs.getString("sequence_name"));
+                            sequence.put("minValue", rs.getBigDecimal("min_value"));
+                            sequence.put("maxValue", rs.getBigDecimal("max_value"));
+                            sequence.put("incrementBy", rs.getBigDecimal("increment"));
+                            sequence.put("cycleFlag", rs.getString("cycle"));
+                            sequence.put("cacheSize", rs.getBigDecimal("cache_size"));
+                            sequence.put("lastNumber", rs.getBigDecimal("last_value"));
+                        } else {
+                            sequence.put("sequenceName", rs.getString("SEQUENCE_NAME"));
+                            sequence.put("minValue", rs.getBigDecimal("MIN_VALUE"));
+                            sequence.put("maxValue", rs.getBigDecimal("MAX_VALUE"));
+                            sequence.put("incrementBy", rs.getBigDecimal("INCREMENT_BY"));
+                            sequence.put("cycleFlag", rs.getString("CYCLE_FLAG"));
+                            sequence.put("orderFlag", rs.getString("ORDER_FLAG"));
+                            sequence.put("cacheSize", rs.getBigDecimal("CACHE_SIZE"));
+                            sequence.put("lastNumber", rs.getBigDecimal("LAST_NUMBER"));
+                        }
+                        sequence.put("schema", schemaPattern);
+                        sequences.add(sequence);
+                    }
+                }
+            }
+            return sequences;
+        } catch (SQLException e) {
+            log.error("获取序列列表失败", e);
+            throw new RuntimeException("获取序列列表失败: " + e.getMessage());
         }
     }
     
@@ -875,6 +979,8 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                     return generateTriggerDdl(conn, dbType, schemaPattern, objectName);
                 case "synonym":
                     return generateSynonymDdl(conn, dbType, schemaPattern, objectName);
+                case "sequence":
+                    return generateSequenceDdl(conn, dbType, schemaPattern, objectName);
                 default:
                     throw new RuntimeException("不支持的对象类型: " + objectType);
             }
@@ -1297,6 +1403,113 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
         return "-- 同义词不存在或无法获取同义词定义";
     }
     
+    private String generateSequenceDdl(Connection conn, DatabaseType dbType, String schema, String sequenceName) throws SQLException {
+        if (dbType == DatabaseType.MYSQL) {
+            return "-- MySQL不支持序列";
+        }
+        
+        String sql;
+        if (dbType == DatabaseType.ORACLE) {
+            sql = "SELECT MIN_VALUE, MAX_VALUE, INCREMENT_BY, CYCLE_FLAG, ORDER_FLAG, CACHE_SIZE, LAST_NUMBER " +
+                  "FROM ALL_SEQUENCES WHERE SEQUENCE_OWNER = ? AND SEQUENCE_NAME = ?";
+        } else if (dbType == DatabaseType.DM) {
+            sql = "SELECT MIN_VALUE, MAX_VALUE, INCREMENT_BY, CYCLE_FLAG, ORDER_FLAG, CACHE_SIZE, LAST_NUMBER " +
+                  "FROM DBA_SEQUENCES WHERE SEQUENCE_OWNER = ? AND SEQUENCE_NAME = ?";
+        } else if (dbType == DatabaseType.GAUSSDB) {
+            sql = "SELECT min_value, max_value, increment, cycle, cache_size, last_value " +
+                  "FROM information_schema.sequences WHERE sequence_schema = ? AND sequence_name = ?";
+        } else {
+            return "-- 不支持的数据库类型";
+        }
+        
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, schema);
+            ps.setString(2, sequenceName);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    StringBuilder ddl = new StringBuilder();
+                    ddl.append("CREATE SEQUENCE ");
+                    if (schema != null && !schema.isEmpty()) {
+                        ddl.append(quoteIdentifier(dbType, schema)).append(".");
+                    }
+                    ddl.append(quoteIdentifier(dbType, sequenceName));
+                    
+                    if (dbType == DatabaseType.GAUSSDB) {
+                        BigDecimal minValue = rs.getBigDecimal("min_value");
+                        BigDecimal maxValue = rs.getBigDecimal("max_value");
+                        BigDecimal increment = rs.getBigDecimal("increment");
+                        String cycle = rs.getString("cycle");
+                        BigDecimal cacheSize = rs.getBigDecimal("cache_size");
+                        BigDecimal lastValue = rs.getBigDecimal("last_value");
+                        
+                        if (minValue != null) {
+                            ddl.append("\n  MINVALUE ").append(minValue);
+                        }
+                        if (maxValue != null) {
+                            ddl.append("\n  MAXVALUE ").append(maxValue);
+                        }
+                        if (increment != null) {
+                            ddl.append("\n  INCREMENT BY ").append(increment);
+                        }
+                        if ("YES".equalsIgnoreCase(cycle)) {
+                            ddl.append("\n  CYCLE");
+                        } else {
+                            ddl.append("\n  NO CYCLE");
+                        }
+                        if (cacheSize != null && cacheSize.intValue() > 0) {
+                            ddl.append("\n  CACHE ").append(cacheSize);
+                        } else {
+                            ddl.append("\n  NO CACHE");
+                        }
+                        if (lastValue != null) {
+                            ddl.append("\n  START WITH ").append(lastValue);
+                        }
+                    } else {
+                        BigDecimal minValue = rs.getBigDecimal("MIN_VALUE");
+                        BigDecimal maxValue = rs.getBigDecimal("MAX_VALUE");
+                        BigDecimal incrementBy = rs.getBigDecimal("INCREMENT_BY");
+                        String cycleFlag = rs.getString("CYCLE_FLAG");
+                        String orderFlag = rs.getString("ORDER_FLAG");
+                        BigDecimal cacheSize = rs.getBigDecimal("CACHE_SIZE");
+                        BigDecimal lastNumber = rs.getBigDecimal("LAST_NUMBER");
+                        
+                        if (minValue != null) {
+                            ddl.append("\n  MINVALUE ").append(minValue);
+                        }
+                        if (maxValue != null) {
+                            ddl.append("\n  MAXVALUE ").append(maxValue);
+                        }
+                        if (incrementBy != null) {
+                            ddl.append("\n  INCREMENT BY ").append(incrementBy);
+                        }
+                        if ("Y".equalsIgnoreCase(cycleFlag)) {
+                            ddl.append("\n  CYCLE");
+                        } else {
+                            ddl.append("\n  NOCYCLE");
+                        }
+                        if ("Y".equalsIgnoreCase(orderFlag)) {
+                            ddl.append("\n  ORDER");
+                        } else {
+                            ddl.append("\n  NOORDER");
+                        }
+                        if (cacheSize != null && cacheSize.intValue() > 0) {
+                            ddl.append("\n  CACHE ").append(cacheSize);
+                        } else {
+                            ddl.append("\n  NOCACHE");
+                        }
+                        if (lastNumber != null) {
+                            ddl.append("\n  START WITH ").append(lastNumber);
+                        }
+                    }
+                    
+                    ddl.append(";");
+                    return ddl.toString();
+                }
+            }
+        }
+        return "-- 序列不存在或无法获取序列定义";
+    }
+    
     private String quoteIdentifier(DatabaseType dbType, String identifier) {
         if (identifier == null) return "";
         
@@ -1707,6 +1920,353 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
         }
         
         return columns;
+    }
+    
+    @Override
+    public void updateTableStructure(Long connectionId, String schema, com.database.dto.UpdateTableStructureRequest request) {
+        ConnectionConfig config = repository.findById(connectionId)
+                .orElseThrow(() -> new RuntimeException("连接配置不存在"));
+        
+        DatabaseType dbType = DatabaseType.fromCode(config.getDatabaseType());
+        String schemaPattern = schema != null ? schema : config.getSchema();
+        
+        try {
+            Connection conn = connectionManager.getConnection(connectionId, 
+                convertToDTO(config), dbType);
+            conn.setAutoCommit(false);
+            
+            try {
+                String tableName = request.getOriginalTableName();
+                String newTableName = request.getNewTableName();
+                
+                // 1. 修改表名（如果需要）
+                if (newTableName != null && !newTableName.trim().isEmpty() 
+                    && !newTableName.equals(tableName)) {
+                    String renameSql = generateRenameTableSql(dbType, schemaPattern, tableName, newTableName);
+                    try (Statement stmt = conn.createStatement()) {
+                        stmt.execute(renameSql);
+                        log.info("表名已修改: {} -> {}", tableName, newTableName);
+                        tableName = newTableName; // 更新当前表名
+                    }
+                }
+                
+                // 2. 获取原始列信息（用于比较）
+                Map<String, Object> originalStructure = getTableStructure(connectionId, schema, tableName);
+                @SuppressWarnings("unchecked")
+                List<Map<String, Object>> originalColumns = (List<Map<String, Object>>) originalStructure.get("columns");
+                Map<String, Map<String, Object>> originalColumnMap = new HashMap<>();
+                for (Map<String, Object> col : originalColumns) {
+                    originalColumnMap.put((String) col.get("columnName"), col);
+                }
+                
+                // 3. 处理列的修改、添加和删除
+                for (com.database.dto.UpdateTableStructureRequest.ColumnInfo newColumn : request.getColumns()) {
+                    String columnName = newColumn.getColumnName();
+                    String originalColumnName = newColumn.getOriginalColumnName();
+                    
+                    // 检查是否标记为删除
+                    if (Boolean.TRUE.equals(newColumn.getIsDeleted())) {
+                        // 删除列
+                        String dropSql = generateDropColumnSql(dbType, schemaPattern, tableName, columnName);
+                        try (Statement stmt = conn.createStatement()) {
+                            stmt.execute(dropSql);
+                            log.info("列已删除: {}.{}", tableName, columnName);
+                        }
+                        continue;
+                    }
+                    
+                    // 检查是否为新列
+                    if (Boolean.TRUE.equals(newColumn.getIsNew())) {
+                        // 添加新列
+                        String addSql = generateAddColumnSql(dbType, schemaPattern, tableName, newColumn);
+                        try (Statement stmt = conn.createStatement()) {
+                            stmt.execute(addSql);
+                            log.info("列已添加: {}.{}", tableName, columnName);
+                        }
+                    } else {
+                        // 修改现有列
+                        Map<String, Object> originalColumn = originalColumnMap.get(
+                            originalColumnName != null ? originalColumnName : columnName);
+                        
+                        if (originalColumn != null) {
+                            // 检查列名是否改变
+                            if (originalColumnName != null && !originalColumnName.equals(columnName)) {
+                                // 重命名列
+                                String renameSql = generateRenameColumnSql(dbType, schemaPattern, 
+                                    tableName, originalColumnName, columnName, newColumn);
+                                try (Statement stmt = conn.createStatement()) {
+                                    stmt.execute(renameSql);
+                                    log.info("列名已修改: {} -> {}", originalColumnName, columnName);
+                                }
+                            }
+                            
+                            // 检查列属性是否改变
+                            if (hasColumnChanged(originalColumn, newColumn)) {
+                                String modifySql = generateModifyColumnSql(dbType, schemaPattern, tableName, newColumn);
+                                try (Statement stmt = conn.createStatement()) {
+                                    stmt.execute(modifySql);
+                                    log.info("列属性已修改: {}.{}", tableName, columnName);
+                                }
+                            }
+                        }
+                    }
+                    
+                    // 更新列备注（如果支持）
+                    if (newColumn.getRemarks() != null) {
+                        String commentSql = generateColumnCommentSql(dbType, schemaPattern, tableName, 
+                            columnName, newColumn.getRemarks(), newColumn);
+                        if (commentSql != null) {
+                            try (Statement stmt = conn.createStatement()) {
+                                stmt.execute(commentSql);
+                                log.info("列备注已更新: {}.{}", tableName, columnName);
+                            } catch (SQLException e) {
+                                log.warn("更新列备注失败: {}", e.getMessage());
+                            }
+                        }
+                    }
+                }
+                
+                // 4. 处理主键修改
+                @SuppressWarnings("unchecked")
+                List<String> originalPrimaryKeys = (List<String>) originalStructure.get("primaryKeys");
+                List<String> newPrimaryKeys = request.getPrimaryKeys() != null ? request.getPrimaryKeys() : new ArrayList<>();
+                
+                if (!originalPrimaryKeys.equals(newPrimaryKeys)) {
+                    // 先删除原主键
+                    if (!originalPrimaryKeys.isEmpty()) {
+                        String dropPkSql = generateDropPrimaryKeySql(dbType, schemaPattern, tableName);
+                        try (Statement stmt = conn.createStatement()) {
+                            stmt.execute(dropPkSql);
+                            log.info("原主键已删除: {}", tableName);
+                        }
+                    }
+                    
+                    // 添加新主键
+                    if (!newPrimaryKeys.isEmpty()) {
+                        String addPkSql = generateAddPrimaryKeySql(dbType, schemaPattern, tableName, newPrimaryKeys);
+                        try (Statement stmt = conn.createStatement()) {
+                            stmt.execute(addPkSql);
+                            log.info("新主键已添加: {}", tableName);
+                        }
+                    }
+                }
+                
+                conn.commit();
+                log.info("表结构更新成功: connectionId={}, schema={}, tableName={}", 
+                    connectionId, schemaPattern, tableName);
+                    
+            } catch (SQLException e) {
+                conn.rollback();
+                throw new RuntimeException("更新表结构失败: " + e.getMessage(), e);
+            } finally {
+                conn.setAutoCommit(true);
+            }
+        } catch (SQLException e) {
+            log.error("更新表结构失败", e);
+            throw new RuntimeException("更新表结构失败: " + e.getMessage());
+        }
+    }
+    
+    private String generateRenameTableSql(DatabaseType dbType, String schema, String oldName, String newName) {
+        String schemaPrefix = schema != null && !schema.trim().isEmpty() 
+            ? quoteIdentifier(dbType, schema) + "." : "";
+        switch (dbType) {
+            case ORACLE:
+            case DM:
+                return String.format("ALTER TABLE %s%s RENAME TO %s", 
+                    schemaPrefix, quoteIdentifier(dbType, oldName), quoteIdentifier(dbType, newName));
+            case MYSQL:
+                return String.format("ALTER TABLE %s%s RENAME TO %s", 
+                    schemaPrefix, quoteIdentifier(dbType, oldName), quoteIdentifier(dbType, newName));
+            case GAUSSDB:
+                return String.format("ALTER TABLE %s%s RENAME TO %s", 
+                    schemaPrefix, quoteIdentifier(dbType, oldName), quoteIdentifier(dbType, newName));
+            default:
+                throw new RuntimeException("不支持的数据库类型: " + dbType);
+        }
+    }
+    
+    private String generateAddColumnSql(DatabaseType dbType, String schema, String tableName, 
+            com.database.dto.UpdateTableStructureRequest.ColumnInfo column) {
+        String schemaPrefix = schema != null && !schema.trim().isEmpty() 
+            ? quoteIdentifier(dbType, schema) + "." : "";
+        String columnDef = buildColumnDefinition(dbType, column);
+        return String.format("ALTER TABLE %s%s ADD %s %s", 
+            schemaPrefix, quoteIdentifier(dbType, tableName), 
+            quoteIdentifier(dbType, column.getColumnName()), columnDef);
+    }
+    
+    private String generateModifyColumnSql(DatabaseType dbType, String schema, String tableName, 
+            com.database.dto.UpdateTableStructureRequest.ColumnInfo column) {
+        String schemaPrefix = schema != null && !schema.trim().isEmpty() 
+            ? quoteIdentifier(dbType, schema) + "." : "";
+        String columnDef = buildColumnDefinition(dbType, column);
+        switch (dbType) {
+            case ORACLE:
+            case DM:
+                return String.format("ALTER TABLE %s%s MODIFY %s %s", 
+                    schemaPrefix, quoteIdentifier(dbType, tableName), 
+                    quoteIdentifier(dbType, column.getColumnName()), columnDef);
+            case MYSQL:
+                return String.format("ALTER TABLE %s%s MODIFY COLUMN %s %s", 
+                    schemaPrefix, quoteIdentifier(dbType, tableName), 
+                    quoteIdentifier(dbType, column.getColumnName()), columnDef);
+            case GAUSSDB:
+                return String.format("ALTER TABLE %s%s ALTER COLUMN %s TYPE %s", 
+                    schemaPrefix, quoteIdentifier(dbType, tableName), 
+                    quoteIdentifier(dbType, column.getColumnName()), columnDef);
+            default:
+                throw new RuntimeException("不支持的数据库类型: " + dbType);
+        }
+    }
+    
+    private String generateRenameColumnSql(DatabaseType dbType, String schema, String tableName, 
+            String oldName, String newName, com.database.dto.UpdateTableStructureRequest.ColumnInfo column) {
+        String schemaPrefix = schema != null && !schema.trim().isEmpty() 
+            ? quoteIdentifier(dbType, schema) + "." : "";
+        switch (dbType) {
+            case ORACLE:
+            case DM:
+                return String.format("ALTER TABLE %s%s RENAME COLUMN %s TO %s", 
+                    schemaPrefix, quoteIdentifier(dbType, tableName), 
+                    quoteIdentifier(dbType, oldName), quoteIdentifier(dbType, newName));
+            case MYSQL:
+                // MySQL的CHANGE COLUMN需要完整的列定义
+                String columnDef = buildColumnDefinition(dbType, column);
+                return String.format("ALTER TABLE %s%s CHANGE COLUMN %s %s %s", 
+                    schemaPrefix, quoteIdentifier(dbType, tableName), 
+                    quoteIdentifier(dbType, oldName), quoteIdentifier(dbType, newName), columnDef);
+            case GAUSSDB:
+                return String.format("ALTER TABLE %s%s RENAME COLUMN %s TO %s", 
+                    schemaPrefix, quoteIdentifier(dbType, tableName), 
+                    quoteIdentifier(dbType, oldName), quoteIdentifier(dbType, newName));
+            default:
+                throw new RuntimeException("不支持的数据库类型: " + dbType);
+        }
+    }
+    
+    private String generateDropColumnSql(DatabaseType dbType, String schema, String tableName, String columnName) {
+        String schemaPrefix = schema != null && !schema.trim().isEmpty() 
+            ? quoteIdentifier(dbType, schema) + "." : "";
+        switch (dbType) {
+            case ORACLE:
+            case DM:
+            case GAUSSDB:
+                return String.format("ALTER TABLE %s%s DROP COLUMN %s", 
+                    schemaPrefix, quoteIdentifier(dbType, tableName), quoteIdentifier(dbType, columnName));
+            case MYSQL:
+                return String.format("ALTER TABLE %s%s DROP COLUMN %s", 
+                    schemaPrefix, quoteIdentifier(dbType, tableName), quoteIdentifier(dbType, columnName));
+            default:
+                throw new RuntimeException("不支持的数据库类型: " + dbType);
+        }
+    }
+    
+    private String generateDropPrimaryKeySql(DatabaseType dbType, String schema, String tableName) {
+        String schemaPrefix = schema != null && !schema.trim().isEmpty() 
+            ? quoteIdentifier(dbType, schema) + "." : "";
+        switch (dbType) {
+            case ORACLE:
+            case DM:
+                return String.format("ALTER TABLE %s%s DROP PRIMARY KEY", 
+                    schemaPrefix, quoteIdentifier(dbType, tableName));
+            case MYSQL:
+                return String.format("ALTER TABLE %s%s DROP PRIMARY KEY", 
+                    schemaPrefix, quoteIdentifier(dbType, tableName));
+            case GAUSSDB:
+                return String.format("ALTER TABLE %s%s DROP CONSTRAINT %s_pkey", 
+                    schemaPrefix, quoteIdentifier(dbType, tableName), tableName);
+            default:
+                throw new RuntimeException("不支持的数据库类型: " + dbType);
+        }
+    }
+    
+    private String generateAddPrimaryKeySql(DatabaseType dbType, String schema, String tableName, List<String> primaryKeys) {
+        String schemaPrefix = schema != null && !schema.trim().isEmpty() 
+            ? quoteIdentifier(dbType, schema) + "." : "";
+        StringBuilder pkColumns = new StringBuilder();
+        for (int i = 0; i < primaryKeys.size(); i++) {
+            if (i > 0) pkColumns.append(", ");
+            pkColumns.append(quoteIdentifier(dbType, primaryKeys.get(i)));
+        }
+        return String.format("ALTER TABLE %s%s ADD PRIMARY KEY (%s)", 
+            schemaPrefix, quoteIdentifier(dbType, tableName), pkColumns.toString());
+    }
+    
+    private String generateColumnCommentSql(DatabaseType dbType, String schema, String tableName, 
+            String columnName, String comment, com.database.dto.UpdateTableStructureRequest.ColumnInfo column) {
+        String schemaPrefix = schema != null && !schema.trim().isEmpty() 
+            ? quoteIdentifier(dbType, schema) + "." : "";
+        switch (dbType) {
+            case ORACLE:
+            case DM:
+                return String.format("COMMENT ON COLUMN %s%s.%s IS '%s'", 
+                    schemaPrefix, quoteIdentifier(dbType, tableName), 
+                    quoteIdentifier(dbType, columnName), comment.replace("'", "''"));
+            case MYSQL:
+                // MySQL需要完整的列定义来更新COMMENT
+                String columnDef = buildColumnDefinition(dbType, column);
+                return String.format("ALTER TABLE %s%s MODIFY COLUMN %s %s COMMENT '%s'", 
+                    schemaPrefix, quoteIdentifier(dbType, tableName), 
+                    quoteIdentifier(dbType, columnName), columnDef, comment.replace("'", "''"));
+            case GAUSSDB:
+                return String.format("COMMENT ON COLUMN %s%s.%s IS '%s'", 
+                    schemaPrefix, quoteIdentifier(dbType, tableName), 
+                    quoteIdentifier(dbType, columnName), comment.replace("'", "''"));
+            default:
+                return null;
+        }
+    }
+    
+    private String buildColumnDefinition(DatabaseType dbType, com.database.dto.UpdateTableStructureRequest.ColumnInfo column) {
+        StringBuilder def = new StringBuilder();
+        String typeName = column.getTypeName() != null ? column.getTypeName().toUpperCase() : "VARCHAR";
+        Integer columnSize = column.getColumnSize();
+        Integer decimalDigits = column.getDecimalDigits();
+        
+        // 构建类型定义
+        if (typeName.contains("CHAR") || typeName.contains("VARCHAR") || typeName.contains("TEXT")) {
+            if (columnSize != null && columnSize > 0) {
+                def.append(typeName).append("(").append(columnSize).append(")");
+            } else {
+                def.append(typeName);
+            }
+        } else if (typeName.contains("NUMBER") || typeName.contains("DECIMAL") || typeName.contains("NUMERIC")) {
+            if (columnSize != null && columnSize > 0) {
+                if (decimalDigits != null && decimalDigits > 0) {
+                    def.append(typeName).append("(").append(columnSize).append(",").append(decimalDigits).append(")");
+                } else {
+                    def.append(typeName).append("(").append(columnSize).append(")");
+                }
+            } else {
+                def.append(typeName);
+            }
+        } else {
+            def.append(typeName);
+        }
+        
+        // 添加可空约束
+        if (column.getNullable() != null && column.getNullable() == 0) {
+            def.append(" NOT NULL");
+        }
+        
+        // 添加默认值
+        if (column.getColumnDef() != null && !column.getColumnDef().trim().isEmpty()) {
+            def.append(" DEFAULT ").append(column.getColumnDef());
+        }
+        
+        return def.toString();
+    }
+    
+    private boolean hasColumnChanged(Map<String, Object> original, com.database.dto.UpdateTableStructureRequest.ColumnInfo newColumn) {
+        if (!original.get("typeName").equals(newColumn.getTypeName())) return true;
+        if (!original.get("columnSize").equals(newColumn.getColumnSize())) return true;
+        if (!original.get("decimalDigits").equals(newColumn.getDecimalDigits())) return true;
+        if (!original.get("nullable").equals(newColumn.getNullable())) return true;
+        String origDef = original.get("columnDef") != null ? original.get("columnDef").toString() : "";
+        String newDef = newColumn.getColumnDef() != null ? newColumn.getColumnDef() : "";
+        if (!origDef.equals(newDef)) return true;
+        return false;
     }
 }
 

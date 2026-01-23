@@ -78,6 +78,10 @@ export interface ColumnInfo {
   nullable: number;
   remarks?: string;
   columnDef?: string;
+  // 编辑表结构时使用的属性
+  isNew?: boolean; // 是否为新添加的列
+  isDeleted?: boolean; // 是否已删除的列
+  originalColumnName?: string; // 原始列名（用于重命名）
 }
 
 export interface Result<T = any> {

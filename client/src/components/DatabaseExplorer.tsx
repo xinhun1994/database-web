@@ -12,22 +12,28 @@ import {
   Tag,
   Descriptions,
   Progress,
+  Switch,
+  Form,
+  Popconfirm,
 } from 'antd';
-import { DatabaseOutlined, SearchOutlined, CopyOutlined, FileTextOutlined, DownloadOutlined } from '@ant-design/icons';
+import { DatabaseOutlined, SearchOutlined, CopyOutlined, FileTextOutlined, DownloadOutlined, EditOutlined, PlayCircleOutlined, PlusOutlined, DeleteOutlined } from '@ant-design/icons';
 import api from '../utils/api';
 import { copyToClipboard } from '../utils/copyToClipboard';
 import { ConnectionConfig, DatabaseObject, TableStructure, TableExportRequest, TableExportInfo, TableExportProgressMessage } from '../types';
+import { useAuth } from '../contexts/AuthContext';
 
 // 定义不同数据库类型支持的对象类型
 const SUPPORTED_OBJECTS: Record<string, string[]> = {
-  oracle: ['tables', 'views', 'indexes', 'synonyms', 'procedures', 'triggers'],
+  oracle: ['tables', 'views', 'indexes', 'synonyms', 'procedures', 'triggers', 'sequences'],
   mysql: ['tables', 'views', 'indexes', 'procedures', 'triggers'],
-  dm: ['tables', 'views', 'indexes', 'synonyms', 'procedures', 'triggers'],
-  gaussdb: ['tables', 'views', 'indexes', 'procedures', 'triggers'],
+  dm: ['tables', 'views', 'indexes', 'synonyms', 'procedures', 'triggers', 'sequences'],
+  gaussdb: ['tables', 'views', 'indexes', 'procedures', 'triggers', 'sequences'],
   redis: [], // Redis 不支持传统关系型数据库对象
 };
 
 const DatabaseExplorer: React.FC = () => {
+  const { hasAnyRole } = useAuth();
+  const canExecuteUpdate = hasAnyRole(['ADMIN', 'EXECUTE']);
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
   const [selectedConnectionId, setSelectedConnectionId] = useState<number | undefined>();
   const [selectedConnection, setSelectedConnection] = useState<ConnectionConfig | null>(null);
@@ -40,15 +46,23 @@ const DatabaseExplorer: React.FC = () => {
   const [synonyms, setSynonyms] = useState<DatabaseObject[]>([]);
   const [procedures, setProcedures] = useState<DatabaseObject[]>([]);
   const [triggers, setTriggers] = useState<DatabaseObject[]>([]);
+  const [sequences, setSequences] = useState<DatabaseObject[]>([]);
   const [tableStructure, setTableStructure] = useState<TableStructure | null>(null);
   const [loading, setLoading] = useState(false);
   const [searchTexts, setSearchTexts] = useState<Record<string, string>>({});
   const [ddlModalVisible, setDdlModalVisible] = useState(false);
   const [ddlContent, setDdlContent] = useState('');
   const [ddlLoading, setDdlLoading] = useState(false);
+  const [ddlEditable, setDdlEditable] = useState(false);
+  const [editedDdlContent, setEditedDdlContent] = useState('');
+  const [executingDdl, setExecutingDdl] = useState(false);
   const [selectedTableRows, setSelectedTableRows] = useState<React.Key[]>([]);
   const [exportProgressVisible, setExportProgressVisible] = useState(false);
   const [exportProgress, setExportProgress] = useState({ current: 0, total: 0, percentage: 0, currentTable: '' });
+  const [editTableModalVisible, setEditTableModalVisible] = useState(false);
+  const [editingTableStructure, setEditingTableStructure] = useState<TableStructure | null>(null);
+  const [editingTableName, setEditingTableName] = useState<string>('');
+  const [savingTableStructure, setSavingTableStructure] = useState(false);
 
   useEffect(() => {
     loadConnections();
@@ -83,6 +97,7 @@ const DatabaseExplorer: React.FC = () => {
       setSynonyms([]);
       setProcedures([]);
       setTriggers([]);
+      setSequences([]);
       return;
     }
     
@@ -117,6 +132,10 @@ const DatabaseExplorer: React.FC = () => {
         requests.push(api.get(`/object/${selectedConnectionId}/triggers`, { params }));
         objectKeys.push('triggers');
       }
+      if (supportedObjects.includes('sequences')) {
+        requests.push(api.get(`/object/${selectedConnectionId}/sequences`, { params }));
+        objectKeys.push('sequences');
+      }
       
       const results = await Promise.all(requests);
       
@@ -127,6 +146,7 @@ const DatabaseExplorer: React.FC = () => {
       setSynonyms([]);
       setProcedures([]);
       setTriggers([]);
+      setSequences([]);
       
       // 根据返回结果设置对应的数据
       let resultIndex = 0;
@@ -150,6 +170,9 @@ const DatabaseExplorer: React.FC = () => {
             break;
           case 'triggers':
             setTriggers(result.data || []);
+            break;
+          case 'sequences':
+            setSequences(result.data || []);
             break;
         }
       });
@@ -216,23 +239,188 @@ const DatabaseExplorer: React.FC = () => {
     }
   };
 
+  const handleSaveTableStructure = async () => {
+    if (!selectedConnectionId || !editingTableStructure || !tableStructure) return;
+    
+    // 验证必填字段
+    for (const col of editingTableStructure.columns) {
+      if (!col.columnName || col.columnName.trim() === '') {
+        message.error('列名不能为空');
+        return;
+      }
+    }
+    
+    setSavingTableStructure(true);
+    try {
+      const params = schema ? { schema } : {};
+      
+      // 准备列数据，标记变更
+      const originalColumnMap = new Map<string, any>();
+      tableStructure.columns.forEach(col => {
+        originalColumnMap.set(col.columnName, col);
+      });
+      
+      const columnsToSend = editingTableStructure.columns.map(col => {
+        const originalCol = originalColumnMap.get(col.columnName);
+        const isNew = col.isNew === true;
+        const isDeleted = false; // 删除的列已经不在列表中了
+        const originalColumnName = originalCol && originalCol.columnName !== col.columnName 
+          ? originalCol.columnName : undefined;
+        
+        return {
+          columnName: col.columnName,
+          dataType: col.dataType,
+          typeName: col.typeName,
+          columnSize: col.columnSize,
+          decimalDigits: col.decimalDigits,
+          nullable: col.nullable,
+          columnDef: col.columnDef || null,
+          remarks: col.remarks || null,
+          isNew: isNew,
+          isDeleted: isDeleted,
+          originalColumnName: originalColumnName,
+        };
+      });
+      
+      // 找出被删除的列
+      const currentColumnNames = new Set(editingTableStructure.columns.map(c => c.columnName));
+      const deletedColumns = tableStructure.columns
+        .filter(col => !currentColumnNames.has(col.columnName))
+        .map(col => ({
+          columnName: col.columnName,
+          dataType: col.dataType,
+          typeName: col.typeName,
+          columnSize: col.columnSize,
+          decimalDigits: col.decimalDigits,
+          nullable: col.nullable,
+          columnDef: col.columnDef || null,
+          remarks: col.remarks || null,
+          isNew: false,
+          isDeleted: true,
+          originalColumnName: col.columnName,
+        }));
+      
+      const allColumns = [...columnsToSend, ...deletedColumns];
+      
+      await api.post(`/object/${selectedConnectionId}/update-table-structure`, {
+        originalTableName: tableStructure.tableName,
+        newTableName: editingTableName !== tableStructure.tableName ? editingTableName : null,
+        columns: allColumns,
+        primaryKeys: editingTableStructure.primaryKeys || [],
+      }, { params });
+      
+      message.success('表结构更新成功');
+      setEditTableModalVisible(false);
+      setEditingTableStructure(null);
+      setEditingTableName('');
+      // 重新加载表结构
+      const tableNameToLoad = editingTableName && editingTableName !== tableStructure.tableName 
+        ? editingTableName 
+        : tableStructure.tableName;
+      await loadTableStructure(tableNameToLoad);
+      // 重新加载表列表
+      await loadObjects();
+    } catch (error: any) {
+      message.error('更新表结构失败: ' + (error.response?.data?.message || error.message));
+    } finally {
+      setSavingTableStructure(false);
+    }
+  };
+
+  const handleAddColumn = () => {
+    if (!editingTableStructure) return;
+    const newColumn = {
+      columnName: '',
+      dataType: 12, // VARCHAR
+      typeName: 'VARCHAR',
+      columnSize: 255,
+      decimalDigits: 0,
+      nullable: 1,
+      remarks: '',
+      columnDef: '',
+      isNew: true, // 标记为新列
+    };
+    setEditingTableStructure({
+      ...editingTableStructure,
+      columns: [...editingTableStructure.columns, newColumn],
+    });
+  };
+
+  const handleDeleteColumn = (index: number) => {
+    if (!editingTableStructure) return;
+    const newColumns = editingTableStructure.columns.filter((_, i) => i !== index);
+    // 同时从主键中移除
+    const deletedColumnName = editingTableStructure.columns[index].columnName;
+    const newPrimaryKeys = editingTableStructure.primaryKeys.filter(pk => pk !== deletedColumnName);
+    setEditingTableStructure({
+      ...editingTableStructure,
+      columns: newColumns,
+      primaryKeys: newPrimaryKeys,
+    });
+  };
+
+  const handleColumnChange = (index: number, field: string, value: any) => {
+    if (!editingTableStructure) return;
+    const newColumns = [...editingTableStructure.columns];
+    newColumns[index] = { ...newColumns[index], [field]: value };
+    setEditingTableStructure({
+      ...editingTableStructure,
+      columns: newColumns,
+    });
+  };
+
   // 生成DDL
   const generateDdl = async (objectType: string, objectName: string) => {
     if (!selectedConnectionId) return;
     setDdlLoading(true);
     setDdlModalVisible(true);
+    setDdlEditable(false);
     try {
       const params: any = { objectType, objectName };
       if (schema) {
         params.schema = schema;
       }
       const result = await api.get(`/object/${selectedConnectionId}/ddl`, { params });
-      setDdlContent(result.data || '');
+      const content = result.data || '';
+      setDdlContent(content);
+      setEditedDdlContent(content);
     } catch (error: any) {
       message.error('生成DDL失败: ' + error.message);
-      setDdlContent('生成DDL失败: ' + error.message);
+      const errorContent = '生成DDL失败: ' + error.message;
+      setDdlContent(errorContent);
+      setEditedDdlContent(errorContent);
     } finally {
       setDdlLoading(false);
+    }
+  };
+
+  // 执行DDL
+  const executeDdl = async () => {
+    if (!selectedConnectionId) {
+      message.warning('请先选择连接');
+      return;
+    }
+
+    const sqlToExecute = ddlEditable ? editedDdlContent : ddlContent;
+    if (!sqlToExecute || !sqlToExecute.trim()) {
+      message.warning('DDL内容为空');
+      return;
+    }
+
+    setExecutingDdl(true);
+    try {
+      await api.post('/query/execute-update', {
+        connectionId: selectedConnectionId,
+        sql: sqlToExecute,
+      });
+      message.success('DDL执行成功');
+      setDdlModalVisible(false);
+      // 刷新对象列表
+      loadObjects();
+    } catch (error: any) {
+      message.error('DDL执行失败: ' + (error.response?.data?.message || error.message || '未知错误'));
+    } finally {
+      setExecutingDdl(false);
     }
   };
 
@@ -641,6 +829,32 @@ const DatabaseExplorer: React.FC = () => {
     },
   ];
 
+  const sequenceColumns = [
+    { title: '序列名', dataIndex: 'sequenceName', key: 'sequenceName' },
+    { title: 'Schema', dataIndex: 'schema', key: 'schema' },
+    { title: '最小值', dataIndex: 'minValue', key: 'minValue' },
+    { title: '最大值', dataIndex: 'maxValue', key: 'maxValue' },
+    { title: '增量', dataIndex: 'incrementBy', key: 'incrementBy' },
+    { title: '是否循环', dataIndex: 'cycleFlag', key: 'cycleFlag', render: (v: string) => v === 'Y' || v === 'YES' ? '是' : '否' },
+    { title: '缓存大小', dataIndex: 'cacheSize', key: 'cacheSize' },
+    { title: '当前值', dataIndex: 'lastNumber', key: 'lastNumber' },
+    {
+      title: '操作',
+      key: 'action',
+      width: 120,
+      render: (_: any, record: DatabaseObject) => (
+        <Button
+          type="link"
+          size="small"
+          icon={<FileTextOutlined />}
+          onClick={() => generateDdl('sequence', record.sequenceName || '')}
+        >
+          DDL
+        </Button>
+      ),
+    },
+  ];
+
   const structureColumns = [
     { title: '列名', dataIndex: 'columnName', key: 'columnName' },
     { title: '数据类型', dataIndex: 'typeName', key: 'typeName' },
@@ -675,6 +889,10 @@ const DatabaseExplorer: React.FC = () => {
   const filteredTriggers = useMemo(() => 
     filterObjects(triggers, searchTexts['triggers'] || '', ['triggerName', 'tableName', 'triggerType', 'status']),
     [triggers, searchTexts['triggers']]
+  );
+  const filteredSequences = useMemo(() => 
+    filterObjects(sequences, searchTexts['sequences'] || '', ['sequenceName', 'schema']),
+    [sequences, searchTexts['sequences']]
   );
 
   // 根据数据库类型动态生成标签页
@@ -870,6 +1088,31 @@ const DatabaseExplorer: React.FC = () => {
       });
     }
     
+    if (supportedObjects.includes('sequences')) {
+      items.push({
+        key: 'sequences',
+        label: '序列',
+        children: (
+          <div>
+            <Input
+              placeholder="搜索序列名或Schema"
+              prefix={<SearchOutlined />}
+              value={searchTexts['sequences'] || ''}
+              onChange={(e) => setSearchTexts({ ...searchTexts, sequences: e.target.value })}
+              style={{ marginBottom: 16 }}
+              allowClear
+            />
+            <Table
+              columns={sequenceColumns}
+              dataSource={filteredSequences}
+              rowKey="sequenceName"
+              loading={loading}
+            />
+          </div>
+        ),
+      });
+    }
+    
     return items;
   };
 
@@ -928,7 +1171,24 @@ const DatabaseExplorer: React.FC = () => {
           </Card>
 
           {tableStructure && selectedConnection?.databaseType !== 'redis' && (
-            <Card title={`表结构: ${tableStructure.tableName}`}>
+            <Card 
+              title={`表结构: ${tableStructure.tableName}`}
+              extra={
+                canExecuteUpdate ? (
+                  <Button
+                    type="primary"
+                    icon={<EditOutlined />}
+                    onClick={() => {
+                      setEditingTableStructure(JSON.parse(JSON.stringify(tableStructure)));
+                      setEditingTableName(tableStructure.tableName);
+                      setEditTableModalVisible(true);
+                    }}
+                  >
+                    编辑表结构
+                  </Button>
+                ) : null
+              }
+            >
               <Tabs
                 items={[
                   {
@@ -1136,20 +1396,98 @@ const DatabaseExplorer: React.FC = () => {
       <Modal
         title="DDL 脚本"
         open={ddlModalVisible}
-        onCancel={() => setDdlModalVisible(false)}
-        width={800}
+        onCancel={() => {
+          setDdlModalVisible(false);
+          setDdlEditable(false);
+          setEditedDdlContent('');
+        }}
+        width={900}
         footer={[
-          <Button key="copy" icon={<CopyOutlined />} onClick={copyDdl}>
-            复制
-          </Button>,
-          <Button key="close" onClick={() => setDdlModalVisible(false)}>
-            关闭
-          </Button>,
+          <Space key="footer" style={{ width: '100%', justifyContent: 'space-between' }}>
+            <Space>
+              {canExecuteUpdate && (
+                <Switch
+                  checked={ddlEditable}
+                  onChange={(checked) => {
+                    setDdlEditable(checked);
+                    if (checked) {
+                      setEditedDdlContent(ddlContent);
+                    } else {
+                      setEditedDdlContent('');
+                    }
+                  }}
+                  checkedChildren="编辑模式"
+                  unCheckedChildren="查看模式"
+                />
+              )}
+            </Space>
+            <Space>
+              <Button key="copy" icon={<CopyOutlined />} onClick={copyDdl}>
+                复制
+              </Button>
+              {canExecuteUpdate && ddlEditable && (
+                <Button
+                  key="execute"
+                  type="primary"
+                  icon={<PlayCircleOutlined />}
+                  onClick={executeDdl}
+                  loading={executingDdl}
+                  danger
+                >
+                  执行DDL
+                </Button>
+              )}
+              <Button key="close" onClick={() => {
+                setDdlModalVisible(false);
+                setDdlEditable(false);
+                setEditedDdlContent('');
+              }}>
+                关闭
+              </Button>
+            </Space>
+          </Space>,
         ]}
       >
+        <div style={{ marginBottom: 16 }}>
+          {canExecuteUpdate && (
+            <div style={{ marginBottom: 12 }}>
+              <Space>
+                <span>编辑模式：</span>
+                <Switch
+                  checked={ddlEditable}
+                  onChange={(checked) => {
+                    setDdlEditable(checked);
+                    if (checked) {
+                      setEditedDdlContent(ddlContent);
+                    } else {
+                      setEditedDdlContent('');
+                    }
+                  }}
+                  checkedChildren="开启"
+                  unCheckedChildren="关闭"
+                />
+                {ddlEditable && (
+                  <Tag color="warning">警告：执行DDL将直接修改数据库对象，请谨慎操作！</Tag>
+                )}
+              </Space>
+            </div>
+          )}
+        </div>
         <div style={{ maxHeight: '500px', overflow: 'auto' }}>
           {ddlLoading ? (
             <div style={{ textAlign: 'center', padding: '20px' }}>加载中...</div>
+          ) : ddlEditable ? (
+            <Input.TextArea
+              value={editedDdlContent}
+              onChange={(e) => setEditedDdlContent(e.target.value)}
+              rows={15}
+              style={{
+                fontFamily: 'monospace',
+                fontSize: '12px',
+                lineHeight: '1.5',
+              }}
+              placeholder="请输入或修改DDL语句"
+            />
           ) : (
             <pre style={{ 
               background: '#f5f5f5', 
@@ -1192,6 +1530,210 @@ const DatabaseExplorer: React.FC = () => {
             </div>
           )}
         </div>
+      </Modal>
+
+      <Modal
+        title="编辑表结构"
+        open={editTableModalVisible}
+        onCancel={() => {
+          setEditTableModalVisible(false);
+          setEditingTableStructure(null);
+          setEditingTableName('');
+        }}
+        width={1000}
+        footer={[
+          <Button key="cancel" onClick={() => {
+            setEditTableModalVisible(false);
+            setEditingTableStructure(null);
+            setEditingTableName('');
+          }}>
+            取消
+          </Button>,
+          <Button
+            key="save"
+            type="primary"
+            onClick={handleSaveTableStructure}
+            loading={savingTableStructure}
+          >
+            保存
+          </Button>,
+        ]}
+      >
+        {editingTableStructure && (
+          <div>
+            <div style={{ marginBottom: 16 }}>
+              <label style={{ display: 'block', marginBottom: 8 }}>表名:</label>
+              <Input
+                value={editingTableName}
+                onChange={(e) => setEditingTableName(e.target.value)}
+                placeholder="请输入表名"
+              />
+            </div>
+            <div style={{ marginBottom: 16 }}>
+              <Space style={{ marginBottom: 8 }}>
+                <strong>主键:</strong>
+                {editingTableStructure.primaryKeys && editingTableStructure.primaryKeys.length > 0 ? (
+                  editingTableStructure.primaryKeys.map((pk, idx) => (
+                    <Tag key={idx} color="blue" closable onClose={() => {
+                      const newPrimaryKeys = editingTableStructure.primaryKeys.filter((_, i) => i !== idx);
+                      setEditingTableStructure({ ...editingTableStructure, primaryKeys: newPrimaryKeys });
+                    }}>
+                      {pk}
+                    </Tag>
+                  ))
+                ) : (
+                  <span style={{ color: '#999' }}>无</span>
+                )}
+              </Space>
+            </div>
+            <div style={{ marginBottom: 16 }}>
+              <Button type="dashed" icon={<PlusOutlined />} onClick={handleAddColumn} block>
+                添加列
+              </Button>
+            </div>
+            <Table
+              columns={[
+                {
+                  title: '列名',
+                  dataIndex: 'columnName',
+                  key: 'columnName',
+                  render: (text: string, record: any, index: number) => (
+                    <Input
+                      value={text}
+                      onChange={(e) => handleColumnChange(index, 'columnName', e.target.value)}
+                      placeholder="列名"
+                    />
+                  ),
+                },
+                {
+                  title: '数据类型',
+                  dataIndex: 'typeName',
+                  key: 'typeName',
+                  width: 150,
+                  render: (text: string, record: any, index: number) => {
+                    const commonTypes = ['VARCHAR', 'CHAR', 'NUMBER', 'INTEGER', 'BIGINT', 'DECIMAL', 'DATE', 'TIMESTAMP', 'CLOB', 'BLOB'];
+                    return (
+                      <Select
+                        value={text}
+                        onChange={(value) => handleColumnChange(index, 'typeName', value)}
+                        style={{ width: '100%' }}
+                        showSearch
+                        placeholder="数据类型"
+                      >
+                        {commonTypes.map(type => (
+                          <Select.Option key={type} value={type}>{type}</Select.Option>
+                        ))}
+                      </Select>
+                    );
+                  },
+                },
+                {
+                  title: '长度',
+                  dataIndex: 'columnSize',
+                  key: 'columnSize',
+                  width: 100,
+                  render: (text: number, record: any, index: number) => (
+                    <Input
+                      type="number"
+                      value={text}
+                      onChange={(e) => handleColumnChange(index, 'columnSize', parseInt(e.target.value) || 0)}
+                      placeholder="长度"
+                    />
+                  ),
+                },
+                {
+                  title: '小数位',
+                  dataIndex: 'decimalDigits',
+                  key: 'decimalDigits',
+                  width: 100,
+                  render: (text: number, record: any, index: number) => (
+                    <Input
+                      type="number"
+                      value={text}
+                      onChange={(e) => handleColumnChange(index, 'decimalDigits', parseInt(e.target.value) || 0)}
+                      placeholder="小数位"
+                    />
+                  ),
+                },
+                {
+                  title: '可空',
+                  dataIndex: 'nullable',
+                  key: 'nullable',
+                  width: 80,
+                  render: (value: number, record: any, index: number) => (
+                    <Select
+                      value={value}
+                      onChange={(val) => handleColumnChange(index, 'nullable', val)}
+                      style={{ width: '100%' }}
+                    >
+                      <Select.Option value={1}>是</Select.Option>
+                      <Select.Option value={0}>否</Select.Option>
+                    </Select>
+                  ),
+                },
+                {
+                  title: '默认值',
+                  dataIndex: 'columnDef',
+                  key: 'columnDef',
+                  render: (text: string, record: any, index: number) => (
+                    <Input
+                      value={text || ''}
+                      onChange={(e) => handleColumnChange(index, 'columnDef', e.target.value)}
+                      placeholder="默认值"
+                    />
+                  ),
+                },
+                {
+                  title: '备注',
+                  dataIndex: 'remarks',
+                  key: 'remarks',
+                  render: (text: string, record: any, index: number) => (
+                    <Input
+                      value={text || ''}
+                      onChange={(e) => handleColumnChange(index, 'remarks', e.target.value)}
+                      placeholder="备注"
+                    />
+                  ),
+                },
+                {
+                  title: '主键',
+                  key: 'primaryKey',
+                  width: 80,
+                  render: (_: any, record: any) => (
+                    <Switch
+                      checked={editingTableStructure.primaryKeys.includes(record.columnName)}
+                      onChange={(checked) => {
+                        const newPrimaryKeys = checked
+                          ? [...editingTableStructure.primaryKeys, record.columnName]
+                          : editingTableStructure.primaryKeys.filter(pk => pk !== record.columnName);
+                        setEditingTableStructure({ ...editingTableStructure, primaryKeys: newPrimaryKeys });
+                      }}
+                    />
+                  ),
+                },
+                {
+                  title: '操作',
+                  key: 'action',
+                  width: 80,
+                  render: (_: any, record: any, index: number) => (
+                    <Popconfirm
+                      title="确定删除此列吗？"
+                      onConfirm={() => handleDeleteColumn(index)}
+                    >
+                      <Button type="link" danger icon={<DeleteOutlined />} size="small">
+                        删除
+                      </Button>
+                    </Popconfirm>
+                  ),
+                },
+              ]}
+              dataSource={editingTableStructure.columns}
+              rowKey={(record, index) => `column-${index}`}
+              pagination={false}
+              size="small"
+            />
+          </div>
+        )}
       </Modal>
     </div>
   );

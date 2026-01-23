@@ -35,7 +35,10 @@ public class IndexController {
         "/users",
         "/explorer",
         "/batch-execution",
-        "/ai-chat"
+        "/ai-chat",
+        "/redis",
+        "/settings",
+        "/statistics-query"
     })
     public String index() {
         return "forward:/index.html";

@@ -142,7 +142,7 @@ public class ExportServiceImpl implements ExportService {
             for (String column : columns) {
                 if (!first) writer.write(", ");
                 Object value = record.get(column);
-                writer.write(formatSqlValue(value));
+                writer.write(formatSqlValue(value, dbType));
                 first = false;
             }
             
@@ -283,7 +283,7 @@ public class ExportServiceImpl implements ExportService {
                 if (!first) writer.write(", ");
                 writer.write(quoteIdentifier(dbType, column));
                 writer.write(" = ");
-                writer.write(formatSqlValue(record.get(column)));
+                writer.write(formatSqlValue(record.get(column), dbType));
                 first = false;
             }
             
@@ -294,7 +294,7 @@ public class ExportServiceImpl implements ExportService {
                 if (!first) writer.write(" AND ");
                 writer.write(quoteIdentifier(dbType, key));
                 writer.write(" = ");
-                writer.write(formatSqlValue(record.get(key)));
+                writer.write(formatSqlValue(record.get(key), dbType));
                 first = false;
             }
             
@@ -623,7 +623,7 @@ public class ExportServiceImpl implements ExportService {
     /**
      * 格式化SQL值
      */
-    private String formatSqlValue(Object value) {
+    private String formatSqlValue(Object value, DatabaseType dbType) {
         if (value == null) {
             return "NULL";
         }
@@ -643,8 +643,41 @@ public class ExportServiceImpl implements ExportService {
             return ((Boolean) value) ? "1" : "0";
         }
         
-        if (value instanceof java.util.Date) {
-            return "'" + new Timestamp(((java.util.Date) value).getTime()) + "'";
+        // 处理所有日期时间类型
+        java.text.SimpleDateFormat sdfDateTime = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
+        java.text.SimpleDateFormat sdfDate = new java.text.SimpleDateFormat("yyyy-MM-dd");
+        java.text.SimpleDateFormat sdfTime = new java.text.SimpleDateFormat("HH:mm:ss");
+        
+        String dateStr = null;
+        String dateFormat = null;
+        
+        if (value instanceof java.sql.Timestamp) {
+            java.sql.Timestamp ts = (java.sql.Timestamp) value;
+            dateStr = sdfDateTime.format(ts);
+            dateFormat = "YYYY-MM-DD HH24:MI:SS";
+        } else if (value instanceof java.sql.Date) {
+            java.sql.Date date = (java.sql.Date) value;
+            dateStr = sdfDate.format(date);
+            dateFormat = "YYYY-MM-DD";
+        } else if (value instanceof java.sql.Time) {
+            java.sql.Time time = (java.sql.Time) value;
+            dateStr = sdfTime.format(time);
+            dateFormat = "HH24:MI:SS";
+        } else if (value instanceof java.util.Date) {
+            java.util.Date date = (java.util.Date) value;
+            dateStr = sdfDateTime.format(date);
+            dateFormat = "YYYY-MM-DD HH24:MI:SS";
+        }
+        
+        // 如果是日期类型，根据数据库类型格式化
+        if (dateStr != null && dateFormat != null) {
+            if (dbType == DatabaseType.ORACLE || dbType == DatabaseType.DM) {
+                // Oracle和DM使用TO_DATE函数
+                return "TO_DATE('" + dateStr + "', '" + dateFormat + "')";
+            } else {
+                // MySQL和GaussDB使用字符串格式
+                return "'" + dateStr + "'";
+            }
         }
         
         // 其他类型转为字符串
@@ -655,23 +688,14 @@ public class ExportServiceImpl implements ExportService {
     
     /**
      * 引用标识符（表名、列名）
+     * 不添加引号，直接返回标识符
      */
     private String quoteIdentifier(DatabaseType dbType, String identifier) {
         if (identifier == null) {
             return "";
         }
-        
-        switch (dbType) {
-            case MYSQL:
-                return "`" + identifier + "`";
-            case ORACLE:
-            case DM:
-                return "\"" + identifier.toUpperCase() + "\"";
-            case GAUSSDB:
-                return "\"" + identifier + "\"";
-            default:
-                return identifier;
-        }
+        // 移除所有引号（双引号、单引号、反引号）
+        return identifier.replace("\"", "").replace("'", "").replace("`", "");
     }
     
     /**

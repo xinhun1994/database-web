@@ -78,10 +78,6 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
       key: '/user',
       icon: <UsergroupAddOutlined />,
       label: <Link to="/user">用户管理</Link>,
-    }, {
-      key: '/settings',
-      icon: <SettingOutlined />,
-      label: <Link to="/settings">系统设置</Link>,
     }] : []),
   ];
 
@@ -117,6 +113,19 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
     {
       type: 'divider' as const,
     },
+    ...(hasRole('ADMIN') ? [{
+      key: 'settings',
+      label: (
+        <span>
+          <SettingOutlined /> 系统设置
+        </span>
+      ),
+      onClick: () => {
+        navigate('/settings');
+      },
+    }, {
+      type: 'divider' as const,
+    }] : []),
     {
       key: 'changePassword',
       label: (

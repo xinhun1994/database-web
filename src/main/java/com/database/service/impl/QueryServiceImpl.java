@@ -299,11 +299,18 @@ public class QueryServiceImpl implements QueryService {
         // 分页查询
         String pageSql = buildPageSql(sql, current, size, conn);
         List<Map<String, Object>> records = new ArrayList<>();
+        List<String> columnNames = null;
         
         try (Statement stmt = connectionManager.createStatementWithTimeout(conn, dbType);
              ResultSet rs = stmt.executeQuery(pageSql)) {
             ResultSetMetaData metaData = rs.getMetaData();
             int columnCount = metaData.getColumnCount();
+            
+            // 获取列名（即使结果为空也要获取）
+            columnNames = new ArrayList<>();
+            for (int i = 1; i <= columnCount; i++) {
+                columnNames.add(metaData.getColumnLabel(i));
+            }
             
             while (rs.next()) {
                 Map<String, Object> row = new LinkedHashMap<>();
@@ -314,6 +321,15 @@ public class QueryServiceImpl implements QueryService {
                 }
                 records.add(row);
             }
+        }
+        
+        // 如果结果为空但有列信息，创建一个空行以保留列结构
+        if (records.isEmpty() && columnNames != null && !columnNames.isEmpty()) {
+            Map<String, Object> emptyRow = new LinkedHashMap<>();
+            for (String columnName : columnNames) {
+                emptyRow.put(columnName, null);
+            }
+            records.add(emptyRow);
         }
         
         return new PageResult<>(records, total, current, size);

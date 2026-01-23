@@ -101,6 +101,9 @@ const QueryEditor: React.FC = () => {
   const sqlEditorRef = useRef<any>(null);
   const tableRef = useRef<HTMLDivElement>(null);
   const tableContainerRef = useRef<HTMLDivElement>(null);
+  const [columnInfoModalVisible, setColumnInfoModalVisible] = useState(false);
+  const [columnInfo, setColumnInfo] = useState<{ columnName: string; typeName?: string; columnSize?: number; remarks?: string; nullable?: number; columnDef?: string } | null>(null);
+  const [columnInfoLoading, setColumnInfoLoading] = useState(false);
   
   // AI功能相关状态
   const [optimizationModalVisible, setOptimizationModalVisible] = useState(false);
@@ -1452,6 +1455,168 @@ const QueryEditor: React.FC = () => {
     }
   };
 
+  // 复制为INSERT语句
+  const handleCopyAsInsert = async () => {
+    const currentResult = queryResults[parseInt(activeTab)];
+    if (!currentResult || !currentResult.result || !currentResult.result.records || currentResult.result.records.length === 0) {
+      message.warning('没有可复制的查询结果');
+      return;
+    }
+
+    // 尝试从SQL中提取表名
+    const tableName = extractTableName(currentResult.sql);
+    if (!tableName) {
+      // 使用prompt让用户输入表名（简单直接）
+      const userInput = prompt('无法从SQL语句中解析表名，请输入表名（支持schema.table格式）:');
+      if (!userInput || !userInput.trim()) {
+        message.warning('未输入表名，操作已取消');
+        return;
+      }
+      generateInsertStatements(currentResult.result.records, userInput.trim(), selectedConnection?.databaseType);
+      return;
+    }
+
+    generateInsertStatements(currentResult.result.records, tableName, selectedConnection?.databaseType);
+  };
+
+  // 生成INSERT语句
+  const generateInsertStatements = async (records: Record<string, any>[], tableName: string, databaseType?: string) => {
+    if (!records || records.length === 0) {
+      message.warning('没有可复制的数据');
+      return;
+    }
+
+    const columns = Object.keys(records[0]);
+    const insertStatements: string[] = [];
+
+    // 移除表名中的引号
+    const cleanTableName = tableName.replace(/["'`]/g, '');
+
+    // 判断是否使用TO_DATE函数（Oracle和DM）
+    const useToDate = databaseType === 'oracle' || databaseType === 'dm';
+
+    for (const record of records) {
+      // 移除字段名中的引号
+      const cleanColumns = columns.map(col => col.replace(/["'`]/g, ''));
+      
+      const values = cleanColumns.map((col, index) => {
+        const value = record[columns[index]];
+        if (value === null || value === undefined) {
+          return 'NULL';
+        }
+        
+        // 处理数字类型（整数和浮点数）
+        if (typeof value === 'number') {
+          return String(value);
+        }
+        
+        // 处理布尔类型
+        if (typeof value === 'boolean') {
+          return value ? '1' : '0';
+        }
+        
+        // 格式化日期值的辅助函数
+        const formatDateValue = (dateStr: string, dateFormat: string): string => {
+          if (useToDate) {
+            return `TO_DATE('${dateStr}', '${dateFormat}')`;
+          } else {
+            return `'${dateStr}'`;
+          }
+        };
+        
+        // 处理日期类型
+        if (value instanceof Date) {
+          const year = value.getFullYear();
+          const month = String(value.getMonth() + 1).padStart(2, '0');
+          const day = String(value.getDate()).padStart(2, '0');
+          const hours = String(value.getHours()).padStart(2, '0');
+          const minutes = String(value.getMinutes()).padStart(2, '0');
+          const seconds = String(value.getSeconds()).padStart(2, '0');
+          const dateStr = `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
+          return formatDateValue(dateStr, 'YYYY-MM-DD HH24:MI:SS');
+        }
+        
+        // 处理日期字符串（多种格式）
+        if (typeof value === 'string') {
+          const strValue = value as string;
+          
+          // 匹配 ISO 格式: 2024-01-01T12:00:00 或 2024-01-01T12:00:00.000Z
+          const isoMatch = strValue.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(\.\d{3})?(Z|[+-]\d{2}:\d{2})?$/);
+          if (isoMatch) {
+            const dateStr = `${isoMatch[1]} ${isoMatch[2]}`;
+            return formatDateValue(dateStr, 'YYYY-MM-DD HH24:MI:SS');
+          }
+          
+          // 匹配标准日期时间格式: 2024-01-01 12:00:00
+          const dateTimeMatch = strValue.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})/);
+          if (dateTimeMatch) {
+            return formatDateValue(dateTimeMatch[1], 'YYYY-MM-DD HH24:MI:SS');
+          }
+          
+          // 匹配日期格式: 2024-01-01
+          const dateMatch = strValue.match(/^(\d{4}-\d{2}-\d{2})$/);
+          if (dateMatch) {
+            return formatDateValue(dateMatch[1], 'YYYY-MM-DD');
+          }
+          
+          // 匹配时间格式: 12:00:00
+          const timeMatch = strValue.match(/^(\d{2}:\d{2}:\d{2})$/);
+          if (timeMatch) {
+            return formatDateValue(timeMatch[1], 'HH24:MI:SS');
+          }
+          
+          // 尝试解析为日期对象
+          const dateObj = new Date(strValue);
+          if (!isNaN(dateObj.getTime()) && strValue.length >= 10) {
+            const year = dateObj.getFullYear();
+            const month = String(dateObj.getMonth() + 1).padStart(2, '0');
+            const day = String(dateObj.getDate()).padStart(2, '0');
+            const hours = String(dateObj.getHours()).padStart(2, '0');
+            const minutes = String(dateObj.getMinutes()).padStart(2, '0');
+            const seconds = String(dateObj.getSeconds()).padStart(2, '0');
+            const dateStr = `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
+            return formatDateValue(dateStr, 'YYYY-MM-DD HH24:MI:SS');
+          }
+        }
+        
+        // 处理字符串类型：转义单引号
+        const stringValue = String(value).replace(/'/g, "''");
+        return `'${stringValue}'`;
+      });
+
+      insertStatements.push(`INSERT INTO ${cleanTableName} (${cleanColumns.join(', ')}) VALUES (${values.join(', ')});`);
+    }
+
+    const insertSql = insertStatements.join('\n');
+    const success = await copyToClipboard(insertSql);
+    if (success) {
+      message.success(`已复制 ${records.length} 条INSERT语句到剪贴板`);
+    } else {
+      message.error('复制失败，请手动复制');
+    }
+  };
+
+  // 复制为JSON
+  const handleCopyAsJson = async () => {
+    const currentResult = queryResults[parseInt(activeTab)];
+    if (!currentResult || !currentResult.result || !currentResult.result.records || currentResult.result.records.length === 0) {
+      message.warning('没有可复制的查询结果');
+      return;
+    }
+
+    try {
+      const jsonString = JSON.stringify(currentResult.result.records, null, 2);
+      const success = await copyToClipboard(jsonString);
+      if (success) {
+        message.success(`已复制 ${currentResult.result.records.length} 条记录为JSON到剪贴板`);
+      } else {
+        message.error('复制失败，请手动复制');
+      }
+    } catch (error: any) {
+      message.error('转换为JSON失败: ' + error.message);
+    }
+  };
+
   // SQL优化处理函数
   const handleOptimizeSQL = async () => {
     if (!selectedConnectionId) {
@@ -1573,8 +1738,71 @@ const QueryEditor: React.FC = () => {
   };
 
   // 生成优化的列定义
-  const getColumns = (queryResult: QueryResult | null, tabKey: string) => {
-    if (!queryResult?.records?.[0]) return [];
+  // 获取列信息
+  const handleGetColumnInfo = async (columnName: string, sql: string) => {
+    if (!selectedConnectionId) {
+      message.warning('请先选择连接');
+      return;
+    }
+
+    setColumnInfoLoading(true);
+    setColumnInfoModalVisible(true);
+    setColumnInfo({ columnName });
+
+    try {
+      // 从SQL中提取表名
+      const tableName = extractTableName(sql);
+      if (!tableName) {
+        message.warning('无法从SQL语句中解析表名，无法获取列信息');
+        setColumnInfo({ columnName });
+        return;
+      }
+
+      // 解析表名（可能包含schema）
+      const tableParts = tableName.split('.');
+      const schema = tableParts.length > 1 ? tableParts[0] : undefined;
+      const actualTableName = tableParts.length > 1 ? tableParts[1] : tableParts[0];
+
+      const params: any = { tableName: actualTableName };
+      if (schema) {
+        params.schema = schema;
+      }
+
+      const structureResult = await api.get(`/object/${selectedConnectionId}/table-structure`, { params });
+      const columns = structureResult.data?.columns || [];
+      
+      // 查找对应的列信息
+      const column = columns.find((col: any) => 
+        col.columnName?.toLowerCase() === columnName.toLowerCase() ||
+        col.COLUMN_NAME?.toLowerCase() === columnName.toLowerCase()
+      );
+
+      if (column) {
+        setColumnInfo({
+          columnName: column.columnName || column.COLUMN_NAME || columnName,
+          typeName: column.typeName || column.TYPE_NAME,
+          columnSize: column.columnSize || column.COLUMN_SIZE,
+          remarks: column.remarks || column.REMARKS,
+          nullable: column.nullable !== undefined ? column.nullable : (column.NULLABLE !== undefined ? column.NULLABLE : undefined),
+          columnDef: column.columnDef || column.COLUMN_DEF,
+        });
+      } else {
+        message.warning('未找到列信息');
+        setColumnInfo({ columnName });
+      }
+    } catch (error: any) {
+      message.error('获取列信息失败: ' + error.message);
+      setColumnInfo({ columnName });
+    } finally {
+      setColumnInfoLoading(false);
+    }
+  };
+
+  const getColumns = (queryResult: QueryResult | null, tabKey: string, sql?: string) => {
+    // 即使结果为空，也尝试获取列信息（从第一条记录或空记录）
+    if (!queryResult?.records || queryResult.records.length === 0) {
+      return [];
+    }
 
     const allKeys = Object.keys(queryResult.records[0]);
     const currentSelected = selectedColumns[tabKey] || [];
@@ -1610,6 +1838,14 @@ const QueryEditor: React.FC = () => {
         },
         sorter: getSorter(key),
         sortDirections: ['ascend', 'descend'] as SortOrder[],
+        onHeaderCell: () => ({
+          onContextMenu: (e: React.MouseEvent) => {
+            e.preventDefault();
+            if (sql) {
+              handleGetColumnInfo(key, sql);
+            }
+          },
+        }),
         render: (text: any, record: any) => {
           const formattedValue = formatCellValue(text);
           
@@ -1815,7 +2051,7 @@ const QueryEditor: React.FC = () => {
               const currentFilteredRecords = filteredRecords[tabKey] || [];
               const currentPagination = localPagination[tabKey] || { current: 1, pageSize: 20 };
               const currentSelectedColumns = selectedColumns[tabKey] || [];
-              const columns = getColumns(queryResult, tabKey);
+              const columns = getColumns(queryResult, tabKey, item.sql);
               
               return {
                 key: tabKey,
@@ -1866,6 +2102,20 @@ const QueryEditor: React.FC = () => {
                           title={!queryAnalysisAvailable ? "AI查询分析功能已禁用" : "AI查询结果分析"}
                         >
                           数据分析
+                        </Button>
+                        <Button
+                          icon={<CopyOutlined />}
+                          onClick={handleCopyAsJson}
+                          title="复制当前页数据为JSON格式"
+                        >
+                          复制为JSON
+                        </Button>
+                        <Button
+                          icon={<CopyOutlined />}
+                          onClick={handleCopyAsInsert}
+                          title="复制当前页数据为INSERT语句"
+                        >
+                          复制为INSERT
                         </Button>
                         <Select
                           mode="multiple"
@@ -1950,13 +2200,28 @@ const QueryEditor: React.FC = () => {
                       <Table
                         columns={columns}
                         dataSource={
-                          searchText.trim()
-                            ? currentFilteredRecords.slice(
-                                (currentPagination.current - 1) * currentPagination.pageSize,
-                                currentPagination.current * currentPagination.pageSize
-                              )
-                            : currentFilteredRecords
+                          (() => {
+                            const data = searchText.trim()
+                              ? currentFilteredRecords.slice(
+                                  (currentPagination.current - 1) * currentPagination.pageSize,
+                                  currentPagination.current * currentPagination.pageSize
+                                )
+                              : currentFilteredRecords;
+                            
+                            // 如果结果为空但只有一行且所有值都是null，说明是占位行，返回空数组以显示表头但不显示数据行
+                            if (data.length === 1 && queryResult.total === 0) {
+                              const firstRow = data[0];
+                              const allNull = Object.values(firstRow).every(val => val === null || val === undefined);
+                              if (allNull) {
+                                return [];
+                              }
+                            }
+                            return data;
+                          })()
                         }
+                        locale={{
+                          emptyText: queryResult.total === 0 ? '查询结果为空' : '暂无数据'
+                        }}
                         rowKey={(record, index) => {
                           return record.key !== undefined ? String(record.key) : String(index);
                         }}
@@ -3077,6 +3342,69 @@ const QueryEditor: React.FC = () => {
             <Input placeholder="请输入表名（支持schema.table格式）" />
           </Form.Item>
         </Form>
+      </Modal>
+
+      {/* 列信息对话框 */}
+      <Modal
+        title="列信息"
+        open={columnInfoModalVisible}
+        onCancel={() => {
+          setColumnInfoModalVisible(false);
+          setColumnInfo(null);
+        }}
+        footer={[
+          <Button key="close" onClick={() => {
+            setColumnInfoModalVisible(false);
+            setColumnInfo(null);
+          }}>
+            关闭
+          </Button>,
+        ]}
+        width={600}
+      >
+        <Spin spinning={columnInfoLoading}>
+          {columnInfo && (
+            <Descriptions column={1} bordered>
+              <Descriptions.Item label="列名">
+                <Text strong>{columnInfo.columnName}</Text>
+              </Descriptions.Item>
+              {columnInfo.typeName && (
+                <Descriptions.Item label="数据类型">
+                  {columnInfo.typeName}
+                </Descriptions.Item>
+              )}
+              {columnInfo.columnSize !== undefined && columnInfo.columnSize !== null && columnInfo.columnSize > 0 && (
+                <Descriptions.Item label="长度">
+                  {columnInfo.columnSize}
+                </Descriptions.Item>
+              )}
+              {columnInfo.nullable !== undefined && (
+                <Descriptions.Item label="可空">
+                  {columnInfo.nullable === 1 ? '是' : '否'}
+                </Descriptions.Item>
+              )}
+              {columnInfo.remarks && (
+                <Descriptions.Item label="注释">
+                  {columnInfo.remarks}
+                </Descriptions.Item>
+              )}
+              {columnInfo.columnDef !== undefined && columnInfo.columnDef !== null && (
+                <Descriptions.Item label="默认值">
+                  {columnInfo.columnDef}
+                </Descriptions.Item>
+              )}
+            </Descriptions>
+          )}
+          {!columnInfoLoading && (!columnInfo || (!columnInfo.typeName && !columnInfo.remarks)) && (
+            <Alert
+              message="未找到列信息"
+              description="无法获取该列的详细信息，可能是查询结果来自视图、函数或复杂查询。"
+              type="warning"
+              showIcon
+              style={{ marginTop: 16 }}
+            />
+          )}
+        </Spin>
       </Modal>
     </div>
   );

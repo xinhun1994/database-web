@@ -17,6 +17,8 @@ public interface DatabaseObjectService {
     
     List<Map<String, Object>> getTriggers(Long connectionId, String schema, String tableName);
     
+    List<Map<String, Object>> getSequences(Long connectionId, String schema);
+    
     Map<String, Object> getTableStructure(Long connectionId, String schema, String tableName);
     
     String generateDdl(Long connectionId, String schema, String objectType, String objectName);
@@ -61,5 +63,13 @@ public interface DatabaseObjectService {
     interface ProgressCallback {
         void onProgress(int current, int total, String tableName);
     }
+    
+    /**
+     * 更新表结构
+     * @param connectionId 连接ID
+     * @param schema Schema名称
+     * @param request 更新请求
+     */
+    void updateTableStructure(Long connectionId, String schema, com.database.dto.UpdateTableStructureRequest request);
 }
 

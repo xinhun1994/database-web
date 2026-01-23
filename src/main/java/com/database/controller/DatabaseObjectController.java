@@ -96,12 +96,40 @@ public class DatabaseObjectController {
         return Result.success(objectService.getTriggers(connectionId, schema, tableName));
     }
     
+    @GetMapping("/{connectionId}/sequences")
+    @RequireRole({"ADMIN", "EXECUTE", "QUERY"})
+    public Result<List<Map<String, Object>>> getSequences(@PathVariable Long connectionId, 
+            @RequestParam(required = false) String schema) {
+        try {
+            return Result.success(objectService.getSequences(connectionId, schema));
+        } catch (RuntimeException e) {
+            return Result.error(e.getMessage());
+        } catch (Exception e) {
+            return Result.error("获取序列列表失败: " + e.getMessage());
+        }
+    }
+    
     @GetMapping("/{connectionId}/table-structure")
     @RequireRole({"ADMIN", "EXECUTE", "QUERY"})
     public Result<Map<String, Object>> getTableStructure(@PathVariable Long connectionId, 
             @RequestParam(required = false) String schema,
             @RequestParam String tableName) {
         return Result.success(objectService.getTableStructure(connectionId, schema, tableName));
+    }
+    
+    @PostMapping("/{connectionId}/update-table-structure")
+    @RequireRole({"ADMIN", "EXECUTE"})
+    public Result<Void> updateTableStructure(@PathVariable Long connectionId,
+            @RequestParam(required = false) String schema,
+            @Valid @RequestBody com.database.dto.UpdateTableStructureRequest request) {
+        try {
+            objectService.updateTableStructure(connectionId, schema, request);
+            return Result.success(null);
+        } catch (RuntimeException e) {
+            return Result.error(e.getMessage());
+        } catch (Exception e) {
+            return Result.error("更新表结构失败: " + e.getMessage());
+        }
     }
     
     @GetMapping("/{connectionId}/ddl")
