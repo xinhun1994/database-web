@@ -1,11 +1,11 @@
 # 数据库管理系统
 
-基于SpringBoot的Web版数据库操作系统，支持Oracle、MySQL、达梦、Redis等数据库。
+基于SpringBoot的Web版数据库操作系统，支持Oracle、MySQL、达梦、GaussDB、Redis等数据库，并集成AI智能助手能力。
 
 ## 功能特性
 
 1. **数据库连接管理**
-   - 支持多种数据库类型（Oracle、MySQL、达梦、Redis）
+   - 支持多种数据库类型（Oracle、MySQL、达梦、GaussDB、Redis）
    - 连接配置的增删改查
    - 连接测试功能
 
@@ -39,6 +39,18 @@
    - 密码加密存储
    - 基于角色的权限控制
 
+7. **Redis管理**
+   - Redis连接配置管理
+   - Key浏览、过滤、删除
+   - Value查看与编辑
+
+8. **AI智能助手（数据库 Copilot）**
+   - 自然语言转SQL（智能生成查询语句）
+   - SQL优化与性能建议
+   - 查询结果智能分析和总结
+   - SQL安全审计与风险提示
+   - 面向业务的数据库问答
+
 ## 技术栈
 
 ### 后端
@@ -61,7 +73,8 @@
 - **Oracle**: 使用 ojdbc8 驱动
 - **MySQL**: 使用 mysql-connector-java 驱动
 - **达梦数据库**: 需要手动安装驱动到本地Maven仓库
-- **Redis**: 使用 Jedis 客户端
+- **GaussDB**: 使用华为 GaussDB JDBC 驱动
+- **Redis**: 使用 Spring Data Redis（Jedis 连接）
 
 ## 快速开始
 
@@ -104,19 +117,19 @@ package.bat
 mvn clean package -DskipTests
 ```
 
-打包完成后，可执行JAR文件位于：`target/database-web-1.0.1.jar`
+打包完成后，可执行JAR文件位于：`target/database-web-1.0.2.jar`
 
 **运行JAR文件**
 
 ```bash
 # 直接运行
-java -jar target/database-web-1.0.1.jar
+java -jar target/database-web-1.0.2.jar
 
 # 指定端口运行
-java -jar target/database-web-1.0.1.jar --server.port=8080
+java -jar target/database-web-1.0.2.jar --server.port=8080
 
 # 指定配置文件运行
-java -jar target/database-web-1.0.1.jar --spring.config.location=application.yml
+java -jar target/database-web-1.0.2.jar --spring.config.location=application.yml
 ```
 
 项目启动后，访问地址：
@@ -257,6 +270,12 @@ mvn test
    - 只能执行SQL查询（SELECT），不能执行更新操作
    - 可以查看查询历史记录
 
+### 默认账号
+
+- **默认查询用户**：用户名 `query`，密码 `query`
+  - 首次启动时自动创建，仅用于快速体验
+  - 建议在生产环境中修改密码或禁用该用户
+
 ## 功能特性详解
 
 ### SQL自动补全
@@ -290,6 +309,8 @@ mvn test
 - `spring.datasource.url`: H2数据库连接URL
 - `jwt.secret`: JWT密钥（生产环境请修改）
 - `jwt.expiration`: Token过期时间（毫秒）
+- `spring.redis.*`: Redis连接配置（host、port、超时及连接池等）
+- `ai.*`: AI相关配置（模型提供方、开关、限流、缓存等）
 
 ### 环境变量
 
@@ -301,7 +322,23 @@ export SERVER_PORT=8080
 
 # 设置JWT密钥
 export JWT_SECRET=your-secret-key
+
+# AI大模型相关配置（示例为豆包大模型）
+export DOUBAO_API_KEY=your-doubao-api-key
+export DOUBAO_BASE_URL=https://ark.cn-beijing.volces.com/api/v3/
+export DOUBAO_MODEL=your-doubao-model-id
 ```
+
+## AI 功能简介
+
+AI 功能详细设计可参考 `doc/AI功能设计文档.md`，核心能力包括：
+
+- SQL智能生成（NL2SQL）：基于当前连接和库表结构，从自然语言自动生成SQL
+- SQL优化建议：对现有SQL进行性能分析和索引建议
+- 结果分析与数据洞察：对查询结果进行自动解读和业务洞察输出
+- AI对话助手：支持与数据库相关的自然语言问答、排障说明等
+
+在前端中可通过 “AI 助手 / AIChat” 页面进行交互式体验。
 
 ## 部署说明
 
@@ -319,7 +356,7 @@ export JWT_SECRET=your-secret-key
 
 3. **运行应用**
    ```bash
-   java -jar target/database-web-1.0.1.jar
+   java -jar target/database-web-1.0.2.jar
    ```
 
 4. **使用systemd管理（Linux）**
@@ -333,7 +370,7 @@ export JWT_SECRET=your-secret-key
    Type=simple
    User=your-user
    WorkingDirectory=/path/to/database-web
-   ExecStart=/usr/bin/java -jar /path/to/database-web/target/database-web-1.0.1.jar
+   ExecStart=/usr/bin/java -jar /path/to/database-web/target/database-web-1.0.2.jar
    Restart=always
 
    [Install]

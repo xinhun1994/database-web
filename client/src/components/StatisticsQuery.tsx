@@ -34,6 +34,7 @@ import {
 import { ConnectionConfig, ConnectionGroupDetail, StatisticsQueryRequest, StatisticsQueryResult, StatisticsQueryStreamMessage, StatisticsQueryRecord } from '../types';
 import api from '../utils/api';
 import SqlEditor from './SqlEditor';
+import { formatDateTimeForDisplay } from '../utils/dateFormat';
 
 const { Title, Paragraph, Text } = Typography;
 const { Panel } = Collapse;
@@ -57,7 +58,6 @@ const StatisticsQuery: React.FC = () => {
   const [groups, setGroups] = useState<ConnectionGroupDetail[]>([]);
   const [selectedConnectionIds, setSelectedConnectionIds] = useState<number[]>([]);
   const [sql, setSql] = useState<string>('');
-  const [pageSize, setPageSize] = useState<number>(1000);
   const [maxRows, setMaxRows] = useState<number | undefined>();
   const [isLoading, setIsLoading] = useState(false);
   const [connectionResults, setConnectionResults] = useState<Map<number, ConnectionResultData>>(new Map());
@@ -162,7 +162,6 @@ const StatisticsQuery: React.FC = () => {
     const request: StatisticsQueryRequest = {
       connectionIds: selectedConnectionIds,
       sql: sql.trim(),
-      pageSize,
       maxRows,
     };
 
@@ -470,7 +469,7 @@ const StatisticsQuery: React.FC = () => {
           allRecords: [],
           total: 0,
           currentPage: 0,
-          pageSize: result.pageSize || pageSize,
+          pageSize: result.pageSize || 1000,
           hasMore: false,
           executionTimeMs: 0,
           columns: [],
@@ -547,7 +546,7 @@ const StatisticsQuery: React.FC = () => {
       message.error('查询出错: ' + (msg.message || '未知错误'));
       setIsLoading(false);
     }
-  }, [pageSize]);
+  }, []);
 
 
   // 停止查询
@@ -590,7 +589,6 @@ const StatisticsQuery: React.FC = () => {
       const request: StatisticsQueryRequest = {
         connectionIds: selectedConnectionIds,
         sql: sql.trim(),
-        pageSize,
         maxRows,
       };
 
@@ -677,7 +675,6 @@ const StatisticsQuery: React.FC = () => {
           const request: StatisticsQueryRequest = {
             connectionIds: selectedConnectionIds,
             sql: sql.trim(),
-            pageSize,
             maxRows,
           };
 
@@ -790,9 +787,6 @@ const StatisticsQuery: React.FC = () => {
   const handleRerunFromHistory = (record: StatisticsQueryRecord) => {
     setSelectedConnectionIds(record.connectionIds || []);
     setSql(record.sql);
-    if (record.pageSize) {
-      setPageSize(record.pageSize);
-    }
     if (record.maxRows) {
       setMaxRows(record.maxRows);
     }
@@ -829,6 +823,10 @@ const StatisticsQuery: React.FC = () => {
         render: (value: any) => {
           if (value === null || value === undefined) {
             return <Text type="secondary">NULL</Text>;
+          }
+          const formattedDate = formatDateTimeForDisplay(value);
+          if (formattedDate !== null) {
+            return formattedDate;
           }
           if (typeof value === 'object') {
             return JSON.stringify(value);
@@ -929,17 +927,6 @@ const StatisticsQuery: React.FC = () => {
 
           {/* 查询参数 */}
           <Space>
-            <div>
-              <Text strong>分页大小：</Text>
-              <InputNumber
-                min={100}
-                max={10000}
-                step={100}
-                value={pageSize}
-                onChange={(val) => setPageSize(val || 1000)}
-                style={{ width: 120, marginLeft: 8 }}
-              />
-            </div>
             <div>
               <Text strong>最大返回行数（可选）：</Text>
               <InputNumber
@@ -1217,7 +1204,11 @@ const StatisticsQuery: React.FC = () => {
                 dataIndex: 'createTime',
                 key: 'createTime',
                 width: 180,
-                render: (time: string) => time ? new Date(time).toLocaleString('zh-CN') : '-',
+        render: (time: string) => {
+          if (!time) return '-';
+          const formatted = formatDateTimeForDisplay(time);
+          return formatted || time;
+        },
               },
               {
                 title: '操作',

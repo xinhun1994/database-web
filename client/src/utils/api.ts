@@ -1,4 +1,10 @@
 import axios from 'axios';
+import {
+  fetchCryptoState,
+  getCryptoState,
+  encryptPayload,
+  isSensitivePath,
+} from './transmitCrypto';
 
 // 定义 API baseURL 常量，确保一致性
 const API_BASE_URL = '/api';
@@ -12,15 +18,32 @@ const api = axios.create({
   },
 });
 
-// 请求拦截器
+// 请求拦截器：敏感接口自动加密 body（SQL、密码等）
 api.interceptors.request.use(
-  (config) => {
+  async (config) => {
     // 确保 baseURL 始终为 /api（防止在某些情况下丢失，特别是在刷新页面时）
     config.baseURL = config.baseURL || API_BASE_URL;
     const token = localStorage.getItem('token');
     if (token) {
       config.headers = config.headers || {};
       config.headers.Authorization = `Bearer ${token}`;
+    }
+
+    const method = (config.method || '').toLowerCase();
+    const hasBody = config.data !== undefined && config.data !== null && method !== 'get';
+    const path = (config.baseURL || '') + (config.url || '');
+    const isPlainObject = typeof config.data === 'object' && config.data !== null && !(config.data instanceof FormData);
+    if (hasBody && isPlainObject && isSensitivePath(path)) {
+      try {
+        let state = getCryptoState();
+        if (!state.publicKeyPem) await fetchCryptoState(API_BASE_URL);
+        state = getCryptoState();
+        if (state.enabled && state.publicKeyPem) {
+          config.data = await encryptPayload(config.data, state.publicKeyPem);
+        }
+      } catch (e) {
+        console.warn('传输加密失败，将发送明文:', e);
+      }
     }
     return config;
   },
@@ -81,5 +104,34 @@ export const flushRedisDatabase = (data: RedisFlushRequest): Promise<Result<void
 
 export const getRedisDatabaseKeyCount = (connectionId: number, database: number): Promise<Result<number>> => {
   return api.get('/redis/database/count', { params: { connectionId, database } });
+};
+
+export const updateRedisHashField = (data: {
+  connectionId: number;
+  database: number;
+  key: string;
+  field: string;
+  value: string;
+}): Promise<Result<void>> => {
+  return api.put('/redis/hash/field', data);
+};
+
+export const deleteRedisHashField = (data: {
+  connectionId: number;
+  database: number;
+  key: string;
+  field: string;
+}): Promise<Result<void>> => {
+  return api.delete('/redis/hash/field', { data });
+};
+
+export const deserializeRedisValue = (data: {
+  connectionId: number;
+  database: number;
+  key: string;
+  field?: string;
+  format: string;
+}): Promise<Result<any>> => {
+  return api.post('/redis/deserialize', data);
 };
 

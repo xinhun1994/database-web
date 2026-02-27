@@ -1062,32 +1062,48 @@ public class ExportServiceImpl implements ExportService {
         }
         
         if (className.startsWith("oracle.")) {
-            try {
-                int sqlType = metaData.getColumnType(columnIndex);
-                switch (sqlType) {
-                    case Types.TIMESTAMP:
-                    case Types.TIMESTAMP_WITH_TIMEZONE:
-                        Timestamp ts = rs.getTimestamp(columnIndex);
-                        return ts != null ? ts : value.toString();
-                    case Types.DATE:
-                        java.sql.Date d = rs.getDate(columnIndex);
-                        return d != null ? d : value.toString();
-                    case Types.TIME:
-                        Time t = rs.getTime(columnIndex);
-                        return t != null ? t : value.toString();
-                    case Types.DECIMAL:
-                    case Types.NUMERIC:
-                        java.math.BigDecimal bd = rs.getBigDecimal(columnIndex);
-                        return bd != null ? bd : value.toString();
-                    default:
-                        return value.toString();
-                }
-            } catch (Exception e) {
-                return value.toString();
-            }
+            return convertNonStandardToSafe(rs, metaData, columnIndex, value);
         }
-        
+        // 达梦(DM)驱动类型含 DmProperties/EPGroup 等循环引用，Jackson 序列化会 StackOverflow
+        if (className.startsWith("dm.")) {
+            return convertNonStandardToSafe(rs, metaData, columnIndex, value);
+        }
+        if (!isJacksonSafeValue(value)) {
+            return convertNonStandardToSafe(rs, metaData, columnIndex, value);
+        }
         return value;
+    }
+    
+    private Object convertNonStandardToSafe(ResultSet rs, ResultSetMetaData metaData, int columnIndex, Object value) {
+        try {
+            int sqlType = metaData.getColumnType(columnIndex);
+            switch (sqlType) {
+                case Types.TIMESTAMP:
+                case Types.TIMESTAMP_WITH_TIMEZONE:
+                    Timestamp ts = rs.getTimestamp(columnIndex);
+                    return ts != null ? ts : value.toString();
+                case Types.DATE:
+                    java.sql.Date d = rs.getDate(columnIndex);
+                    return d != null ? d : value.toString();
+                case Types.TIME:
+                    Time t = rs.getTime(columnIndex);
+                    return t != null ? t : value.toString();
+                case Types.DECIMAL:
+                case Types.NUMERIC:
+                    java.math.BigDecimal bd = rs.getBigDecimal(columnIndex);
+                    return bd != null ? bd : value.toString();
+                default:
+                    return value.toString();
+            }
+        } catch (Exception e) {
+            return value.toString();
+        }
+    }
+    
+    private boolean isJacksonSafeValue(Object value) {
+        return value == null || value instanceof String || value instanceof Number || value instanceof Boolean
+                || value instanceof java.util.Date || value instanceof java.sql.Date || value instanceof java.sql.Time
+                || value instanceof java.sql.Timestamp || value instanceof byte[];
     }
     
     /**

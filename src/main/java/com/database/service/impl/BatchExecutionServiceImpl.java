@@ -97,6 +97,24 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
     }
     
     /**
+     * 上传SQL文件（不解析，仅存储内容，执行时再解析）
+     */
+    public String uploadScriptFileWithoutParsing(String fileName, String content) {
+        String fileId = UUID.randomUUID().toString();
+        fileStorage.put(fileId, new ScriptFile(fileId, fileName, content, null));
+        log.info("上传SQL文件（跳过解析）: fileId={}, fileName={}, size={}", fileId, fileName, content.length());
+        return fileId;
+    }
+    
+    /**
+     * 上传SQL文件（不解析，使用指定fileId）
+     */
+    public void uploadScriptFileWithoutParsing(String fileName, String content, String fileId) {
+        fileStorage.put(fileId, new ScriptFile(fileId, fileName, content, null));
+        log.info("上传SQL文件（跳过解析）: fileId={}, fileName={}, size={}", fileId, fileName, content.length());
+    }
+    
+    /**
      * 上传SQL文件（使用指定的fileId，用于异步解析）
      */
     public String uploadScriptFile(String fileName, String content, String fileId) {
@@ -798,71 +816,80 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
     public String startBatchExecution(BatchExecutionRequest request) {
         String taskId = UUID.randomUUID().toString();
         
-        // 使用已解析的SQL语句（上传时已解析）
-        List<ScriptExecutionItem> executionItems = new ArrayList<>();
+        List<ScriptExecutionItem> executionItems = Collections.synchronizedList(new ArrayList<>());
         Set<Long> uniqueConnectionIds = new LinkedHashSet<>();
+        List<StreamingFileWork> streamingWorks = new ArrayList<>();
+        
         for (BatchExecutionRequest.ScriptFileInfo fileInfo : request.getScriptFiles()) {
             ScriptFile file = fileStorage.get(fileInfo.getFileId());
             if (file == null) {
                 throw new RuntimeException("文件不存在: " + fileInfo.getFileId());
             }
             
-            // 优先使用已解析的SQL语句
             List<ParsedSqlStatement> statements = file.getParsedStatements();
+            String content = fileInfo.getContent() != null ? fileInfo.getContent() : file.getContent();
             
-            // 如果文件内容被修改，需要重新解析
             if (fileInfo.getContent() != null && !fileInfo.getContent().equals(file.getContent())) {
                 log.info("检测到文件内容已修改，重新解析: fileId={}", fileInfo.getFileId());
-                statements = sqlScriptParser.parseScript(fileInfo.getContent());
-            } else if (statements == null) {
-                // 如果没有已解析的SQL（兼容旧数据），则解析
-                log.warn("文件未包含已解析的SQL，进行解析: fileId={}", fileInfo.getFileId());
-                statements = sqlScriptParser.parseScript(file.getContent());
+                statements = sqlScriptParser.parseScript(content);
+            } else if (statements != null) {
+                // 已有解析结果，使用
+            } else {
+                // 未解析的文件：边解析边执行模式
+                log.info("文件未预解析，将边解析边执行: fileId={}", fileInfo.getFileId());
+                statements = null;
             }
             
             List<Long> targetConnectionIds = resolveConnectionIds(fileInfo);
             if (targetConnectionIds.isEmpty()) {
                 throw new RuntimeException("文件未分配数据源: " + fileInfo.getFileName());
             }
-
             uniqueConnectionIds.addAll(targetConnectionIds);
+            int order = fileInfo.getOrder() != null ? fileInfo.getOrder() : 0;
 
-            for (Long connectionId : targetConnectionIds) {
-                for (int i = 0; i < statements.size(); i++) {
-                    ParsedSqlStatement statement = statements.get(i);
-                    ScriptExecutionItem item = new ScriptExecutionItem();
-                    item.setFileId(fileInfo.getFileId());
-                    item.setFileName(fileInfo.getFileName());
-                    item.setScriptIndex(i);
-                    item.setSql(statement.getSql());
-                    item.setConnectionId(connectionId);
-                    item.setOrder(fileInfo.getOrder() != null ? fileInfo.getOrder() : 0);
-                    item.setIsBlockStatement(statement.isBlockStatement());
-                    executionItems.add(item);
+            if (statements != null) {
+                for (Long connectionId : targetConnectionIds) {
+                    for (int i = 0; i < statements.size(); i++) {
+                        ParsedSqlStatement statement = statements.get(i);
+                        ScriptExecutionItem item = new ScriptExecutionItem();
+                        item.setFileId(fileInfo.getFileId());
+                        item.setFileName(fileInfo.getFileName());
+                        item.setScriptIndex(i);
+                        item.setSql(statement.getSql());
+                        item.setConnectionId(connectionId);
+                        item.setOrder(order);
+                        item.setIsBlockStatement(statement.isBlockStatement());
+                        executionItems.add(item);
+                    }
+                }
+            } else {
+                for (Long connectionId : targetConnectionIds) {
+                    streamingWorks.add(new StreamingFileWork(connectionId, fileInfo.getFileId(),
+                        fileInfo.getFileName(), content, order));
                 }
             }
         }
         
-        // 按顺序排序
         executionItems.sort(Comparator
             .comparing(ScriptExecutionItem::getOrder)
             .thenComparing(ScriptExecutionItem::getFileId)
             .thenComparing(ScriptExecutionItem::getConnectionId)
             .thenComparing(ScriptExecutionItem::getScriptIndex));
         
-        // 创建执行任务
         List<Long> taskConnectionIds = request.getConnectionIds();
         if (taskConnectionIds == null || taskConnectionIds.isEmpty()) {
             taskConnectionIds = new ArrayList<>(uniqueConnectionIds);
         }
         ExecutionTask task = new ExecutionTask(taskId, executionItems, taskConnectionIds);
+        task.setStreamingWorks(streamingWorks);
         task.setContinueOnError(Boolean.TRUE.equals(request.getContinueOnError()));
+        task.setPromptOnError(Boolean.TRUE.equals(request.getPromptOnError()) && !streamingWorks.isEmpty());
         taskStorage.put(taskId, task);
         
-        // 异步执行
         executorService.submit(() -> executeTask(task));
         
-        log.info("开始批量执行: taskId={}, totalScripts={}", taskId, executionItems.size());
+        log.info("开始批量执行: taskId={}, 预解析项={}, 流式(边解析边执行)数={}", 
+            taskId, executionItems.size(), streamingWorks.size());
         return taskId;
     }
     
@@ -883,6 +910,18 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             task.cancel();
             log.info("取消执行任务: taskId={}", taskId);
         }
+    }
+    
+    /**
+     * 提交用户对执行错误的决策（继续或停止）
+     */
+    public void submitErrorDecision(String taskId, boolean continueExecution) {
+        ExecutionTask task = taskStorage.get(taskId);
+        if (task == null) {
+            throw new RuntimeException("任务不存在: " + taskId);
+        }
+        task.submitErrorDecision(continueExecution);
+        log.info("用户错误决策: taskId={}, continue={}", taskId, continueExecution);
     }
     
     @Override
@@ -1064,8 +1103,6 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
     private void executeTask(ExecutionTask task) {
         task.setStatus(ExecutionStatus.RUNNING);
         
-        // 按数据源分组，同一数据源的脚本按顺序执行，不同数据源并行执行
-        // 使用LinkedHashMap保持插入顺序
         Map<Long, List<ScriptExecutionItem>> itemsByConnection = task.getExecutionItems().stream()
             .collect(Collectors.groupingBy(
                 ScriptExecutionItem::getConnectionId,
@@ -1073,21 +1110,26 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
                 Collectors.toList()
             ));
         
-        // 为每个数据源创建执行线程
+        Map<Long, List<StreamingFileWork>> streamingByConnection = task.getStreamingWorks().stream()
+            .collect(Collectors.groupingBy(StreamingFileWork::getConnectionId, LinkedHashMap::new, Collectors.toList()));
+        
+        for (Long cid : task.getConnectionIds()) {
+            itemsByConnection.putIfAbsent(cid, new ArrayList<>());
+            streamingByConnection.putIfAbsent(cid, new ArrayList<>());
+        }
+        
         List<CompletableFuture<Void>> futures = new ArrayList<>();
         
-        for (Map.Entry<Long, List<ScriptExecutionItem>> entry : itemsByConnection.entrySet()) {
-            Long connectionId = entry.getKey();
-            List<ScriptExecutionItem> items = entry.getValue();
-            
-            // 确保同一数据源内的脚本按顺序排序（order -> fileId -> scriptIndex）
+        for (Long connectionId : task.getConnectionIds()) {
+            List<ScriptExecutionItem> items = itemsByConnection.getOrDefault(connectionId, new ArrayList<>());
             items.sort(Comparator
                 .comparing(ScriptExecutionItem::getOrder)
                 .thenComparing(ScriptExecutionItem::getFileId)
                 .thenComparing(ScriptExecutionItem::getScriptIndex));
+            List<StreamingFileWork> streamWorks = streamingByConnection.getOrDefault(connectionId, new ArrayList<>());
             
             CompletableFuture<Void> future = CompletableFuture.runAsync(() -> {
-                executeItemsForConnection(task, connectionId, items);
+                executeItemsForConnection(task, connectionId, items, streamWorks);
             }, executorService);
             
             futures.add(future);
@@ -1159,11 +1201,35 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         }
     }
     
+    /** 流式文件工作项（边解析边执行） */
+    static class StreamingFileWork {
+        final Long connectionId;
+        final String fileId;
+        final String fileName;
+        final String content;
+        final int order;
+        
+        StreamingFileWork(Long connectionId, String fileId, String fileName, String content, int order) {
+            this.connectionId = connectionId;
+            this.fileId = fileId;
+            this.fileName = fileName;
+            this.content = content;
+            this.order = order;
+        }
+        
+        Long getConnectionId() { return connectionId; }
+        String getFileId() { return fileId; }
+        String getFileName() { return fileName; }
+        String getContent() { return content; }
+        int getOrder() { return order; }
+    }
+    
     /**
-     * 为特定数据源执行脚本列表
+     * 为特定数据源执行脚本列表（含流式文件：边解析边执行）
      */
     private void executeItemsForConnection(ExecutionTask task, Long connectionId, 
-                                          List<ScriptExecutionItem> items) {
+                                          List<ScriptExecutionItem> items,
+                                          List<StreamingFileWork> streamingWorks) {
         ConnectionConfig config = connectionRepository.findById(connectionId)
             .orElseThrow(() -> new RuntimeException("连接配置不存在: " + connectionId));
         
@@ -1180,138 +1246,71 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             conn.setAutoCommit(false);
             
             try {
-                // 按文件分组，同一文件的脚本在同一事务中
-                // 使用LinkedHashMap保持文件顺序（按order排序后的顺序）
+                // 合并预解析与流式工作，按 (order, fileId) 排序以保证文件顺序
+                List<Object> workUnits = new ArrayList<>();
                 Map<String, List<ScriptExecutionItem>> itemsByFile = items.stream()
-                    .collect(Collectors.groupingBy(
-                        ScriptExecutionItem::getFileId,
-                        LinkedHashMap::new,
-                        Collectors.toList()
-                    ));
+                    .collect(Collectors.groupingBy(ScriptExecutionItem::getFileId, LinkedHashMap::new, Collectors.toList()));
+                for (Map.Entry<String, List<ScriptExecutionItem>> e : itemsByFile.entrySet()) {
+                    List<ScriptExecutionItem> fl = e.getValue();
+                    if (!fl.isEmpty()) {
+                        int ord = fl.get(0).getOrder();
+                        workUnits.add(new Object[] { ord, e.getKey(), "pre", fl });
+                    }
+                }
+                for (StreamingFileWork w : streamingWorks) {
+                    workUnits.add(new Object[] { w.getOrder(), w.getFileId(), "stream", w });
+                }
+                workUnits.sort(Comparator
+                    .<Object>comparingInt(x -> (Integer) ((Object[]) x)[0])
+                    .thenComparing(x -> (String) ((Object[]) x)[1]));
                 
-                // 严格按顺序执行每个文件（一个文件一个事务）
-                for (Map.Entry<String, List<ScriptExecutionItem>> fileEntry : itemsByFile.entrySet()) {
-                    List<ScriptExecutionItem> fileItems = fileEntry.getValue();
-                    
-                    // 按脚本索引排序，确保文件内SQL按顺序执行
-                    fileItems.sort(Comparator.comparing(ScriptExecutionItem::getScriptIndex));
-                    
-                    // 每个文件执行前，检查连接有效性，如果失效则重新获取
+                for (Object unit : workUnits) {
+                    Object[] arr = (Object[]) unit;
+                    if (task.isCancelled()) break;
                     try {
                         if (conn == null || conn.isClosed() || !conn.isValid(5)) {
-                            log.warn("连接已失效，重新获取连接: connectionId={}", connectionId);
-                            // 如果连接失效，重新获取
-                            if (conn != null && !conn.isClosed()) {
-                                try {
-                                    conn.close();
-                                } catch (SQLException e) {
-                                    log.warn("关闭失效连接失败", e);
-                                }
-                            }
-                            conn = connectionManager.getConnection(connectionId, 
-                                convertToDTO(config), dbType);
-                            // 重新设置事务模式
+                            if (conn != null && !conn.isClosed()) try { conn.close(); } catch (SQLException e) {}
+                            conn = connectionManager.getConnection(connectionId, convertToDTO(config), dbType);
                             conn.setAutoCommit(false);
                         }
                     } catch (SQLException e) {
                         log.error("重新获取连接失败: connectionId={}", connectionId, e);
-                        // 标记所有未执行的脚本为失败
-                        for (ScriptExecutionItem item : fileItems) {
-                            if (item.getStatus() == ExecutionStatus.PENDING) {
-                                item.setStatus(ExecutionStatus.FAILED);
-                                item.setErrorMessage("连接失效且无法重新获取: " + e.getMessage());
-                                task.getFailedCount().incrementAndGet();
-                            }
-                        }
-                        if (!task.getContinueOnError()) {
-                            throw new RuntimeException("连接失效且无法重新获取: " + e.getMessage(), e);
-                        }
-                        continue; // 跳过当前文件，继续执行下一个文件
+                        throw new RuntimeException("连接失效: " + e.getMessage(), e);
                     }
-                    
-                    // 每个文件一个独立事务
-                    // 在同一事务中执行同一文件的所有脚本
                     try {
-                        for (ScriptExecutionItem item : fileItems) {
-                            if (task.isCancelled()) {
-                                throw new InterruptedException("任务已取消");
-                            }
-                            
-                            executeScriptItem(task, conn, item, dbType, config);
+                        if ("pre".equals(arr[2])) {
+                            List<ScriptExecutionItem> fileItems = (List<ScriptExecutionItem>) arr[3];
+                            fileItems.sort(Comparator.comparing(ScriptExecutionItem::getScriptIndex));
+                            runPreParsedFile(task, conn, fileItems, config, dbType);
+                        } else {
+                            executeStreamingFile(task, conn, (StreamingFileWork) arr[3], config, dbType);
                         }
-                        
-                        // 提交事务（一个文件的事务）
-                        conn.commit();
-                        
-                        // 所有脚本都已成功（在executeScriptItem中已标记），这里不需要再处理
-                        // 但需要确保所有已执行的脚本都是SUCCESS状态
-                        for (ScriptExecutionItem item : fileItems) {
-                            if (item.getStatus() == ExecutionStatus.SUCCESS) {
-                                // 确保成功的SQL没有错误信息
-                                item.setErrorMessage(null);
-                            }
-                        }
-                        
+                        if (conn != null && !conn.isClosed()) conn.commit();
                     } catch (Exception e) {
-                        // 回滚事务（一个文件的事务）
-                        try {
-                            if (conn != null && !conn.isClosed()) {
-                                conn.rollback();
-                            }
-                        } catch (SQLException rollbackEx) {
-                            log.warn("回滚事务失败", rollbackEx);
-                        }
-                        
-                        // 处理执行结果：已成功执行的SQL根据类型决定是否标记为"已执行被回滚"
-                        // DDL和DML语句已执行后不回滚，保持SUCCESS状态
-                        for (ScriptExecutionItem item : fileItems) {
-                            if (item.getStatus() == ExecutionStatus.SUCCESS) {
-                                // 判断是否为DDL或DML语句
-                                boolean isDdl = isDdlStatement(item.getSqlType());
-                                boolean isDml = isDmlStatement(item.getSqlType());
-                                
-                                if (isDdl || isDml) {
-                                    // DDL和DML语句已执行后不回滚，保持SUCCESS状态
-                                    // 这些语句在数据库中已经生效，即使事务回滚也不会撤销
-                                    item.setStatus(ExecutionStatus.SUCCESS);
-                                    item.setErrorMessage(null);
-                                    // 保持成功计数不变
-                                } else {
-                                    // 其他类型的SQL（如SELECT等），标记为"已执行被回滚"
-                                    item.setStatus(ExecutionStatus.EXECUTED_ROLLED_BACK);
-                                    item.setErrorMessage(null); // 确保没有错误信息
-                                    // 调整计数：从成功计数中移除，增加到失败计数
-                                    task.getSuccessCount().decrementAndGet();
+                        try { if (conn != null && !conn.isClosed()) conn.rollback(); } catch (SQLException ex) {}
+                        if ("pre".equals(arr[2])) {
+                            List<ScriptExecutionItem> fileItems = (List<ScriptExecutionItem>) arr[3];
+                            for (ScriptExecutionItem item : fileItems) {
+                                if (item.getStatus() == ExecutionStatus.SUCCESS) {
+                                    if (!isDdlStatement(item.getSqlType()) && !isDmlStatement(item.getSqlType())) {
+                                        item.setStatus(ExecutionStatus.EXECUTED_ROLLED_BACK);
+                                        task.getSuccessCount().decrementAndGet();
+                                        task.getFailedCount().incrementAndGet();
+                                    }
+                                } else if (item.getStatus() == ExecutionStatus.PENDING) {
+                                    item.setStatus(ExecutionStatus.FAILED);
+                                    item.setErrorMessage(e.getMessage());
                                     task.getFailedCount().incrementAndGet();
                                 }
-                            } else if (item.getStatus() == ExecutionStatus.FAILED) {
-                                // 执行失败的SQL，错误信息已在executeScriptItem中设置，保持原样
-                                // 失败计数已在executeScriptItem中增加
-                            } else if (item.getStatus() == ExecutionStatus.PENDING) {
-                                // 未执行的脚本，标记为失败并说明原因
-                                item.setStatus(ExecutionStatus.FAILED);
-                                String errorMsg = e.getMessage();
-                                if (errorMsg != null && errorMsg.contains("关闭的连接")) {
-                                    item.setErrorMessage("连接已关闭，此SQL未执行");
-                                } else {
-                                    item.setErrorMessage("由于前面的SQL执行失败，此SQL未执行");
-                                }
-                                task.getFailedCount().incrementAndGet();
                             }
                         }
-                        
-                        // 如果连接已关闭，标记连接为null，下次循环会重新获取
-                        if (e.getMessage() != null && e.getMessage().contains("关闭的连接")) {
-                            log.warn("检测到连接已关闭，将在下一个文件执行时重新获取连接");
-                            conn = null;
-                        }
-                        
-                        if (!task.getContinueOnError()) {
-                            throw e;
-                        }
+                        if (e.getMessage() != null && e.getMessage().contains("关闭的连接")) conn = null;
+                        if (!task.getContinueOnError()) throw e;
                     }
                 }
-                
+            } catch (Exception e) {
+                log.error("执行脚本失败: connectionId={}", connectionId, e);
+                throw e;
             } finally {
                 // 恢复自动提交设置
                 if (conn != null && !conn.isClosed()) {
@@ -1401,6 +1400,58 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         return upperType.equals("INSERT") || 
                upperType.equals("UPDATE") || 
                upperType.equals("DELETE");
+    }
+    
+    private void runPreParsedFile(ExecutionTask task, Connection conn,
+            List<ScriptExecutionItem> fileItems, ConnectionConfig config, DatabaseType dbType) throws Exception {
+        for (ScriptExecutionItem item : fileItems) {
+            if (task.isCancelled()) throw new InterruptedException("任务已取消");
+            executeScriptItem(task, conn, item, dbType, config);
+        }
+    }
+    
+    /**
+     * 边解析边执行：每解析出一条SQL立即执行，不预加载全部
+     */
+    private void executeStreamingFile(ExecutionTask task, Connection conn, StreamingFileWork work,
+            ConnectionConfig config, DatabaseType dbType) throws Exception {
+        sqlScriptParser.forEachStatement(work.getContent(), stmt -> {
+            if (task.isCancelled()) throw new RuntimeException("任务已取消");
+            ScriptExecutionItem item = new ScriptExecutionItem();
+            item.setFileId(work.getFileId());
+            item.setFileName(work.getFileName());
+            item.setScriptIndex(stmt.getIndex());
+            item.setSql(stmt.getSql());
+            item.setConnectionId(work.getConnectionId());
+            item.setOrder(work.getOrder());
+            item.setIsBlockStatement(stmt.isBlockStatement());
+            task.addExecutionItem(item);
+            try {
+                executeScriptItem(task, conn, item, dbType, config);
+            } catch (Exception e) {
+                task.getExecutedCount().incrementAndGet();
+                task.getFailedCount().incrementAndGet();
+                if (task.getPromptOnError()) {
+                    BatchExecutionResponse.PendingErrorDecision info = new BatchExecutionResponse.PendingErrorDecision();
+                    info.setFileName(work.getFileName());
+                    info.setScriptIndex(stmt.getIndex());
+                    info.setSql(stmt.getSql());
+                    info.setErrorMessage(e.getMessage());
+                    try {
+                        boolean cont = task.waitForErrorDecision(info);
+                        if (!cont) {
+                            task.cancel();
+                            throw new RuntimeException("用户选择停止执行");
+                        }
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw new RuntimeException(ie);
+                    }
+                } else {
+                    throw new RuntimeException(e);
+                }
+            }
+        });
     }
     
     /**
@@ -1626,7 +1677,7 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
      * 执行状态
      */
     public enum ExecutionStatus {
-        PENDING, RUNNING, SUCCESS, FAILED, CANCELLED, COMPLETED, EXECUTED_ROLLED_BACK
+        PENDING, RUNNING, SUCCESS, FAILED, CANCELLED, COMPLETED, EXECUTED_ROLLED_BACK, AWAITING_DECISION
     }
     
     /**
@@ -1704,20 +1755,67 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         private final String taskId;
         private final List<ScriptExecutionItem> executionItems;
         private final List<Long> connectionIds;
+        private List<StreamingFileWork> streamingWorks = new ArrayList<>();
         private final AtomicInteger executedCount = new AtomicInteger(0);
         private final AtomicInteger successCount = new AtomicInteger(0);
         private final AtomicInteger failedCount = new AtomicInteger(0);
         private final AtomicBoolean cancelled = new AtomicBoolean(false);
         private final AtomicBoolean continueOnError = new AtomicBoolean(false);
+        private final AtomicBoolean promptOnError = new AtomicBoolean(false);
+        private final Object errorDecisionLock = new Object();
+        private volatile boolean errorDecisionContinue = false;
+        private volatile boolean errorDecisionReceived = false;
         
         private ExecutionStatus status = ExecutionStatus.PENDING;
         private String errorMessage;
+        private BatchExecutionResponse.PendingErrorDecision pendingErrorDecision;
         
         public ExecutionTask(String taskId, List<ScriptExecutionItem> executionItems, 
                            List<Long> connectionIds) {
             this.taskId = taskId;
             this.executionItems = executionItems;
             this.connectionIds = connectionIds;
+        }
+        
+        public void addExecutionItem(ScriptExecutionItem item) {
+            executionItems.add(item);
+        }
+        
+        public void setStreamingWorks(List<StreamingFileWork> works) {
+            this.streamingWorks = works != null ? works : new ArrayList<>();
+        }
+        
+        public List<StreamingFileWork> getStreamingWorks() {
+            return streamingWorks;
+        }
+        
+        public void setPromptOnError(boolean v) { promptOnError.set(v); }
+        public boolean getPromptOnError() { return promptOnError.get(); }
+        
+        /** 出错时暂停，等待用户决策。返回 true=继续执行，false=停止 */
+        public boolean waitForErrorDecision(BatchExecutionResponse.PendingErrorDecision info) throws InterruptedException {
+            pendingErrorDecision = info;
+            status = ExecutionStatus.AWAITING_DECISION;
+            synchronized (errorDecisionLock) {
+                errorDecisionReceived = false;
+                while (!errorDecisionReceived) {
+                    errorDecisionLock.wait();
+                }
+            }
+            return errorDecisionContinue;
+        }
+        
+        public void submitErrorDecision(boolean continueExec) {
+            synchronized (errorDecisionLock) {
+                errorDecisionContinue = continueExec;
+                errorDecisionReceived = true;
+                pendingErrorDecision = null;
+                errorDecisionLock.notifyAll();
+            }
+        }
+        
+        public BatchExecutionResponse.PendingErrorDecision getPendingErrorDecision() {
+            return pendingErrorDecision;
         }
         
         public void cancel() {
@@ -1741,6 +1839,7 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
                 (executedCount.get() * 100 / executionItems.size());
             response.setProgress(progress);
             response.setErrorMessage(errorMessage);
+            response.setPendingErrorDecision(pendingErrorDecision);
             
             // 转换执行结果
             List<BatchExecutionResponse.ScriptExecutionResult> results = new ArrayList<>();

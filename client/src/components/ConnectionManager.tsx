@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Table,
   Button,
@@ -19,7 +19,7 @@ import {
   Card,
   Checkbox,
 } from 'antd';
-import { PlusOutlined, EditOutlined, DeleteOutlined, CheckCircleOutlined, ApartmentOutlined, SearchOutlined, MinusCircleOutlined } from '@ant-design/icons';
+import { PlusOutlined, EditOutlined, DeleteOutlined, CheckCircleOutlined, ApartmentOutlined, SearchOutlined, MinusCircleOutlined, CopyOutlined, UploadOutlined, DownloadOutlined } from '@ant-design/icons';
 import api from '../utils/api';
 import { ConnectionConfig, Result, ConnectionGroup, ConnectionGroupDetail } from '../types';
 
@@ -45,6 +45,7 @@ const ConnectionManager: React.FC = () => {
   const [currentGroupId, setCurrentGroupId] = useState<number | undefined>();
   const [connectionSearchText, setConnectionSearchText] = useState<string>('');
   const [selectedConnectionIds, setSelectedConnectionIds] = useState<number[]>([]);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (activeTab === 'connections') {
@@ -129,6 +130,58 @@ const ConnectionManager: React.FC = () => {
       ...record,
       redisClusterMode: redisClusterMode,
       redisClusterNodes: redisClusterNodes,
+      dynamicParams: record.databaseType === 'redis' ? undefined : (paramsArray.length > 0 ? paramsArray : [{ key: '', value: '' }]),
+    });
+    setModalVisible(true);
+  };
+
+  // 复制连接：以当前记录为模板，打开“新建连接”弹窗
+  const handleCopy = (record: ConnectionConfig) => {
+    setEditingId(undefined);
+    setDatabaseType(record.databaseType);
+
+    // 处理动态参数，复用与编辑相同的解析逻辑
+    let dynamicParams: Record<string, string> = {};
+    if (record.dynamicParams) {
+      if (typeof record.dynamicParams === 'string') {
+        const trimmed = record.dynamicParams.trim();
+        if (trimmed) {
+          try {
+            dynamicParams = JSON.parse(trimmed);
+          } catch (e) {
+            console.warn('解析动态参数失败', e);
+            dynamicParams = {};
+          }
+        }
+      } else {
+        dynamicParams = record.dynamicParams;
+      }
+    }
+
+    let redisClusterMode = false;
+    let redisClusterNodes = undefined as any;
+    if (record.databaseType === 'redis') {
+      redisClusterMode = dynamicParams.redisClusterMode === 'true';
+      redisClusterNodes = (dynamicParams as any).redisClusterNodes;
+      delete (dynamicParams as any).redisClusterMode;
+      delete (dynamicParams as any).redisClusterNodes;
+    }
+    setRedisClusterMode(redisClusterMode);
+
+    const paramsArray = Object.entries(dynamicParams)
+      .filter(([key]) => key && key.trim())
+      .map(([key, value]) => ({
+        key,
+        value: value || '',
+      }));
+
+    // 名称加后缀，id 清空，其它字段复用
+    form.setFieldsValue({
+      ...record,
+      id: undefined,
+      name: `${record.name}_副本`,
+      redisClusterMode,
+      redisClusterNodes,
       dynamicParams: record.databaseType === 'redis' ? undefined : (paramsArray.length > 0 ? paramsArray : [{ key: '', value: '' }]),
     });
     setModalVisible(true);
@@ -405,6 +458,13 @@ const ConnectionManager: React.FC = () => {
           >
             编辑
           </Button>
+          <Button
+            type="link"
+            icon={<CopyOutlined />}
+            onClick={() => handleCopy(record)}
+          >
+            复制
+          </Button>
           <Popconfirm
             title="确定删除吗？"
             onConfirm={() => record.id && handleDelete(record.id)}
@@ -417,6 +477,67 @@ const ConnectionManager: React.FC = () => {
       ),
     },
   ];
+
+  // 导出所有连接为 JSON 文件
+  const handleExportConnections = () => {
+    if (!connections.length) {
+      message.info('当前没有可导出的连接');
+      return;
+    }
+    // 导出时不包含 id，避免与目标环境已有 ID 冲突
+    const data = connections.map(({ id, ...rest }) => rest);
+    const blob = new Blob([JSON.stringify(data, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'connections-export.json';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    message.success('连接导出成功');
+  };
+
+  // 点击“导入”按钮
+  const handleImportClick = () => {
+    importInputRef.current?.click();
+  };
+
+  // 处理导入文件
+  const handleImportFileChange: React.ChangeEventHandler<HTMLInputElement> = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const list: any[] = Array.isArray(parsed) ? parsed : parsed?.connections || [];
+      if (!Array.isArray(list) || !list.length) {
+        throw new Error('导入文件中未找到连接数据');
+      }
+      let successCount = 0;
+      for (const item of list) {
+        try {
+          const { id, ...rest } = item;
+          await api.post('/connection', rest);
+          successCount++;
+        } catch (innerErr: any) {
+          console.error('导入单条连接失败:', innerErr);
+        }
+      }
+      message.success(`导入完成，成功 ${successCount} 条`);
+      loadConnections();
+    } catch (err: any) {
+      console.error('导入连接失败:', err);
+      message.error('导入连接失败: ' + (err.message || '文件格式错误'));
+    } finally {
+      // 重置 input，否则同一文件无法再次触发 change
+      if (e.target) {
+        e.target.value = '';
+      }
+    }
+  };
 
   // 分组管理相关函数
   const loadGroups = async () => {
@@ -668,9 +789,24 @@ const ConnectionManager: React.FC = () => {
       <Tabs activeKey={activeTab} onChange={setActiveTab}>
         <Tabs.TabPane tab="连接管理" key="connections">
           <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <Button type="primary" icon={<PlusOutlined />} onClick={handleAdd}>
-              新建连接
-            </Button>
+            <Space>
+              <Button type="primary" icon={<PlusOutlined />} onClick={handleAdd}>
+                新建连接
+              </Button>
+              <Button icon={<DownloadOutlined />} onClick={handleExportConnections}>
+                导出连接
+              </Button>
+              <Button icon={<UploadOutlined />} onClick={handleImportClick}>
+                导入连接
+              </Button>
+              <input
+                type="file"
+                accept="application/json"
+                ref={importInputRef}
+                style={{ display: 'none' }}
+                onChange={handleImportFileChange}
+              />
+            </Space>
             <Input
               placeholder="搜索连接（名称、类型、主机、端口、数据库、用户名）"
               prefix={<SearchOutlined />}

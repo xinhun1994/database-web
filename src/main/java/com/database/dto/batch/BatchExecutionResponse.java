@@ -14,7 +14,7 @@ public class BatchExecutionResponse {
     private String taskId;
     
     /**
-     * 执行状态：RUNNING, COMPLETED, FAILED, CANCELLED
+     * 执行状态：RUNNING, COMPLETED, FAILED, CANCELLED, AWAITING_DECISION（等待用户选择是否继续）
      */
     private String status;
     
@@ -52,6 +52,11 @@ public class BatchExecutionResponse {
      * 错误信息
      */
     private String errorMessage;
+    
+    /**
+     * 等待用户决策时的错误信息（status=AWAITING_DECISION 时有效）
+     */
+    private PendingErrorDecision pendingErrorDecision;
     
     /**
      * 脚本执行结果
@@ -107,6 +112,15 @@ public class BatchExecutionResponse {
          * 数据源名称
          */
         private String connectionName;
+    }
+    
+    /** 等待用户决策时的错误详情 */
+    @Data
+    public static class PendingErrorDecision {
+        private String fileName;
+        private Integer scriptIndex;
+        private String sql;
+        private String errorMessage;
     }
 }
 

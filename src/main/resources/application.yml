@@ -61,6 +61,17 @@ spring:
         max-idle: 8
         min-idle: 0
 
+# 前后端敏感信息传输加密（SQL、密码等）
+app:
+  transmit:
+    encrypt-sensitive: false  # 关闭 RSA 传输加密，仅对密码等字段使用 MD5，其他依赖 HTTPS
+    key-file: data/transmit-crypto.key  # RSA 密钥对持久化路径，重启后不变，避免解密失败
+  # 默认用户（首次启动时创建，若已存在则跳过）
+  default-users:
+    query:
+      username: query   # 默认查询用户：可创建数据源、执行查询、汇总查询、查看数据库对象
+      password: query  # 建议首次登录后修改密码
+
 jwt:
   secret: database-web-secret-key-for-jwt-token-generation-minimum-256-bits
   expiration: 86400000 # 24小时

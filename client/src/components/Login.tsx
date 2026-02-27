@@ -3,6 +3,7 @@ import { Form, Input, Button, Card, message } from 'antd';
 import { UserOutlined, LockOutlined } from '@ant-design/icons';
 import { useAuth } from '../contexts/AuthContext';
 import { useNavigate } from 'react-router-dom';
+import md5 from 'md5';
 import './Login.css';
 
 const Login: React.FC = () => {
@@ -13,7 +14,8 @@ const Login: React.FC = () => {
   const onFinish = async (values: { username: string; password: string }) => {
     setLoading(true);
     try {
-      await login(values.username, values.password);
+      // 密码在传输前做 MD5，后端存储 bcrypt(MD5(plain))
+      await login(values.username, md5(values.password));
       // 根据用户角色重定向
       // 由于 login 后 user 可能还未更新，我们根据登录响应中的角色来判断
       // 这里先重定向到 explorer，如果用户是 ADMIN，可以在 Layout 中看到连接管理菜单

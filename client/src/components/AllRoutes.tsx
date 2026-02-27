@@ -13,6 +13,7 @@ import Settings from './Settings';
 import StatisticsQuery from './StatisticsQuery';
 import RedisManager from './RedisManager';
 import RouteCacheContainer from './RouteCacheContainer';
+import { useAuth } from '../contexts/AuthContext';
 
 /**
  * 所有路由组件
@@ -22,11 +23,12 @@ import RouteCacheContainer from './RouteCacheContainer';
 const AllRoutes: React.FC = () => {
   const location = useLocation();
   const currentPath = location.pathname;
+  const { hasRole } = useAuth();
 
   // 处理默认路由重定向
   if (currentPath === '/') {
     return (
-      <ProtectedRoute>
+      <ProtectedRoute active>
         <Layout>
           <Navigate to="/explorer" replace />
         </Layout>
@@ -37,16 +39,18 @@ const AllRoutes: React.FC = () => {
   return (
     <div style={{ position: 'relative', width: '100%', height: '100%' }}>
       {/* 所有需要缓存的路由，都渲染但只显示当前匹配的 */}
-      <RouteCacheContainer cacheKey="/connection" isActive={currentPath === '/connection'}>
-        <ProtectedRoute requiredRoles={['ADMIN']}>
-          <Layout>
-            <ConnectionManager />
-          </Layout>
-        </ProtectedRoute>
-      </RouteCacheContainer>
+      {hasRole('ADMIN') && (
+        <RouteCacheContainer cacheKey="/connection" isActive={currentPath === '/connection'}>
+          <ProtectedRoute requiredRoles={['ADMIN']} active={currentPath === '/connection'}>
+            <Layout>
+              <ConnectionManager />
+            </Layout>
+          </ProtectedRoute>
+        </RouteCacheContainer>
+      )}
       
       <RouteCacheContainer cacheKey="/explorer" isActive={currentPath === '/explorer'}>
-        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']}>
+        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']} active={currentPath === '/explorer'}>
           <Layout>
             <DatabaseExplorer />
           </Layout>
@@ -54,7 +58,7 @@ const AllRoutes: React.FC = () => {
       </RouteCacheContainer>
       
       <RouteCacheContainer cacheKey="/query" isActive={currentPath === '/query'}>
-        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']}>
+        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']} active={currentPath === '/query'}>
           <Layout>
             <QueryEditor />
           </Layout>
@@ -62,7 +66,7 @@ const AllRoutes: React.FC = () => {
       </RouteCacheContainer>
       
       <RouteCacheContainer cacheKey="/query-history" isActive={currentPath === '/query-history'}>
-        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']}>
+        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']} active={currentPath === '/query-history'}>
           <Layout>
             <QueryHistory />
           </Layout>
@@ -70,7 +74,7 @@ const AllRoutes: React.FC = () => {
       </RouteCacheContainer>
       
       <RouteCacheContainer cacheKey="/ai-chat" isActive={currentPath === '/ai-chat'}>
-        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']}>
+        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']} active={currentPath === '/ai-chat'}>
           <Layout>
             <AIChat />
           </Layout>
@@ -78,7 +82,7 @@ const AllRoutes: React.FC = () => {
       </RouteCacheContainer>
       
       <RouteCacheContainer cacheKey="/batch-execution" isActive={currentPath === '/batch-execution'}>
-        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE']}>
+        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE']} active={currentPath === '/batch-execution'}>
           <Layout>
             <BatchExecution />
           </Layout>
@@ -86,7 +90,7 @@ const AllRoutes: React.FC = () => {
       </RouteCacheContainer>
       
       <RouteCacheContainer cacheKey="/statistics-query" isActive={currentPath === '/statistics-query'}>
-        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']}>
+        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']} active={currentPath === '/statistics-query'}>
           <Layout>
             <StatisticsQuery />
           </Layout>
@@ -94,28 +98,32 @@ const AllRoutes: React.FC = () => {
       </RouteCacheContainer>
       
       <RouteCacheContainer cacheKey="/redis" isActive={currentPath === '/redis'}>
-        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']}>
+        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']} active={currentPath === '/redis'}>
           <Layout>
             <RedisManager />
           </Layout>
         </ProtectedRoute>
       </RouteCacheContainer>
       
-      <RouteCacheContainer cacheKey="/user" isActive={currentPath === '/user'}>
-        <ProtectedRoute requiredRoles={['ADMIN']}>
-          <Layout>
-            <UserManagement />
-          </Layout>
-        </ProtectedRoute>
-      </RouteCacheContainer>
+      {hasRole('ADMIN') && (
+        <RouteCacheContainer cacheKey="/user" isActive={currentPath === '/user'}>
+          <ProtectedRoute requiredRoles={['ADMIN']} active={currentPath === '/user'}>
+            <Layout>
+              <UserManagement />
+            </Layout>
+          </ProtectedRoute>
+        </RouteCacheContainer>
+      )}
       
-      <RouteCacheContainer cacheKey="/settings" isActive={currentPath === '/settings'}>
-        <ProtectedRoute requiredRoles={['ADMIN']}>
-          <Layout>
-            <Settings />
-          </Layout>
-        </ProtectedRoute>
-      </RouteCacheContainer>
+      {hasRole('ADMIN') && (
+        <RouteCacheContainer cacheKey="/settings" isActive={currentPath === '/settings'}>
+          <ProtectedRoute requiredRoles={['ADMIN']} active={currentPath === '/settings'}>
+            <Layout>
+              <Settings />
+            </Layout>
+          </ProtectedRoute>
+        </RouteCacheContainer>
+      )}
     </div>
   );
 };

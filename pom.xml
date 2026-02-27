@@ -151,6 +151,17 @@
             <artifactId>jackson-databind</artifactId>
         </dependency>
 
+        <!-- jdeserialize for Java serialization parsing -->
+        <!-- Note: jdeserialize is not in Maven Central, you may need to install it locally -->
+        <!-- Or use the improved manual parser instead -->
+        <!--
+        <dependency>
+            <groupId>com.github.unsynchronized</groupId>
+            <artifactId>jdeserialize</artifactId>
+            <version>1.2</version>
+        </dependency>
+        -->
+
         <!-- Apache POI for Excel export -->
         <dependency>
             <groupId>org.apache.poi</groupId>

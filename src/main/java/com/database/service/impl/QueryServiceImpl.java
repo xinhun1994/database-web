@@ -402,37 +402,73 @@ public class QueryServiceImpl implements QueryService {
         
         // 处理其他Oracle特定类型
         if (className.startsWith("oracle.")) {
-            // 对于其他Oracle类型，尝试转换为字符串或使用toString
-            try {
-                // 根据SQL类型尝试不同的转换方法
-                int sqlType = metaData.getColumnType(columnIndex);
-                switch (sqlType) {
-                    case Types.TIMESTAMP:
-                    case Types.TIMESTAMP_WITH_TIMEZONE:
-                        Timestamp ts = rs.getTimestamp(columnIndex);
-                        return ts != null ? ts : value.toString();
-                    case Types.DATE:
-                        java.sql.Date d = rs.getDate(columnIndex);
-                        return d != null ? d : value.toString();
-                    case Types.TIME:
-                        Time t = rs.getTime(columnIndex);
-                        return t != null ? t : value.toString();
-                    case Types.DECIMAL:
-                    case Types.NUMERIC:
-                        java.math.BigDecimal bd = rs.getBigDecimal(columnIndex);
-                        return bd != null ? bd : value.toString();
-                    default:
-                        // 对于其他类型，尝试toString
-                        return value.toString();
-                }
-            } catch (Exception e) {
-                // 如果转换失败，返回字符串表示
-                return value.toString();
-            }
+            return convertNonStandardTypeToSafe(rs, metaData, columnIndex, value);
         }
         
-        // 对于Java标准类型，直接返回
+        // 处理达梦(DM)驱动类型：DmProperties、EPGroup 等含循环引用，Jackson 序列化会 StackOverflow
+        if (className.startsWith("dm.")) {
+            return convertNonStandardTypeToSafe(rs, metaData, columnIndex, value);
+        }
+        
+        // 其他非 JDBC 标准包（如厂商内部类）统一转成可序列化类型，避免循环引用或不可序列化
+        if (!isJacksonSafeType(value)) {
+            return convertNonStandardTypeToSafe(rs, metaData, columnIndex, value);
+        }
+        
         return value;
+    }
+    
+    /**
+     * 按 SQL 类型尝试转为标准类型，失败则 toString，保证可被 Jackson 安全序列化
+     */
+    private Object convertNonStandardTypeToSafe(ResultSet rs, ResultSetMetaData metaData, int columnIndex, Object value) {
+        try {
+            int sqlType = metaData.getColumnType(columnIndex);
+            switch (sqlType) {
+                case Types.TIMESTAMP:
+                case Types.TIMESTAMP_WITH_TIMEZONE:
+                    Timestamp ts = rs.getTimestamp(columnIndex);
+                    return ts != null ? ts : value.toString();
+                case Types.DATE:
+                    java.sql.Date d = rs.getDate(columnIndex);
+                    return d != null ? d : value.toString();
+                case Types.TIME:
+                    Time t = rs.getTime(columnIndex);
+                    return t != null ? t : value.toString();
+                case Types.DECIMAL:
+                case Types.NUMERIC:
+                    java.math.BigDecimal bd = rs.getBigDecimal(columnIndex);
+                    return bd != null ? bd : value.toString();
+                case Types.CLOB:
+                case Types.NCLOB:
+                    java.sql.Clob clob = rs.getClob(columnIndex);
+                    return clob != null ? clob.getSubString(1, (int) Math.min(clob.length(), 65535)) : null;
+                case Types.BLOB:
+                    java.sql.Blob blob = rs.getBlob(columnIndex);
+                    return blob != null ? "[BLOB, length=" + blob.length() + "]" : null;
+                default:
+                    return value.toString();
+            }
+        } catch (Exception e) {
+            return value.toString();
+        }
+    }
+    
+    /**
+     * 判断是否为 Jackson 可安全序列化的简单类型（避免驱动内部对象含循环引用导致 StackOverflow）
+     */
+    private boolean isJacksonSafeType(Object value) {
+        if (value == null) {
+            return true;
+        }
+        return value instanceof String
+                || value instanceof Number
+                || value instanceof Boolean
+                || value instanceof java.util.Date
+                || value instanceof java.sql.Date
+                || value instanceof java.sql.Time
+                || value instanceof java.sql.Timestamp
+                || value instanceof byte[];
     }
     
     private int executeUpdate(Connection conn, String sql, DatabaseType dbType, boolean isPlSqlBlock) throws SQLException {

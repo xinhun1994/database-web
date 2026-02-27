@@ -36,10 +36,13 @@ public class BatchExecutionController {
     
     /**
      * 上传SQL文件
+     * @param parseSql 是否在上传时解析SQL，默认true。为false时仅上传不解析，执行时再解析
      */
     @PostMapping("/upload")
     @RequireRole({"ADMIN", "EXECUTE"})
-    public Result<UploadResponse> uploadFile(@RequestParam("file") MultipartFile file) {
+    public Result<UploadResponse> uploadFile(
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "parseSql", defaultValue = "true") Boolean parseSql) {
         try {
             if (file.isEmpty()) {
                 return Result.error("文件不能为空");
@@ -51,16 +54,29 @@ public class BatchExecutionController {
             }
             
             String content = new String(file.getBytes(), StandardCharsets.UTF_8);
-            
-            // 先创建fileId和进度信息，立即返回，解析在后台异步进行
             String fileId = UUID.randomUUID().toString();
             
-            // 创建解析进度跟踪
+            if (Boolean.FALSE.equals(parseSql)) {
+                // 不解析：仅存储文件内容，执行时再解析
+                long startTime = System.currentTimeMillis();
+                batchExecutionServiceImpl.uploadScriptFileWithoutParsing(fileName, content, fileId);
+                long uploadTime = System.currentTimeMillis() - startTime;
+                
+                UploadResponse response = new UploadResponse();
+                response.setFileId(fileId);
+                response.setFileName(fileName);
+                response.setFileSize(file.getSize());
+                response.setContent(content);
+                response.setSqlCount(null); // 未解析
+                response.setUploadTime(uploadTime);
+                return Result.success(response);
+            }
+            
+            // 解析SQL：先创建进度信息，解析在后台异步进行
             BatchExecutionServiceImpl.ParseProgressInfo progressInfo = 
                 new BatchExecutionServiceImpl.ParseProgressInfo(fileId, fileName, (long) content.length());
             batchExecutionServiceImpl.getParseProgressStorage().put(fileId, progressInfo);
             
-            // 异步解析SQL（不阻塞接口返回）
             batchExecutionServiceImpl.getUploadExecutor().submit(() -> {
                 try {
                     batchExecutionServiceImpl.uploadScriptFile(fileName, content, fileId);
@@ -71,15 +87,13 @@ public class BatchExecutionController {
                 }
             });
             
-            // 立即返回响应，不等待解析完成
             UploadResponse response = new UploadResponse();
             response.setFileId(fileId);
             response.setFileName(fileName);
             response.setFileSize(file.getSize());
-            response.setContent(content); // 返回文件内容，方便前端使用
-            response.setSqlCount(0); // 解析中，暂时返回0
-            response.setUploadTime(0L); // 上传完成，但解析还在进行中
-            
+            response.setContent(content);
+            response.setSqlCount(0); // 解析中
+            response.setUploadTime(0L);
             return Result.success(response);
         } catch (IOException e) {
             log.error("上传文件失败", e);
@@ -89,14 +103,17 @@ public class BatchExecutionController {
     
     /**
      * 批量上传SQL文件（并行处理优化）
+     * @param parseSql 是否在上传时解析SQL，默认true
      */
     @PostMapping("/upload-multiple")
     @RequireRole({"ADMIN", "EXECUTE"})
-    public Result<List<UploadResponse>> uploadMultipleFiles(@RequestParam("files") MultipartFile[] files) {
+    public Result<List<UploadResponse>> uploadMultipleFiles(
+            @RequestParam("files") MultipartFile[] files,
+            @RequestParam(value = "parseSql", defaultValue = "true") Boolean parseSql) {
         try {
             List<UploadResponse> responses = Collections.synchronizedList(new ArrayList<>());
+            boolean doParse = Boolean.TRUE.equals(parseSql);
             
-            // 使用并行流处理多个文件上传和解析
             List<CompletableFuture<UploadResponse>> futures = new ArrayList<>();
             
             for (MultipartFile file : files) {
@@ -106,27 +123,29 @@ public class BatchExecutionController {
                 
                 CompletableFuture<UploadResponse> future = CompletableFuture.supplyAsync(() -> {
                     try {
-                String fileName = file.getOriginalFilename();
-                String content = new String(file.getBytes(), StandardCharsets.UTF_8);
-                
-                        // 上传文件并解析SQL（内部已经使用多线程解析）
+                        String fileName = file.getOriginalFilename();
+                        String content = new String(file.getBytes(), StandardCharsets.UTF_8);
                         long startTime = System.currentTimeMillis();
-                String fileId = batchExecutionService.uploadScriptFile(fileName, content);
+                        String fileId;
+                        
+                        if (doParse) {
+                            fileId = batchExecutionService.uploadScriptFile(fileName, content);
+                        } else {
+                            fileId = batchExecutionServiceImpl.uploadScriptFileWithoutParsing(fileName, content);
+                        }
                         long uploadTime = System.currentTimeMillis() - startTime;
                         
-                        // 获取解析信息
                         BatchExecutionServiceImpl.FileParseInfo parseInfo = 
                             batchExecutionServiceImpl.getFileParseInfo(fileId);
-                
-                UploadResponse response = new UploadResponse();
-                response.setFileId(fileId);
-                response.setFileName(fileName);
-                response.setFileSize(file.getSize());
-                        response.setContent(content); // 大文件可能不返回完整内容
-                        response.setSqlCount(parseInfo.getSqlCount());
+                        
+                        UploadResponse response = new UploadResponse();
+                        response.setFileId(fileId);
+                        response.setFileName(fileName);
+                        response.setFileSize(file.getSize());
+                        response.setContent(content);
+                        response.setSqlCount(doParse ? parseInfo.getSqlCount() : null);
                         response.setUploadTime(uploadTime);
                         
-                        // 转换SQL语句信息（只返回前100条，避免响应过大）
                         if (parseInfo.getSqlStatements() != null) {
                             List<SqlStatementInfo> sqlInfos = new ArrayList<>();
                             int maxShow = Math.min(100, parseInfo.getSqlStatements().size());
@@ -248,6 +267,24 @@ public class BatchExecutionController {
         } catch (Exception e) {
             log.error("获取解析进度失败", e);
             return Result.error("获取解析进度失败: " + e.getMessage());
+        }
+    }
+    
+    /**
+     * 执行出错时用户决策：继续或停止（仅边解析边执行且 promptOnError 时有效）
+     */
+    @PostMapping("/error-decision/{taskId}")
+    @RequireRole({"ADMIN", "EXECUTE"})
+    public Result<Void> submitErrorDecision(
+            @PathVariable String taskId,
+            @RequestBody ErrorDecisionRequest request) {
+        try {
+            batchExecutionServiceImpl.submitErrorDecision(taskId, 
+                Boolean.TRUE.equals(request.getContinue()));
+            return Result.success(null);
+        } catch (Exception e) {
+            log.error("提交错误决策失败: taskId={}", taskId, e);
+            return Result.error("操作失败: " + e.getMessage());
         }
     }
     
@@ -455,6 +492,16 @@ public class BatchExecutionController {
         
         public String getTaskId() { return taskId; }
         public void setTaskId(String taskId) { this.taskId = taskId; }
+    }
+    
+    /**
+     * 错误决策请求（继续/停止）
+     */
+    public static class ErrorDecisionRequest {
+        private Boolean continue_;  // continue 为 Java 关键字，用 continue_ 或 getContinue()
+        
+        public Boolean getContinue() { return continue_; }
+        public void setContinue(Boolean c) { this.continue_ = c; }
     }
     
     /**

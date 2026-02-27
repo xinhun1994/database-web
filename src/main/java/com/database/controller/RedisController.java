@@ -73,5 +73,34 @@ public class RedisController {
                                             @RequestParam Integer database) {
         return Result.success(redisService.getDatabaseKeyCount(connectionId, database));
     }
+    
+    /**
+     * 更新Hash字段的值
+     */
+    @PutMapping("/hash/field")
+    @RequireRole({"ADMIN", "EXECUTE"})
+    public Result<Void> updateHashField(@Valid @RequestBody RedisHashFieldUpdateRequest request) {
+        redisService.updateHashField(request);
+        return Result.success(null);
+    }
+    
+    /**
+     * 删除Hash字段
+     */
+    @DeleteMapping("/hash/field")
+    @RequireRole({"ADMIN", "EXECUTE"})
+    public Result<Void> deleteHashField(@Valid @RequestBody RedisHashFieldDeleteRequest request) {
+        redisService.deleteHashField(request);
+        return Result.success(null);
+    }
+    
+    /**
+     * 反序列化Redis值
+     */
+    @PostMapping("/deserialize")
+    @RequireRole({"ADMIN", "EXECUTE", "QUERY"})
+    public Result<Object> deserializeValue(@Valid @RequestBody RedisDeserializeRequest request) {
+        return Result.success(redisService.deserializeValue(request));
+    }
 }
 

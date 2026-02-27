@@ -18,6 +18,7 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { useAIConfig } from '../contexts/AIConfigContext';
 import api from '../utils/api';
+import md5 from 'md5';
 
 const { Header, Content } = AntLayout;
 
@@ -84,9 +85,10 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
   const handleChangePassword = async () => {
     try {
       const values = await changePasswordForm.validateFields();
+      // 密码在传输前做 MD5，与后端约定一致
       await api.post('/auth/change-password', {
-        oldPassword: values.oldPassword,
-        newPassword: values.newPassword,
+        oldPassword: md5(values.oldPassword),
+        newPassword: md5(values.newPassword),
       }, {
         headers: {
           Authorization: `Bearer ${token}`,

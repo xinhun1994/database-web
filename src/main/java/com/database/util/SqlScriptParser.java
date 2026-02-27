@@ -5,6 +5,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * SQL脚本解析器
@@ -43,6 +44,30 @@ public class SqlScriptParser {
     }
     
     /**
+     * 流式解析SQL脚本，每解析出一条SQL就回调一次，用于边解析边执行的场景
+     * @param script SQL脚本内容
+     * @param consumer 每解析出一条SQL时调用
+     */
+    public void forEachStatement(String script, Consumer<ParsedSqlStatement> consumer) {
+        if (script == null || script.trim().isEmpty() || consumer == null) {
+            return;
+        }
+        parseStatementsStreaming(script, consumer);
+    }
+    
+    /**
+     * 流式解析：每解析出一条SQL就回调，用于边解析边执行
+     */
+    private void parseStatementsStreaming(String script, Consumer<ParsedSqlStatement> consumer) {
+        if (script == null || consumer == null) return;
+        processStatements(script, (idx, sql) -> {
+            if (!sql.isEmpty()) {
+                consumer.accept(new ParsedSqlStatement(idx, sql, isBlockStatement(sql)));
+            }
+        });
+    }
+    
+    /**
      * 智能解析SQL语句
      * 正确处理：
      * 1. 字符串中的分号
@@ -53,8 +78,17 @@ public class SqlScriptParser {
      */
     private List<String> parseStatements(String script) {
         List<String> statements = new ArrayList<>();
+        processStatements(script, (idx, sql) -> statements.add(sql));
+        return statements;
+    }
+    
+    /**
+     * 核心解析逻辑：遍历脚本，每解析出一条语句调用 onStatement(index, sql)
+     */
+    private void processStatements(String script, java.util.function.BiConsumer<Integer, String> onStatement) {
+        if (script == null || onStatement == null) return;
+        final int[] statementIndex = {0};
         
-        // 统一换行符
         script = script.replaceAll("\\r\\n", "\n").replaceAll("\\r", "\n");
         
         StringBuilder currentStatement = new StringBuilder();
@@ -287,7 +321,7 @@ public class SqlScriptParser {
                 }
                 
                 if (!statement.isEmpty()) {
-                    statements.add(statement);
+                    onStatement.accept(statementIndex[0]++, statement);
                 }
                 
                 currentStatement.setLength(0);
@@ -299,19 +333,12 @@ public class SqlScriptParser {
         // 处理最后一个未完成的语句
         String lastStatement = currentStatement.toString().trim();
         if (!lastStatement.isEmpty()) {
-            // 判断是否为PL/SQL块
             boolean isPlSqlBlock = isBlockStatement(lastStatement);
-            
-            // 对于PL/SQL块：只移除末尾的 /，保留END;中的分号
-            // 对于普通SQL：移除末尾的 / 或 ;
             if (isPlSqlBlock) {
-                // PL/SQL块：只移除末尾的 /，保留分号
                 if (lastStatement.endsWith("/")) {
                     lastStatement = lastStatement.substring(0, lastStatement.length() - 1).trim();
                 }
-                // 保留END;中的分号，不移除
             } else {
-                // 普通SQL语句：移除末尾的 / 或 ;
                 if (lastStatement.endsWith("/")) {
                     lastStatement = lastStatement.substring(0, lastStatement.length() - 1).trim();
                 } else if (lastStatement.endsWith(";")) {
@@ -319,11 +346,9 @@ public class SqlScriptParser {
                 }
             }
             if (!lastStatement.isEmpty()) {
-                statements.add(lastStatement);
+                onStatement.accept(statementIndex[0]++, lastStatement);
             }
         }
-        
-        return statements;
     }
     
     /**

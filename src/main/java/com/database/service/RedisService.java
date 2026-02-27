@@ -32,5 +32,20 @@ public interface RedisService {
      * 获取database的key总数
      */
     Long getDatabaseKeyCount(Long connectionId, Integer database);
+    
+    /**
+     * 更新Hash字段的值
+     */
+    void updateHashField(RedisHashFieldUpdateRequest request);
+    
+    /**
+     * 删除Hash字段
+     */
+    void deleteHashField(RedisHashFieldDeleteRequest request);
+    
+    /**
+     * 反序列化Redis值
+     */
+    Object deserializeValue(RedisDeserializeRequest request);
 }
 

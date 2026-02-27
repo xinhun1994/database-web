@@ -40,6 +40,7 @@ import {
   CopyOutlined,
 } from '@ant-design/icons';
 import api from '../utils/api';
+import { formatDateTimeForDisplay } from '../utils/dateFormat';
 import { copyToClipboard } from '../utils/copyToClipboard';
 import axios from 'axios';
 import { 
@@ -1086,8 +1087,9 @@ const QueryEditor: React.FC = () => {
     if (value === null || value === undefined) {
       return '';
     }
-    if (value instanceof Date) {
-      return value.toLocaleString('zh-CN');
+    const formattedDate = formatDateTimeForDisplay(value);
+    if (formattedDate !== null) {
+      return formattedDate;
     }
     if (typeof value === 'object') {
       return JSON.stringify(value);

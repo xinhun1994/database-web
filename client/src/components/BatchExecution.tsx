@@ -22,6 +22,7 @@ import {
   Empty,
   Checkbox,
   Collapse,
+  Switch,
 } from 'antd';
 import {
   UploadOutlined,
@@ -108,10 +109,14 @@ interface ParseProgressData {
   errorMessage?: string;
 }
 
+const BATCH_EXEC_STORAGE_KEY = 'batch_exec_current_task';
+
 const BatchExecution: React.FC = () => {
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
   const [scriptFiles, setScriptFiles] = useState<ScriptFile[]>([]);
-  const [currentTaskId, setCurrentTaskId] = useState<string | null>(null);
+  const [currentTaskId, setCurrentTaskId] = useState<string | null>(() => 
+    localStorage.getItem(BATCH_EXEC_STORAGE_KEY)
+  );
   const [executionStatus, setExecutionStatus] = useState<BatchExecutionResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [editingScript, setEditingScript] = useState<{ fileId: string; scriptIndex: number; sql: string } | null>(null);
@@ -144,6 +149,20 @@ const BatchExecution: React.FC = () => {
   const [progressStatusFilter, setProgressStatusFilter] = useState<string | undefined>(undefined);
   const [progressFileFilter, setProgressFileFilter] = useState<string | undefined>(undefined);
   const [progressSqlSearch, setProgressSqlSearch] = useState<string>('');
+  const [activeTabKey, setActiveTabKey] = useState<string>('files');
+  
+  // 上传时是否解析SQL，默认开启
+  const [parseSqlOnUpload, setParseSqlOnUpload] = useState<boolean>(true);
+  
+  // 执行出错时等待用户决策的弹窗（仅开关关闭的边解析边执行模式）
+  const [errorDecisionModalVisible, setErrorDecisionModalVisible] = useState(false);
+  const [pendingErrorDecision, setPendingErrorDecision] = useState<{
+    fileName?: string;
+    scriptIndex?: number;
+    sql?: string;
+    errorMessage?: string;
+  } | null>(null);
+  const errorDecisionSubmittingRef = useRef(false);
 
   // 加载连接列表
   useEffect(() => {
@@ -177,32 +196,81 @@ const BatchExecution: React.FC = () => {
     loadGroups();
   }, []);
 
+  // 浏览器关闭后重新打开：从 localStorage 恢复 taskId，拉取服务端进度并显示（任务在服务端继续执行）
+  useEffect(() => {
+    const taskId = currentTaskId || localStorage.getItem(BATCH_EXEC_STORAGE_KEY);
+    if (!taskId || executionStatus != null) return;
+    const restore = async () => {
+      try {
+        const result: any = await api.get(`/batch-execution/progress/${taskId}`);
+        const data = result?.data || result;
+        if (data && data.taskId) {
+          setCurrentTaskId(data.taskId);
+          setExecutionStatus(data);
+          const terminal = ['COMPLETED', 'FAILED', 'CANCELLED'];
+          if (data.status && terminal.includes(data.status)) {
+            localStorage.removeItem(BATCH_EXEC_STORAGE_KEY);
+            setTimeout(() => {
+              setCurrentTaskId(null);
+              setExecutionStatus(null);
+            }, 1500);
+          } else {
+            // 任务仍在中（RUNNING/AWAITING_DECISION），切换到执行进度 Tab
+            setActiveTabKey('progress');
+          }
+        } else {
+          localStorage.removeItem(BATCH_EXEC_STORAGE_KEY);
+          setCurrentTaskId(null);
+        }
+      } catch {
+        localStorage.removeItem(BATCH_EXEC_STORAGE_KEY);
+        setCurrentTaskId(null);
+      }
+    };
+    restore();
+  }, []);
+
   // 轮询执行进度
   useEffect(() => {
-    if (currentTaskId && executionStatus?.status === 'RUNNING') {
+    const terminalStatuses = ['COMPLETED', 'FAILED', 'CANCELLED'];
+    const shouldPoll = currentTaskId && executionStatus?.status &&
+      !terminalStatuses.includes(executionStatus.status);
+    
+    if (shouldPoll) {
       progressIntervalRef.current = setInterval(async () => {
         try {
           const result = await api.get(`/batch-execution/progress/${currentTaskId}`);
-          setExecutionStatus(result.data);
+          const data = result.data || result;
+          setExecutionStatus(data);
           
-          if (result.data.status !== 'RUNNING') {
+          if (data.status === 'AWAITING_DECISION' && data.pendingErrorDecision && !errorDecisionSubmittingRef.current) {
+            setPendingErrorDecision(data.pendingErrorDecision);
+            setErrorDecisionModalVisible(true);
+          }
+          
+          if (terminalStatuses.includes(data.status)) {
             if (progressIntervalRef.current) {
               clearInterval(progressIntervalRef.current);
               progressIntervalRef.current = null;
             }
-            
-            if (result.data.status === 'COMPLETED') {
+            localStorage.removeItem(BATCH_EXEC_STORAGE_KEY);
+            if (data.status === 'COMPLETED') {
               message.success('批量执行完成');
-            } else if (result.data.status === 'FAILED') {
+            } else if (data.status === 'FAILED') {
               message.error('批量执行失败');
-            } else if (result.data.status === 'CANCELLED') {
+            } else if (data.status === 'CANCELLED') {
               message.warning('批量执行已取消');
             }
+            // 任务结束后再清除，短暂延迟以便用户看到完成提示
+            setTimeout(() => {
+              setCurrentTaskId(null);
+              setExecutionStatus(null);
+            }, 1500);
           }
         } catch (error: any) {
           console.error('获取执行进度失败:', error);
         }
-      }, 1000); // 每秒轮询一次
+      }, 1000);
     }
 
     return () => {
@@ -739,8 +807,9 @@ const BatchExecution: React.FC = () => {
         // 执行上传
         console.log('开始上传文件，大小:', (file as File).size, 'bytes');
         const uploadResult = await axios.post('/api/batch-execution/upload', formData, {
-        headers: {
-          'Content-Type': 'multipart/form-data',
+          params: { parseSql: parseSqlOnUpload },
+          headers: {
+            'Content-Type': 'multipart/form-data',
             ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
           },
           onUploadProgress: (progressEvent: any) => {
@@ -766,21 +835,42 @@ const BatchExecution: React.FC = () => {
         
         const fileId = fileData.fileId;
         
-        // 上传完成，切换到解析状态
-        setUploadProgress(prev => {
-          const newMap = new Map(prev);
-          const current = newMap.get(fileKey);
-          if (current) {
-            newMap.set(fileKey, {
-              ...current,
-              status: 'parsing',
-              progress: 50,
-              message: '正在解析SQL文件...',
-            });
-          }
-          return newMap;
-        });
+        // 若未开启解析，直接标记完成
+        if (!parseSqlOnUpload) {
+          setUploadProgress(prev => {
+            const newMap = new Map(prev);
+            const current = newMap.get(fileKey);
+            if (current) {
+              newMap.set(fileKey, {
+                ...current,
+                status: 'success',
+                progress: 100,
+                message: '上传完成（未解析，执行时再解析）',
+              });
+            }
+            return newMap;
+          });
+        } else {
+          // 上传完成，切换到解析状态
+          setUploadProgress(prev => {
+            const newMap = new Map(prev);
+            const current = newMap.get(fileKey);
+            if (current) {
+              newMap.set(fileKey, {
+                ...current,
+                status: 'parsing',
+                progress: 50,
+                message: '正在解析SQL文件...',
+              });
+            }
+            return newMap;
+          });
+        }
         
+        // 若未解析，跳过进度轮询
+        if (!parseSqlOnUpload) {
+          // 已在上方标记完成，直接进入后续处理
+        } else {
         // 立即检查一次进度（小文件可能已经解析完成）
         try {
           console.log('开始检查解析进度，fileId:', fileId);
@@ -907,6 +997,7 @@ const BatchExecution: React.FC = () => {
             console.error('等待解析进度失败:', pollError);
           }
         }
+        }
         
         result = uploadResult;
       }
@@ -931,11 +1022,14 @@ const BatchExecution: React.FC = () => {
         const newMap = new Map(prev);
         const current = newMap.get(fileKey);
         if (current) {
+          const message = fileData.sqlCount != null
+            ? `解析完成：共 ${fileData.sqlCount} 条SQL语句`
+            : '上传完成（未解析，执行时再解析）';
           newMap.set(fileKey, {
             ...current,
             status: 'success',
             progress: 100,
-            message: `解析完成：共 ${fileData.sqlCount || 0} 条SQL语句`,
+            message,
           });
         }
         return newMap;
@@ -977,7 +1071,7 @@ const BatchExecution: React.FC = () => {
           }
           return newMap;
         });
-        message.success(`文件上传成功：${fileData.fileName}（${fileData.sqlCount || 0} 条SQL）`);
+        message.success(`文件上传成功：${fileData.fileName}${fileData.sqlCount != null ? `（${fileData.sqlCount} 条SQL）` : '（未解析）'}`);
       }, 1000);
     } catch (error: any) {
       // 上传失败
@@ -1040,6 +1134,7 @@ const BatchExecution: React.FC = () => {
           scriptFiles.flatMap(f => f.connectionIds || [])
         )),
         continueOnError: false,
+        promptOnError: !parseSqlOnUpload, // 开关关闭时，出错提示用户选择是否继续
       };
 
       const result: any = await api.post('/batch-execution/start', request);
@@ -1069,6 +1164,8 @@ const BatchExecution: React.FC = () => {
       }
 
       setCurrentTaskId(taskId);
+      localStorage.setItem(BATCH_EXEC_STORAGE_KEY, taskId);
+      setActiveTabKey('progress');
       
       // 立即获取一次状态
       try {
@@ -1100,6 +1197,22 @@ const BatchExecution: React.FC = () => {
       message.success('已发送中断请求');
     } catch (error: any) {
       message.error('中断执行失败: ' + (error.message || '未知错误'));
+    }
+  };
+
+  // 执行出错时用户决策：继续或停止
+  const handleErrorDecision = async (continueExec: boolean) => {
+    if (!currentTaskId || errorDecisionSubmittingRef.current) return;
+    errorDecisionSubmittingRef.current = true;
+    setErrorDecisionModalVisible(false);
+    setPendingErrorDecision(null);
+    try {
+      await api.post(`/batch-execution/error-decision/${currentTaskId}`, { continue: continueExec });
+      message.info(continueExec ? '已继续执行' : '已停止执行');
+    } catch (error: any) {
+      message.error('操作失败: ' + (error.message || '未知错误'));
+    } finally {
+      errorDecisionSubmittingRef.current = false;
     }
   };
 
@@ -2047,6 +2160,14 @@ const BatchExecution: React.FC = () => {
       `}</style>
       <Card title="批量执行SQL脚本" extra={
         <Space>
+          <Space size="small">
+            <span style={{ fontSize: 13 }}>上传时解析SQL</span>
+            <Switch
+              checked={parseSqlOnUpload}
+              onChange={setParseSqlOnUpload}
+              size="small"
+            />
+          </Space>
           <Upload
             customRequest={handleUpload}
             showUploadList={false}
@@ -2095,7 +2216,7 @@ const BatchExecution: React.FC = () => {
           )}
         </Space>
       }>
-        <Tabs>
+        <Tabs activeKey={activeTabKey} onChange={setActiveTabKey}>
           <Tabs.TabPane tab="脚本文件" key="files">
             <Table
               dataSource={scriptFiles}
@@ -2513,6 +2634,50 @@ const BatchExecution: React.FC = () => {
         />
         {uploadProgress.size === 0 && (
           <Empty description="暂无上传任务" />
+        )}
+      </Modal>
+
+      {/* SQL执行出错 - 是否继续执行（仅边解析边执行模式） */}
+      <Modal
+        title="SQL执行出错"
+        open={errorDecisionModalVisible}
+        onCancel={() => {}}
+        footer={[
+          <Button
+            key="continue"
+            type="primary"
+            onClick={() => handleErrorDecision(true)}
+          >
+            继续执行
+          </Button>,
+          <Button
+            key="stop"
+            danger
+            onClick={() => handleErrorDecision(false)}
+          >
+            停止执行
+          </Button>,
+        ]}
+        width={600}
+        maskClosable={false}
+        closable={false}
+      >
+        {pendingErrorDecision && (
+          <Space direction="vertical" style={{ width: '100%' }} size="middle">
+            <Typography.Text type="danger">
+              执行出错，是否继续执行后续SQL？
+            </Typography.Text>
+            <Descriptions column={1} size="small" bordered>
+              <Descriptions.Item label="文件">{pendingErrorDecision.fileName}</Descriptions.Item>
+              <Descriptions.Item label="语句索引">{pendingErrorDecision.scriptIndex}</Descriptions.Item>
+              <Descriptions.Item label="错误信息">{pendingErrorDecision.errorMessage}</Descriptions.Item>
+              <Descriptions.Item label="SQL">
+                <pre style={{ margin: 0, whiteSpace: 'pre-wrap', maxHeight: 120, overflow: 'auto' }}>
+                  {pendingErrorDecision.sql || '-'}
+                </pre>
+              </Descriptions.Item>
+            </Descriptions>
+          </Space>
         )}
       </Modal>
 

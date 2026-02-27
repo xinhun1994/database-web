@@ -13,6 +13,7 @@ import {
 } from 'antd';
 import { PlusOutlined, EditOutlined, DeleteOutlined } from '@ant-design/icons';
 import api from '../utils/api';
+import md5 from 'md5';
 import { SystemUser } from '../types';
 
 const UserManagement: React.FC = () => {
@@ -64,11 +65,17 @@ const UserManagement: React.FC = () => {
   const handleSubmit = async () => {
     try {
       const values = await form.validateFields();
+      const payload = { ...values };
+      if (payload.password != null && payload.password !== '') {
+        payload.password = md5(payload.password);
+      } else if (editingId) {
+        delete payload.password;
+      }
       if (editingId) {
-        await api.put(`/user/${editingId}`, values);
+        await api.put(`/user/${editingId}`, payload);
         message.success('更新成功');
       } else {
-        await api.post('/user', values);
+        await api.post('/user', payload);
         message.success('创建成功');
       }
       setModalVisible(false);

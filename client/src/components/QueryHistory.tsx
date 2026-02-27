@@ -24,6 +24,7 @@ import {
 } from '@ant-design/icons';
 import api from '../utils/api';
 import { QueryHistory as QueryHistoryType, ConnectionConfig } from '../types';
+import { formatDateTimeForDisplay } from '../utils/dateFormat';
 import type { Dayjs } from 'dayjs';
 
 const { TextArea } = Input;
@@ -274,7 +275,11 @@ const QueryHistoryComponent: React.FC = () => {
       dataIndex: 'createTime',
       key: 'createTime',
       width: 180,
-      render: (time: string) => (time ? new Date(time).toLocaleString('zh-CN') : '-'),
+      render: (time: string) => {
+        if (!time) return '-';
+        const formatted = formatDateTimeForDisplay(time);
+        return formatted || time;
+      },
     },
     {
       title: '错误信息',

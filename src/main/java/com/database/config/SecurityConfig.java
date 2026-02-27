@@ -41,6 +41,7 @@ public class SecurityConfig {
             .and()
             .authorizeRequests()
                 .antMatchers("/api/auth/login", "/api/auth/register").permitAll()
+                .antMatchers("/api/crypto/public-key").permitAll()
                 .antMatchers("/h2-console/**").permitAll()
                 // 允许访问静态资源（前端页面、CSS、JS等）
                 .antMatchers("/", "/index.html", "/static/**", "/monaco/**", "/*.js", "/*.css", "/*.ico", "/*.png", "/*.jpg", "/*.svg", "/*.woff", "/*.woff2", "/*.ttf", "/*.eot").permitAll()
