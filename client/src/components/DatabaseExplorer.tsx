@@ -409,10 +409,15 @@ const DatabaseExplorer: React.FC = () => {
 
     setExecutingDdl(true);
     try {
-      await api.post('/query/execute-update', {
-        connectionId: selectedConnectionId,
-        sql: sqlToExecute,
-      });
+      // DDL 可能执行时间较长，这里禁用前端超时（timeout: 0），由后端控制实际超时。
+      await api.post(
+        '/query/execute-update',
+        {
+          connectionId: selectedConnectionId,
+          sql: sqlToExecute,
+        },
+        { timeout: 0 }
+      );
       message.success('DDL执行成功');
       setDdlModalVisible(false);
       // 刷新对象列表

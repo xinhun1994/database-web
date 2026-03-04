@@ -1,6 +1,11 @@
 /**
  * 统一日期时间展示格式：yyyy-MM-dd hh24:mi:ss
- * 对 Date / ISO 字符串 / 时间戳做尽量宽容的解析，失败则返回 null。
+ *
+ * 只对「明确是日期时间」的值做格式化：
+ * - JS Date 实例
+ * - 形如 yyyy-MM-dd 或 yyyy-MM-dd HH:mm:ss / yyyy-MM-ddTHH:mm:ss 的字符串
+ *
+ * 避免把普通数字或普通字符串误判成日期，导致所有字段都被当成日期展示。
  */
 export const formatDateTimeForDisplay = (value: any): string | null => {
   const date = toDate(value);
@@ -20,30 +25,35 @@ export const formatDateTimeForDisplay = (value: any): string | null => {
 };
 
 const toDate = (value: any): Date | null => {
+  // 已经是 Date，直接使用
   if (value instanceof Date) {
     return isNaN(value.getTime()) ? null : value;
   }
 
+  // 不再对普通数字做时间戳解析，避免所有数值字段都展示为日期
   if (typeof value === 'number') {
-    // 支持毫秒或秒级时间戳
-    const ts = value > 1e12 ? value : value * 1000;
-    const d = new Date(ts);
-    return isNaN(d.getTime()) ? null : d;
+    return null;
   }
 
   if (typeof value === 'string') {
     const s = value.trim();
     if (!s) return null;
 
-    // 先尝试直接解析（ISO 字符串）
-    let d = new Date(s);
-    if (!isNaN(d.getTime())) return d;
+    // 仅当字符串明显是日期格式时才尝试解析
+    // 支持：
+    // - yyyy-MM-dd
+    // - yyyy-MM-dd HH:mm:ss
+    // - yyyy-MM-ddTHH:mm:ss[.SSS][Z|±HH:mm]
+    const dateLikePattern =
+      /^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+    if (!dateLikePattern.test(s)) {
+      return null;
+    }
 
-    // 再尝试将 'yyyy-MM-dd HH:mm:ss' 转为 ISO 格式
-    // 替换第一个空格为 'T'
-    const replaced = s.replace(' ', 'T');
-    d = new Date(replaced);
-    if (!isNaN(d.getTime())) return d;
+    // 将 'yyyy-MM-dd HH:mm:ss' 这种空格分隔形式转换为 ISO 兼容形式
+    const normalized = s.includes(' ') && !s.includes('T') ? s.replace(' ', 'T') : s;
+    const d = new Date(normalized);
+    return isNaN(d.getTime()) ? null : d;
   }
 
   return null;

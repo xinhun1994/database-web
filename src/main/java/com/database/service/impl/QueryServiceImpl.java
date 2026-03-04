@@ -30,7 +30,11 @@ public class QueryServiceImpl implements QueryService {
     
     @Override
     public PageResult<Map<String, Object>> executeQuery(QueryDTO dto) {
-        ConnectionConfig config = repository.findById(dto.getConnectionId())
+        Long connectionId = dto.getConnectionId();
+        if (connectionId == null) {
+            throw new RuntimeException("connectionId不能为空");
+        }
+        ConnectionConfig config = repository.findById(connectionId)
                 .orElseThrow(() -> new RuntimeException("连接配置不存在"));
         
         DatabaseType dbType = DatabaseType.fromCode(config.getDatabaseType());
@@ -45,7 +49,7 @@ public class QueryServiceImpl implements QueryService {
         
         long startTime = System.currentTimeMillis();
         QueryHistory history = new QueryHistory();
-        history.setConnectionId(dto.getConnectionId());
+        history.setConnectionId(connectionId);
         history.setConnectionName(config.getName());
         history.setSql(originalSql);
         history.setSqlType(sqlType);
@@ -59,7 +63,7 @@ public class QueryServiceImpl implements QueryService {
             if (dbType == DatabaseType.REDIS) {
                 result = executeRedisQuery(dto, config);
             } else {
-                Connection conn = connectionManager.getConnection(dto.getConnectionId(), 
+                Connection conn = connectionManager.getConnection(connectionId, 
                     convertToDTO(config), dbType);
                 
                 String sql = originalSql;
@@ -97,13 +101,24 @@ public class QueryServiceImpl implements QueryService {
             historyService.save(history);
             
             log.error("执行SQL失败", e);
-            throw new RuntimeException("执行SQL失败: " + e.getMessage());
+            if (isCommunicationException(e)) {
+                try {
+                    connectionManager.closeConnection(connectionId);
+                } catch (Exception ignored) {
+                    // ignore
+                }
+            }
+            throw new RuntimeException("执行SQL失败: " + summarizeException(e));
         }
     }
     
     @Override
     public int executeUpdate(QueryDTO dto) {
-        ConnectionConfig config = repository.findById(dto.getConnectionId())
+        Long connectionId = dto.getConnectionId();
+        if (connectionId == null) {
+            throw new RuntimeException("connectionId不能为空");
+        }
+        ConnectionConfig config = repository.findById(connectionId)
                 .orElseThrow(() -> new RuntimeException("连接配置不存在"));
         
         DatabaseType dbType = DatabaseType.fromCode(config.getDatabaseType());
@@ -112,7 +127,7 @@ public class QueryServiceImpl implements QueryService {
         String sqlType = detectSqlType(originalSql);
         long startTime = System.currentTimeMillis();
         QueryHistory history = new QueryHistory();
-        history.setConnectionId(dto.getConnectionId());
+        history.setConnectionId(connectionId);
         history.setConnectionName(config.getName());
         history.setSql(originalSql);
         history.setSqlType(sqlType);
@@ -129,7 +144,7 @@ public class QueryServiceImpl implements QueryService {
                 // 对于 Redis，返回影响的行数（通常是 1）
                 affectedRows = result.getRecords().size() > 0 ? 1 : 0;
             } else {
-                Connection conn = connectionManager.getConnection(dto.getConnectionId(), 
+                Connection conn = connectionManager.getConnection(connectionId, 
                     convertToDTO(config), dbType);
                 String sql = originalSql;
                 
@@ -177,19 +192,31 @@ public class QueryServiceImpl implements QueryService {
             historyService.save(history);
             
             log.error("执行更新失败", e);
-            throw new RuntimeException("执行更新失败: " + e.getMessage());
+            // 通信类异常通常意味着缓存连接已不可用，清理缓存避免后续继续复用坏连接
+            if (isCommunicationException(e)) {
+                try {
+                    connectionManager.closeConnection(connectionId);
+                } catch (Exception ignored) {
+                    // ignore
+                }
+            }
+            throw new RuntimeException("执行更新失败: " + summarizeException(e));
         }
     }
     
     @Override
     public void updateRecord(UpdateDTO dto) {
-        ConnectionConfig config = repository.findById(dto.getConnectionId())
+        Long connectionId = dto.getConnectionId();
+        if (connectionId == null) {
+            throw new RuntimeException("connectionId不能为空");
+        }
+        ConnectionConfig config = repository.findById(connectionId)
                 .orElseThrow(() -> new RuntimeException("连接配置不存在"));
         
         DatabaseType dbType = DatabaseType.fromCode(config.getDatabaseType());
         
         try {
-            Connection conn = connectionManager.getConnection(dto.getConnectionId(), 
+            Connection conn = connectionManager.getConnection(connectionId, 
                 convertToDTO(config), dbType);
             
             StringBuilder sql = new StringBuilder("UPDATE ").append(dto.getTableName()).append(" SET ");
@@ -231,6 +258,9 @@ public class QueryServiceImpl implements QueryService {
     
     @Override
     public void setAutoCommit(Long connectionId, boolean autoCommit) {
+        if (connectionId == null) {
+            throw new RuntimeException("connectionId不能为空");
+        }
         ConnectionConfig config = repository.findById(connectionId)
                 .orElseThrow(() -> new RuntimeException("连接配置不存在"));
         
@@ -250,6 +280,9 @@ public class QueryServiceImpl implements QueryService {
     
     @Override
     public void commit(Long connectionId) {
+        if (connectionId == null) {
+            throw new RuntimeException("connectionId不能为空");
+        }
         ConnectionConfig config = repository.findById(connectionId)
                 .orElseThrow(() -> new RuntimeException("连接配置不存在"));
         
@@ -267,6 +300,9 @@ public class QueryServiceImpl implements QueryService {
     
     @Override
     public void rollback(Long connectionId) {
+        if (connectionId == null) {
+            throw new RuntimeException("connectionId不能为空");
+        }
         ConnectionConfig config = repository.findById(connectionId)
                 .orElseThrow(() -> new RuntimeException("连接配置不存在"));
         
@@ -487,6 +523,50 @@ public class QueryServiceImpl implements QueryService {
                 return stmt.executeUpdate(sql);
             }
         }
+    }
+
+    private String summarizeException(Throwable e) {
+        if (e == null) {
+            return "未知错误";
+        }
+        SQLException se = findSQLException(e);
+        if (se != null) {
+            String msg = se.getMessage();
+            String sqlState = se.getSQLState();
+            int code = se.getErrorCode();
+            if (msg == null || msg.trim().isEmpty()) {
+                msg = se.getClass().getSimpleName();
+            }
+            return String.format("%s (SQLState=%s, ErrorCode=%d)", msg, sqlState, code);
+        }
+        String msg = e.getMessage();
+        return (msg == null || msg.trim().isEmpty()) ? e.getClass().getSimpleName() : msg;
+    }
+
+    private boolean isCommunicationException(Throwable e) {
+        SQLException se = findSQLException(e);
+        String msg = (se != null ? se.getMessage() : (e != null ? e.getMessage() : null));
+        if (msg == null) {
+            return false;
+        }
+        String m = msg.toLowerCase();
+        return m.contains("communication") ||
+                m.contains("connection reset") ||
+                m.contains("broken pipe") ||
+                m.contains("io error") ||
+                m.contains("socket") ||
+                m.contains("unexpected end of stream");
+    }
+
+    private SQLException findSQLException(Throwable e) {
+        Throwable cur = e;
+        while (cur != null) {
+            if (cur instanceof SQLException) {
+                return (SQLException) cur;
+            }
+            cur = cur.getCause();
+        }
+        return null;
     }
     
     /**

@@ -19,6 +19,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.Iterator;
@@ -121,7 +122,13 @@ public class ConnectionManager {
                 // oracle.jdbc.ReadTimeout: 读取超时（毫秒），增加超时时间以支持长时间执行的SQL
                 // 注意：这个超时是Statement级别的，需要配合Statement.setQueryTimeout使用
                 Long queryTimeout = getQueryConnectionTimeout();
-                long readTimeout = Math.max(queryTimeout != null ? queryTimeout : 600000L, 600000L); // 至少10分钟
+                // 约定：queryTimeout == 0 表示“永不超时”，驱动层 read timeout 也应为 0（无限等待）
+                long readTimeout;
+                if (queryTimeout != null && queryTimeout <= 0) {
+                    readTimeout = 0L;
+                } else {
+                    readTimeout = Math.max(queryTimeout != null ? queryTimeout : 600000L, 600000L); // 至少10分钟
+                }
                 props.setProperty("oracle.jdbc.ReadTimeout", String.valueOf(readTimeout));
                 
                 // oracle.net.READ_TIMEOUT: 网络读取超时（毫秒）
@@ -158,6 +165,9 @@ public class ConnectionManager {
             try {
                 Connection conn = DriverManager.getConnection(url, props);
                 conn.setAutoCommit(dto.getAutoCommit() != null ? dto.getAutoCommit() : true);
+                // 统一设置 JDBC 网络超时（驱动支持时生效）。用于避免驱动/网络层的默认超时
+                // 与前端/系统设置保持一致：0 表示永不超时
+                applyJdbcNetworkTimeout(conn, dbType);
                 if (attempt > 1) {
                     log.info("数据库连接成功（第{}次尝试）: host={}, port={}, database={}", 
                         attempt, dto.getHost(), dto.getPort(), dto.getDatabase());
@@ -755,6 +765,41 @@ public class ConnectionManager {
         }
         return DEFAULT_CONNECTION_TIMEOUT;
     }
+
+    /**
+     * 统一配置 JDBC 网络超时（JDBC 4.1+）。
+     * - 0 表示永不超时
+     * - 未配置时使用 10 分钟
+     *
+     * 说明：达梦等驱动在长 SQL 执行期间，可能存在默认 socket/read 超时导致 "Communication error"；
+     * 这里用标准 API 做一层兜底，驱动不支持则忽略。
+     */
+    private void applyJdbcNetworkTimeout(Connection conn, DatabaseType dbType) {
+        if (conn == null || dbType == null) {
+            return;
+        }
+        Long queryTimeoutMs = getQueryConnectionTimeout();
+        long networkTimeoutMs;
+        if (queryTimeoutMs == null) {
+            networkTimeoutMs = 600_000L; // 10分钟
+        } else if (queryTimeoutMs <= 0) {
+            networkTimeoutMs = 0L; // 永不超时
+        } else {
+            // 给网络层超时留一点余量，避免 queryTimeout 到点就被网络层提前掐断
+            networkTimeoutMs = queryTimeoutMs + 30_000L;
+        }
+        try {
+            // cleanupExecutor 实现了 Executor，可复用；只有在需要取消网络操作时才会用到
+            conn.setNetworkTimeout(cleanupExecutor, (int) Math.min(Integer.MAX_VALUE, networkTimeoutMs));
+            log.debug("设置 JDBC 网络超时: dbType={}, networkTimeoutMs={}", dbType, networkTimeoutMs);
+        } catch (SQLFeatureNotSupportedException e) {
+            log.debug("JDBC驱动不支持 setNetworkTimeout，忽略: dbType={}, err={}", dbType, e.getMessage());
+        } catch (SQLException e) {
+            log.debug("设置 JDBC 网络超时失败，忽略: dbType={}, err={}", dbType, e.getMessage());
+        } catch (Exception e) {
+            log.debug("设置 JDBC 网络超时发生异常，忽略: dbType={}, err={}", dbType, e.getMessage());
+        }
+    }
     
     /**
      * 获取查询连接超时时间（毫秒）
@@ -778,18 +823,20 @@ public class ConnectionManager {
     public Statement createStatementWithTimeout(Connection conn, DatabaseType dbType) throws SQLException {
         Statement stmt = conn.createStatement();
         Long queryTimeout = getQueryConnectionTimeout();
-        if (queryTimeout != null && queryTimeout > 0) {
-            // 将毫秒转换为秒，Statement.setQueryTimeout使用秒作为单位
+        if (queryTimeout == null) {
+            // 未配置时使用默认值（10分钟）
+            stmt.setQueryTimeout(600);
+        } else if (queryTimeout > 0) {
+            // 前端/系统设置传入的为毫秒，>0 表示具体超时时间
             int timeoutSeconds = (int) (queryTimeout / 1000);
-            // 对于Oracle，如果超时时间超过30分钟，可能需要特殊处理
+            // 对于Oracle，如果超时时间超过30分钟，限制为30分钟，避免过长阻塞
             if (dbType == DatabaseType.ORACLE && timeoutSeconds > 1800) {
-                // Oracle的查询超时建议不超过30分钟，超过的话使用30分钟
                 timeoutSeconds = 1800;
             }
             stmt.setQueryTimeout(timeoutSeconds);
         } else {
-            // 如果没有配置超时，使用默认值（10分钟）
-            stmt.setQueryTimeout(600);
+            // queryTimeout == 0 表示“永不超时”，按 JDBC 规范使用 0 代表无限等待
+            stmt.setQueryTimeout(0);
         }
         return stmt;
     }
@@ -800,14 +847,18 @@ public class ConnectionManager {
     public PreparedStatement prepareStatementWithTimeout(Connection conn, String sql, DatabaseType dbType) throws SQLException {
         PreparedStatement ps = conn.prepareStatement(sql);
         Long queryTimeout = getQueryConnectionTimeout();
-        if (queryTimeout != null && queryTimeout > 0) {
+        if (queryTimeout == null) {
+            // 未配置时使用默认值（10分钟）
+            ps.setQueryTimeout(600);
+        } else if (queryTimeout > 0) {
             int timeoutSeconds = (int) (queryTimeout / 1000);
             if (dbType == DatabaseType.ORACLE && timeoutSeconds > 1800) {
                 timeoutSeconds = 1800;
             }
             ps.setQueryTimeout(timeoutSeconds);
         } else {
-            ps.setQueryTimeout(600);
+            // 0 表示永不超时
+            ps.setQueryTimeout(0);
         }
         return ps;
     }

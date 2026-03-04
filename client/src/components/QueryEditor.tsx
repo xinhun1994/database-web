@@ -610,7 +610,9 @@ const QueryEditor: React.FC = () => {
             requestData.databaseIndex = redisDatabase;
           }
           
-          const result = await api.post('/query/execute', requestData);
+          // SQL 查询可能执行较久，这里将 Axios 超时设置为 0（永不超时），
+          // 具体的超时控制由后端 JDBC / 达梦数据库自身负责。
+          const result = await api.post('/query/execute', requestData, { timeout: 0 });
           results.push({
             sql: sqlStatement,
             result: result.data,
@@ -705,7 +707,8 @@ const QueryEditor: React.FC = () => {
             requestData.databaseIndex = redisDatabase;
           }
           
-          const result = await api.post('/query/update', requestData);
+          // 执行更新同样可能是长事务，这里禁用前端超时，让后端决定超时策略。
+          const result = await api.post('/query/update', requestData, { timeout: 0 });
           totalAffectedRows += result.data || 0;
         } catch (error: any) {
           errors.push(`SQL ${i + 1}: ${error.message}`);

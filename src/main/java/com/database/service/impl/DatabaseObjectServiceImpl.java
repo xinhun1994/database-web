@@ -336,60 +336,20 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
             Connection conn = connectionManager.getConnection(connectionId, 
                 convertToDTO(config), dbType);
             
+            // 只需要当前用户下的同义词，统一使用低权限视图 USER_SYNONYMS
+            // Oracle 与 达梦均兼容 USER_SYNONYMS 视图（当前会话用户下的同义词）
+            String sql = "SELECT SYNONYM_NAME, TABLE_OWNER, TABLE_NAME FROM USER_SYNONYMS";
             List<Map<String, Object>> synonyms = new ArrayList<>();
-            String schemaPattern = schema != null ? schema : config.getSchema();
             
-            // 优先使用 ALL_SYNONYMS（普通用户可访问），如果失败则尝试 DBA_SYNONYMS（需要DBA权限）
-            String[] sqlOptions;
-            if (dbType == DatabaseType.ORACLE) {
-                sqlOptions = new String[]{
-                    "SELECT SYNONYM_NAME, TABLE_OWNER, TABLE_NAME FROM ALL_SYNONYMS WHERE OWNER = ?",
-                    "SELECT SYNONYM_NAME, TABLE_OWNER, TABLE_NAME FROM DBA_SYNONYMS WHERE OWNER = ?"
-                };
-            } else {
-                // 达梦数据库：优先使用 ALL_SYNONYMS，避免权限问题
-                sqlOptions = new String[]{
-                    "SELECT SYNONYM_NAME, TABLE_OWNER, TABLE_NAME FROM ALL_SYNONYMS WHERE OWNER = ?",
-                    "SELECT SYNONYM_NAME, TABLE_OWNER, TABLE_NAME FROM DBA_SYNONYMS WHERE OWNER = ?"
-                };
-            }
-            
-            SQLException lastException = null;
-            for (String sql : sqlOptions) {
-                try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                    ps.setString(1, schemaPattern);
-                    try (ResultSet rs = ps.executeQuery()) {
-                        while (rs.next()) {
-                            Map<String, Object> synonym = new HashMap<>();
-                            synonym.put("synonymName", rs.getString("SYNONYM_NAME"));
-                            synonym.put("tableOwner", rs.getString("TABLE_OWNER"));
-                            synonym.put("tableName", rs.getString("TABLE_NAME"));
-                            synonyms.add(synonym);
-                        }
-                        // 成功执行，返回结果
-                        return synonyms;
-                    }
-                } catch (SQLException e) {
-                    lastException = e;
-                    // 如果是权限错误，尝试下一个SQL选项
-                    String errorMsg = e.getMessage();
-                    if (errorMsg != null && (errorMsg.contains("No select privilege") 
-                            || errorMsg.contains("insufficient privileges")
-                            || errorMsg.contains("权限不足")
-                            || errorMsg.contains("ORA-00942"))) {
-                        log.warn("使用 {} 查询同义词失败（权限不足），尝试其他视图: {}", sql, e.getMessage());
-                        synonyms.clear(); // 清空之前的结果
-                        continue; // 尝试下一个SQL选项
-                    } else {
-                        // 其他错误，直接抛出
-                        throw e;
-                    }
+            try (PreparedStatement ps = conn.prepareStatement(sql);
+                 ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Map<String, Object> synonym = new HashMap<>();
+                    synonym.put("synonymName", rs.getString("SYNONYM_NAME"));
+                    synonym.put("tableOwner", rs.getString("TABLE_OWNER"));
+                    synonym.put("tableName", rs.getString("TABLE_NAME"));
+                    synonyms.add(synonym);
                 }
-            }
-            
-            // 所有SQL选项都失败了
-            if (lastException != null) {
-                throw lastException;
             }
             
             return synonyms;
