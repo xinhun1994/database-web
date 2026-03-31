@@ -90,6 +90,13 @@ export interface Result<T = any> {
   data: T;
 }
 
+export interface PageResult<T = any> {
+  records: T[];
+  total: number;
+  current: number;
+  size: number;
+}
+
 export interface SqlScript {
   id?: number;
   name: string;

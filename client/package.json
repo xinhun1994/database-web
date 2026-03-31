@@ -21,7 +21,7 @@
   },
   "scripts": {
     "prestart": "node scripts/copy-monaco-assets.js",
-    "start": "DANGEROUSLY_DISABLE_HOST_CHECK=true react-scripts start",
+    "start": "chcp 65001 >NUL & cross-env DANGEROUSLY_DISABLE_HOST_CHECK=true react-scripts start",
     "prebuild": "node scripts/copy-monaco-assets.js",
     "build": "react-scripts build",
     "test": "react-scripts test",
@@ -46,6 +46,7 @@
   },
   "proxy": "http://localhost:8083",
   "devDependencies": {
-    "@types/md5": "^2.3.6"
+    "@types/md5": "^2.3.6",
+    "cross-env": "^10.1.0"
   }
 }

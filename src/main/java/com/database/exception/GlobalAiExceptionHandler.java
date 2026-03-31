@@ -3,6 +3,7 @@ package com.database.exception;
 import com.database.common.Result;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -14,9 +15,16 @@ import java.util.stream.Collectors;
 /**
  * 全局异常处理，统一返回Result结构
  */
-@RestControllerAdvice(basePackages = "com.database")
+@RestControllerAdvice
 @Slf4j
 public class GlobalAiExceptionHandler {
+    
+    @ExceptionHandler(AccessDeniedException.class)
+    public ResponseEntity<Result<Void>> handleAccessDeniedException(AccessDeniedException ex) {
+        log.warn("权限不足: {}", ex.getMessage());
+        Result<Void> body = Result.error(403, "权限不足");
+        return ResponseEntity.status(403).body(body);
+    }
     
     @ExceptionHandler(AiServiceException.class)
     public ResponseEntity<Result<Void>> handleAiServiceException(AiServiceException ex) {

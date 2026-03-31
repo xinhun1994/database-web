@@ -21,5 +21,6 @@ public class BatchExecutionRecordDTO {
     private List<BatchExecutionResponse.ScriptExecutionResult> results;
     private LocalDateTime createTime;
     private LocalDateTime completeTime;
+    private List<Long> connectionIds;
 }
 

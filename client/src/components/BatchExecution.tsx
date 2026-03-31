@@ -94,6 +94,7 @@ interface BatchExecutionRecord {
   results?: ScriptExecutionResult[];
   createTime: string;
   completeTime?: string;
+  connectionIds?: number[];
 }
 
 interface ParseProgressData {
@@ -114,10 +115,12 @@ const BATCH_EXEC_STORAGE_KEY = 'batch_exec_current_task';
 const BatchExecution: React.FC = () => {
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
   const [scriptFiles, setScriptFiles] = useState<ScriptFile[]>([]);
-  const [currentTaskId, setCurrentTaskId] = useState<string | null>(() => 
+  const [currentTaskId, setCurrentTaskId] = useState<string | null>(() =>
     localStorage.getItem(BATCH_EXEC_STORAGE_KEY)
   );
-  const [executionStatus, setExecutionStatus] = useState<BatchExecutionResponse | null>(null);
+  // 支持多任务并行执行
+  const [executionStatuses, setExecutionStatuses] = useState<Map<string, BatchExecutionResponse>>(new Map());
+  const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [editingScript, setEditingScript] = useState<{ fileId: string; scriptIndex: number; sql: string } | null>(null);
   const [editModalVisible, setEditModalVisible] = useState(false);
@@ -153,6 +156,9 @@ const BatchExecution: React.FC = () => {
   
   // 上传时是否解析SQL，默认开启
   const [parseSqlOnUpload, setParseSqlOnUpload] = useState<boolean>(true);
+  
+  // 并发执行线程数（仅在不解析SQL模式下有效）
+  const [threadCount, setThreadCount] = useState<number>(1);
   
   // 执行出错时等待用户决策的弹窗（仅开关关闭的边解析边执行模式）
   const [errorDecisionModalVisible, setErrorDecisionModalVisible] = useState(false);
@@ -199,23 +205,25 @@ const BatchExecution: React.FC = () => {
   // 浏览器关闭后重新打开：从 localStorage 恢复 taskId，拉取服务端进度并显示（任务在服务端继续执行）
   useEffect(() => {
     const taskId = currentTaskId || localStorage.getItem(BATCH_EXEC_STORAGE_KEY);
-    if (!taskId || executionStatus != null) return;
+    if (!taskId || executionStatuses.size > 0) return;
     const restore = async () => {
       try {
         const result: any = await api.get(`/batch-execution/progress/${taskId}`);
         const data = result?.data || result;
         if (data && data.taskId) {
           setCurrentTaskId(data.taskId);
-          setExecutionStatus(data);
+          setActiveTaskId(data.taskId);
+          setExecutionStatuses(new Map([[data.taskId, data]]));
           const terminal = ['COMPLETED', 'FAILED', 'CANCELLED'];
           if (data.status && terminal.includes(data.status)) {
             localStorage.removeItem(BATCH_EXEC_STORAGE_KEY);
             setTimeout(() => {
               setCurrentTaskId(null);
-              setExecutionStatus(null);
+              setActiveTaskId(null);
+              setExecutionStatuses(new Map());
             }, 1500);
           } else {
-            // 任务仍在中（RUNNING/AWAITING_DECISION），切换到执行进度 Tab
+            // 任务仍在运行（RUNNING/AWAITING_DECISION），切换到执行进度 Tab
             setActiveTabKey('progress');
           }
         } else {
@@ -230,55 +238,84 @@ const BatchExecution: React.FC = () => {
     restore();
   }, []);
 
-  // 轮询执行进度
+  // 轮询执行进度（支持多任务并行）
   useEffect(() => {
-    const terminalStatuses = ['COMPLETED', 'FAILED', 'CANCELLED'];
-    const shouldPoll = currentTaskId && executionStatus?.status &&
-      !terminalStatuses.includes(executionStatus.status);
-    
-    if (shouldPoll) {
-      progressIntervalRef.current = setInterval(async () => {
-        try {
-          const result = await api.get(`/batch-execution/progress/${currentTaskId}`);
-          const data = result.data || result;
-          setExecutionStatus(data);
-          
-          if (data.status === 'AWAITING_DECISION' && data.pendingErrorDecision && !errorDecisionSubmittingRef.current) {
-            setPendingErrorDecision(data.pendingErrorDecision);
-            setErrorDecisionModalVisible(true);
-          }
-          
-          if (terminalStatuses.includes(data.status)) {
-            if (progressIntervalRef.current) {
-              clearInterval(progressIntervalRef.current);
-              progressIntervalRef.current = null;
-            }
-            localStorage.removeItem(BATCH_EXEC_STORAGE_KEY);
-            if (data.status === 'COMPLETED') {
-              message.success('批量执行完成');
-            } else if (data.status === 'FAILED') {
-              message.error('批量执行失败');
-            } else if (data.status === 'CANCELLED') {
-              message.warning('批量执行已取消');
-            }
-            // 任务结束后再清除，短暂延迟以便用户看到完成提示
-            setTimeout(() => {
-              setCurrentTaskId(null);
-              setExecutionStatus(null);
-            }, 1500);
-          }
-        } catch (error: any) {
-          console.error('获取执行进度失败:', error);
-        }
-      }, 1000);
+    // 找出所有运行中的任务
+    const runningTasks = Array.from(executionStatuses.entries()).filter(
+      ([, status]) => status.status === 'RUNNING' || status.status === 'AWAITING_DECISION'
+    );
+
+    if (runningTasks.length === 0) {
+      if (progressIntervalRef.current) {
+        clearInterval(progressIntervalRef.current);
+        progressIntervalRef.current = null;
+      }
+      return;
     }
+
+    // 设置轮询
+    progressIntervalRef.current = setInterval(async () => {
+      try {
+        // 批量获取所有任务进度
+        for (const [taskId] of runningTasks) {
+          const result = await api.get(`/batch-execution/progress/${taskId}`);
+          const data = result.data || result;
+          if (data && data.taskId) {
+            setExecutionStatuses(prev => {
+              const newMap = new Map(prev);
+              newMap.set(taskId, data);
+              return newMap;
+            });
+
+            // 检查是否有待用户决策的错误
+            if (data.status === 'AWAITING_DECISION' && data.pendingErrorDecision && !errorDecisionSubmittingRef.current) {
+              setPendingErrorDecision(data.pendingErrorDecision);
+              setErrorDecisionModalVisible(true);
+            }
+
+            // 检查任务是否完成
+            const terminal = ['COMPLETED', 'FAILED', 'CANCELLED'];
+            if (terminal.includes(data.status)) {
+              localStorage.removeItem(BATCH_EXEC_STORAGE_KEY);
+              if (data.status === 'COMPLETED') {
+                message.success(`任务 ${taskId.substring(0, 8)}... 执行完成`);
+              } else if (data.status === 'FAILED') {
+                message.error(`任务 ${taskId.substring(0, 8)}... 执行失败`);
+              } else if (data.status === 'CANCELLED') {
+                message.warning(`任务 ${taskId.substring(0, 8)}... 已取消`);
+              }
+            }
+          }
+        }
+      } catch (error: any) {
+        console.error('获取执行进度失败:', error);
+      }
+    }, 1000);
 
     return () => {
       if (progressIntervalRef.current) {
         clearInterval(progressIntervalRef.current);
+        progressIntervalRef.current = null;
       }
     };
-  }, [currentTaskId, executionStatus?.status]);
+  }, [executionStatuses]);
+
+  // 计算当前活动任务的状态（优先显示activeTaskId对应的任务，如果没有则显示第一个运行中的任务）
+  const executionStatus = useMemo(() => {
+    if (!activeTaskId) {
+      // 如果没有选中的任务，优先显示运行中的任务
+      const running = Array.from(executionStatuses.entries()).find(
+        ([, status]) => status.status === 'RUNNING' || status.status === 'AWAITING_DECISION'
+      );
+      if (running) {
+        return running[1];
+      }
+      // 否则显示第一个任务
+      const first = Array.from(executionStatuses.values())[0];
+      return first || null;
+    }
+    return executionStatuses.get(activeTaskId) || null;
+  }, [executionStatuses, activeTaskId]);
 
   useEffect(() => {
     if (!matchModalVisible) {
@@ -791,7 +828,7 @@ const BatchExecution: React.FC = () => {
       let result: any;
       
       if ((file as File).size > CHUNK_UPLOAD_THRESHOLD) {
-        // 使用分片上传
+        // 使用分片上传，uploadFileInChunks 返回的就是 fileData 对象
         result = await uploadFileInChunks(
           file as File,
           CHUNK_SIZE,
@@ -801,8 +838,8 @@ const BatchExecution: React.FC = () => {
         );
       } else {
         // 使用普通上传
-      const formData = new FormData();
-      formData.append('file', file as File);
+        const formData = new FormData();
+        formData.append('file', file as File);
       
         // 执行上传
         console.log('开始上传文件，大小:', (file as File).size, 'bytes');
@@ -820,20 +857,20 @@ const BatchExecution: React.FC = () => {
             } else {
               console.log('上传进度事件（无总数）:', progressEvent);
             }
-        },
-        timeout: 300000, // 5分钟超时
-      });
-      console.log('上传完成，响应:', uploadResult);
+          },
+          timeout: 300000, // 5分钟超时
+        });
+        console.log('上传完成，响应:', uploadResult);
       
         // 处理响应数据（axios返回的是完整的response对象）
         const responseData = uploadResult.data;
-        const fileData = responseData?.data || responseData;
+        const uploadFileData = responseData?.data || responseData;
         
-        if (!fileData || !fileData.fileId) {
+        if (!uploadFileData || !uploadFileData.fileId) {
           throw new Error('上传失败：未获取到文件ID');
         }
         
-        const fileId = fileData.fileId;
+        const fileId = uploadFileData.fileId;
         
         // 若未开启解析，直接标记完成
         if (!parseSqlOnUpload) {
@@ -871,141 +908,142 @@ const BatchExecution: React.FC = () => {
         if (!parseSqlOnUpload) {
           // 已在上方标记完成，直接进入后续处理
         } else {
-        // 立即检查一次进度（小文件可能已经解析完成）
-        try {
-          console.log('开始检查解析进度，fileId:', fileId);
-          const immediateCheck: any = await api.get(`/batch-execution/parse-progress/${fileId}`);
+          // 立即检查一次进度（小文件可能已经解析完成）
+          try {
+            console.log('开始检查解析进度，fileId:', fileId);
+            const immediateCheck: any = await api.get(`/batch-execution/parse-progress/${fileId}`);
           
-          // api拦截器已经返回了response.data，所以这里直接使用
-          // 如果后端返回Result格式：{ code: 200, data: {...} }
-          // 如果后端直接返回数据：{ status: '...', progress: ... }
-          let immediateProgress: ParseProgressData | null = null;
-          if (immediateCheck) {
-            if (immediateCheck.code === 200 && immediateCheck.data) {
-              immediateProgress = immediateCheck.data as ParseProgressData;
-            } else if (immediateCheck.status) {
-              // 直接是进度数据
-              immediateProgress = immediateCheck as ParseProgressData;
-            } else if (immediateCheck.data && immediateCheck.data.status) {
-              immediateProgress = immediateCheck.data as ParseProgressData;
-            }
-          }
-          
-          console.log('立即检查进度结果:', immediateProgress, '完整响应:', immediateCheck);
-          
-          if (immediateProgress && immediateProgress.status) {
-            if (immediateProgress.status === 'COMPLETED') {
-              // 已经完成，更新进度并返回
-              console.log('解析已完成，更新进度条');
-              setUploadProgress(prev => {
-                const newMap = new Map(prev);
-                const current = newMap.get(fileKey);
-                if (current && immediateProgress) {
-                  newMap.set(fileKey, {
-                    ...current,
-                    status: 'success',
-                    progress: 100,
-                    message: `解析完成：共 ${immediateProgress.sqlCount || 0} 条SQL语句`,
-                  });
-                }
-                return newMap;
-              });
-              if (immediateProgress.sqlCount !== undefined) {
-                fileData.sqlCount = immediateProgress.sqlCount;
+            // api拦截器已经返回了response.data，所以这里直接使用
+            // 如果后端返回Result格式：{ code: 200, data: {...} }
+            // 如果后端直接返回数据：{ status: '...', progress: ... }
+            let immediateProgress: ParseProgressData | null = null;
+            if (immediateCheck) {
+              if (immediateCheck.code === 200 && immediateCheck.data) {
+                immediateProgress = immediateCheck.data as ParseProgressData;
+              } else if (immediateCheck.status) {
+                // 直接是进度数据
+                immediateProgress = immediateCheck as ParseProgressData;
+              } else if (immediateCheck.data && immediateCheck.data.status) {
+                immediateProgress = immediateCheck.data as ParseProgressData;
               }
-            } else if (immediateProgress.status === 'PARSING') {
-              // 还在解析中，开始轮询
-              console.log('解析进行中，开始轮询进度');
+            }
+          
+            console.log('立即检查进度结果:', immediateProgress, '完整响应:', immediateCheck);
+          
+            if (immediateProgress && immediateProgress.status) {
+              if (immediateProgress.status === 'COMPLETED') {
+                // 已经完成，更新进度并返回
+                console.log('解析已完成，更新进度条');
+                setUploadProgress(prev => {
+                  const newMap = new Map(prev);
+                  const current = newMap.get(fileKey);
+                  if (current && immediateProgress) {
+                    newMap.set(fileKey, {
+                      ...current,
+                      status: 'success',
+                      progress: 100,
+                      message: `解析完成：共 ${immediateProgress.sqlCount || 0} 条SQL语句`,
+                    });
+                  }
+                  return newMap;
+                });
+                if (immediateProgress.sqlCount !== undefined) {
+                  uploadFileData.sqlCount = immediateProgress.sqlCount;
+                }
+              } else if (immediateProgress.status === 'PARSING') {
+                // 还在解析中，开始轮询
+                console.log('解析进行中，开始轮询进度');
+                await new Promise<void>((resolve, reject) => {
+                  pollParseProgress(
+                    fileId,
+                    fileKey,
+                    (progressData) => {
+                      console.log('轮询完成，进度数据:', progressData);
+                      // 更新fileData中的sqlCount等信息
+                      if (progressData && progressData.sqlCount !== undefined) {
+                        uploadFileData.sqlCount = progressData.sqlCount;
+                      }
+                      resolve();
+                    },
+                    (error) => {
+                      console.error('轮询解析进度失败:', error);
+                      // 即使轮询失败，也继续处理（可能解析已经完成）
+                      resolve();
+                    }
+                  );
+                });
+              } else if (immediateProgress && immediateProgress.status === 'FAILED') {
+                // 解析失败
+                console.error('解析失败:', immediateProgress.errorMessage);
+                setUploadProgress(prev => {
+                  const newMap = new Map(prev);
+                  const current = newMap.get(fileKey);
+                  if (current && immediateProgress) {
+                    newMap.set(fileKey, {
+                      ...current,
+                      status: 'error',
+                      progress: 0,
+                      message: `解析失败: ${immediateProgress.errorMessage || '未知错误'}`,
+                    });
+                  }
+                  return newMap;
+                });
+              }
+            } else {
+              // 没有进度信息，开始轮询（可能进度信息还没创建）
+              console.warn('未获取到进度信息，开始轮询');
               await new Promise<void>((resolve, reject) => {
                 pollParseProgress(
                   fileId,
                   fileKey,
                   (progressData) => {
-                    console.log('轮询完成，进度数据:', progressData);
-                    // 更新fileData中的sqlCount等信息
                     if (progressData && progressData.sqlCount !== undefined) {
-                      fileData.sqlCount = progressData.sqlCount;
+                      uploadFileData.sqlCount = progressData.sqlCount;
                     }
                     resolve();
                   },
                   (error) => {
                     console.error('轮询解析进度失败:', error);
-                    // 即使轮询失败，也继续处理（可能解析已经完成）
                     resolve();
                   }
                 );
               });
-            } else if (immediateProgress && immediateProgress.status === 'FAILED') {
-              // 解析失败
-              console.error('解析失败:', immediateProgress.errorMessage);
-              setUploadProgress(prev => {
-                const newMap = new Map(prev);
-                const current = newMap.get(fileKey);
-                if (current && immediateProgress) {
-                  newMap.set(fileKey, {
-                    ...current,
-                    status: 'error',
-                    progress: 0,
-                    message: `解析失败: ${immediateProgress.errorMessage || '未知错误'}`,
-                  });
-                }
-                return newMap;
-              });
             }
-          } else {
-            // 没有进度信息，开始轮询（可能进度信息还没创建）
-            console.warn('未获取到进度信息，开始轮询');
-            await new Promise<void>((resolve, reject) => {
-              pollParseProgress(
-                fileId,
-                fileKey,
-                (progressData) => {
-                  if (progressData && progressData.sqlCount !== undefined) {
-                    fileData.sqlCount = progressData.sqlCount;
+          } catch (error: any) {
+            // 如果立即检查失败，开始轮询
+            console.warn('立即检查进度失败，开始轮询:', error);
+            console.warn('错误详情:', error.response?.data || error.message);
+            try {
+              await new Promise<void>((resolve, reject) => {
+                pollParseProgress(
+                  fileId,
+                  fileKey,
+                  (progressData) => {
+                    if (progressData && progressData.sqlCount !== undefined) {
+                      uploadFileData.sqlCount = progressData.sqlCount;
+                    }
+                    resolve();
+                  },
+                  (error) => {
+                    console.error('轮询解析进度失败:', error);
+                    resolve();
                   }
-                  resolve();
-                },
-                (error) => {
-                  console.error('轮询解析进度失败:', error);
-                  resolve();
-                }
-              );
-            });
+                );
+              });
+            } catch (pollError) {
+              console.error('等待解析进度失败:', pollError);
+            }
           }
-        } catch (error: any) {
-          // 如果立即检查失败，开始轮询
-          console.warn('立即检查进度失败，开始轮询:', error);
-          console.warn('错误详情:', error.response?.data || error.message);
-          try {
-            await new Promise<void>((resolve, reject) => {
-              pollParseProgress(
-                fileId,
-                fileKey,
-                (progressData) => {
-                  if (progressData && progressData.sqlCount !== undefined) {
-                    fileData.sqlCount = progressData.sqlCount;
-                  }
-                  resolve();
-                },
-                (error) => {
-                  console.error('轮询解析进度失败:', error);
-                  resolve();
-                }
-              );
-            });
-          } catch (pollError) {
-            console.error('等待解析进度失败:', pollError);
-          }
-        }
         }
         
-        result = uploadResult;
+        // 普通上传时，将解析后的数据对象作为结果
+        result = uploadFileData;
       }
       
-      // 处理响应（axios返回的是完整的response对象，data在response.data中）
-      // 如果使用api工具，响应拦截器会返回response.data，但这里直接用axios，所以需要访问result.data
-      const responseData = result.data;
-      const fileData = responseData?.data || responseData; // 兼容Result包装格式
+      // 处理响应
+      // - 普通上传：result 为 uploadFileData（包含 fileId 等字段）
+      // - 分片上传：result 为 uploadFileInChunks 返回的 fileData 对象
+      const fileData = result;
       
       // 检查必要字段
       if (!fileData || !fileData.fileId) {
@@ -1022,9 +1060,12 @@ const BatchExecution: React.FC = () => {
         const newMap = new Map(prev);
         const current = newMap.get(fileKey);
         if (current) {
-          const message = fileData.sqlCount != null
+          let message = fileData.sqlCount != null
             ? `解析完成：共 ${fileData.sqlCount} 条SQL语句`
             : '上传完成（未解析，执行时再解析）';
+          if (fileData.warning) {
+            message = fileData.warning;
+          }
           newMap.set(fileKey, {
             ...current,
             status: 'success',
@@ -1071,7 +1112,7 @@ const BatchExecution: React.FC = () => {
           }
           return newMap;
         });
-        message.success(`文件上传成功：${fileData.fileName}${fileData.sqlCount != null ? `（${fileData.sqlCount} 条SQL）` : '（未解析）'}`);
+        message.success(`文件上传成功：${fileData.fileName}${fileData.sqlCount != null ? `（${fileData.sqlCount} 条SQL）` : '（未解析）'}${fileData.warning ? ` - ${fileData.warning}` : ''}`);
       }, 1000);
     } catch (error: any) {
       // 上传失败
@@ -1135,6 +1176,7 @@ const BatchExecution: React.FC = () => {
         )),
         continueOnError: false,
         promptOnError: !parseSqlOnUpload, // 开关关闭时，出错提示用户选择是否继续
+        threadCount: parseSqlOnUpload ? 1 : threadCount, // 仅在不解析SQL模式下启用并发
       };
 
       const result: any = await api.post('/batch-execution/start', request);
@@ -1164,23 +1206,44 @@ const BatchExecution: React.FC = () => {
       }
 
       setCurrentTaskId(taskId);
+      setActiveTaskId(taskId);
       localStorage.setItem(BATCH_EXEC_STORAGE_KEY, taskId);
       setActiveTabKey('progress');
-      
+
+      // 添加到任务列表，支持多任务并行
+      setExecutionStatuses(prev => {
+        const newMap = new Map(prev);
+        newMap.set(taskId, {
+          taskId,
+          status: 'RUNNING',
+          totalScripts: 0,
+          executedScripts: 0,
+          successScripts: 0,
+          failedScripts: 0,
+          progress: 0,
+          results: [],
+        });
+        return newMap;
+      });
+
       // 立即获取一次状态
       try {
         const statusResult: any = await api.get(`/batch-execution/progress/${taskId}`);
         if (statusResult && statusResult.code === 200 && statusResult.data) {
-          setExecutionStatus(statusResult.data);
+          setExecutionStatuses(prev => {
+            const newMap = new Map(prev);
+            newMap.set(taskId, statusResult.data);
+            return newMap;
+          });
         }
       } catch (statusError: any) {
         console.warn('获取执行状态失败，将在轮询中获取', statusError);
       }
-      
-      // 创建执行进度后，清空脚本文件列表
+
+      // 创建执行进度后，清空脚本文件列表（用户可以继续上传新文件）
       setScriptFiles([]);
-      
-      message.success('开始执行批量脚本');
+
+      message.success(`开始执行批量脚本 (任务ID: ${taskId.substring(0, 8)}...)`);
     } catch (error: any) {
       message.error('开始执行失败: ' + (error.message || '未知错误'));
     } finally {
@@ -1190,10 +1253,10 @@ const BatchExecution: React.FC = () => {
 
   // 中断执行
   const handleCancelExecution = async () => {
-    if (!currentTaskId) return;
+    if (!activeTaskId) return;
 
     try {
-      await api.post(`/batch-execution/cancel/${currentTaskId}`);
+      await api.post(`/batch-execution/cancel/${activeTaskId}`);
       message.success('已发送中断请求');
     } catch (error: any) {
       message.error('中断执行失败: ' + (error.message || '未知错误'));
@@ -1202,12 +1265,12 @@ const BatchExecution: React.FC = () => {
 
   // 执行出错时用户决策：继续或停止
   const handleErrorDecision = async (continueExec: boolean) => {
-    if (!currentTaskId || errorDecisionSubmittingRef.current) return;
+    if (!activeTaskId || errorDecisionSubmittingRef.current) return;
     errorDecisionSubmittingRef.current = true;
     setErrorDecisionModalVisible(false);
     setPendingErrorDecision(null);
     try {
-      await api.post(`/batch-execution/error-decision/${currentTaskId}`, { continue: continueExec });
+      await api.post(`/batch-execution/error-decision/${activeTaskId}`, { continue: continueExec });
       message.info(continueExec ? '已继续执行' : '已停止执行');
     } catch (error: any) {
       message.error('操作失败: ' + (error.message || '未知错误'));
@@ -1242,15 +1305,22 @@ const BatchExecution: React.FC = () => {
     }));
 
     // 更新执行结果中的SQL
-    if (executionStatus) {
-      setExecutionStatus({
-        ...executionStatus,
-        results: executionStatus.results.map(r => {
-          if (r.fileId === editingScript.fileId && r.scriptIndex === editingScript.scriptIndex) {
-            return { ...r, sql: editForm.sql };
-          }
-          return r;
-        }),
+    if (executionStatus && activeTaskId) {
+      setExecutionStatuses(prev => {
+        const newMap = new Map(prev);
+        const currentStatus = newMap.get(activeTaskId);
+        if (currentStatus) {
+          newMap.set(activeTaskId, {
+            ...currentStatus,
+            results: currentStatus.results.map(r => {
+              if (r.fileId === editingScript.fileId && r.scriptIndex === editingScript.scriptIndex) {
+                return { ...r, sql: editForm.sql };
+              }
+              return r;
+            }),
+          });
+        }
+        return newMap;
       });
     }
 
@@ -1261,7 +1331,7 @@ const BatchExecution: React.FC = () => {
 
   // 重新执行（从失败点继续）
   const handleRetryExecution = async () => {
-    if (!currentTaskId || !executionStatus) {
+    if (!activeTaskId || !executionStatus) {
       message.warning('请先执行批量脚本');
       return;
     }
@@ -1315,12 +1385,16 @@ const BatchExecution: React.FC = () => {
       try {
         const statusResult: any = await api.get(`/batch-execution/progress/${newTaskId}`);
         if (statusResult && statusResult.code === 200 && statusResult.data) {
-          setExecutionStatus(statusResult.data);
+          setExecutionStatuses(prev => {
+            const newMap = new Map(prev);
+            newMap.set(newTaskId, statusResult.data);
+            return newMap;
+          });
         }
       } catch (statusError: any) {
         console.warn('获取执行状态失败，将在轮询中获取', statusError);
       }
-      
+
       message.success('开始重新执行');
     } catch (error: any) {
       message.error('重新执行失败: ' + (error.message || '未知错误'));
@@ -1991,7 +2065,7 @@ const BatchExecution: React.FC = () => {
     {
       title: '操作',
       key: 'action',
-      width: 150,
+      width: 220,
       fixed: 'right' as const,
       render: (_: any, record: BatchExecutionRecord) => (
         <Space>
@@ -2052,6 +2126,24 @@ const BatchExecution: React.FC = () => {
           >
             查看详情
           </Button>
+          {record.failedScripts > 0 && (
+            <Button
+              type="link"
+              size="small"
+              onClick={() => handleRetryFromRecord(record.taskId, true)}
+            >
+              重试失败
+            </Button>
+          )}
+          {record.status === 'COMPLETED' && record.executedScripts < record.totalScripts && (
+            <Button
+              type="link"
+              size="small"
+              onClick={() => handleRetryFromRecord(record.taskId, false)}
+            >
+              继续执行
+            </Button>
+          )}
           <Popconfirm
             title="确定要删除这条记录吗？"
             onConfirm={() => handleDeleteRecord(record.id)}
@@ -2137,6 +2229,124 @@ const BatchExecution: React.FC = () => {
     }
   };
 
+  // 从历史记录继续执行失败任务
+  const handleRetryFromRecord = async (taskId: string, onlyFailed: boolean = true) => {
+    try {
+      setLoading(true);
+      // api拦截器已经返回response.data，所以这里直接是Result对象
+      const result = await api.post(`/batch-execution/retry-from-record/${taskId}?onlyFailed=${onlyFailed}`);
+      if (result?.data?.taskId) {
+        const newTaskId = result.data.taskId;
+        message.success(`已创建新任务: ${newTaskId.substring(0, 8)}...`);
+        // 切换到执行进度标签页
+        setActiveTabKey('execution');
+        setActiveTaskId(newTaskId);
+        // 启动进度轮询
+        if (!progressIntervalRef.current) {
+          progressIntervalRef.current = setInterval(async () => {
+            try {
+              const progressResponse = await api.get(`/batch-execution/progress/${newTaskId}`);
+              // api拦截器已经返回response.data
+              const progressData = progressResponse?.data;
+              if (progressData) {
+                setExecutionStatuses(prev => {
+                  const newMap = new Map(prev);
+                  newMap.set(newTaskId, progressData);
+                  return newMap;
+                });
+                setActiveTaskId(newTaskId);
+                // 如果任务完成或失败，停止轮询
+                if (progressData.status === 'COMPLETED' || progressData.status === 'FAILED' || progressData.status === 'CANCELLED') {
+                  if (progressIntervalRef.current) {
+                    clearInterval(progressIntervalRef.current);
+                    progressIntervalRef.current = null;
+                  }
+                  loadHistoryRecords();
+                }
+              }
+            } catch (e) {
+              // 忽略进度查询错误
+            }
+          }, 2000);
+        }
+      }
+    } catch (error: any) {
+      message.error('从历史记录继续执行失败: ' + (error.response?.data?.message || error.message || '未知错误'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // 批量重试执行历史记录中的任务
+  const handleBatchRetryFromRecords = async () => {
+    if (selectedRecordIds.length === 0) {
+      message.warning('请选择要重试的记录');
+      return;
+    }
+
+    // 获取选中的记录对应的taskId
+    const selectedRecords = historyRecords.filter(r => selectedRecordIds.includes(r.id));
+    const taskIds = selectedRecords.map(r => r.taskId);
+
+    if (taskIds.length === 0) {
+      message.warning('所选记录没有有效的任务ID');
+      return;
+    }
+
+    try {
+      setLoading(true);
+      // api拦截器已经返回response.data，所以这里直接是Result对象
+      const result = await api.post('/batch-execution/batch-retry', { taskIds });
+      if (result?.data) {
+        const { successCount, newTaskIds } = result.data;
+        message.success(`成功创建 ${successCount} 个重试任务`);
+        // 切换到执行进度标签页
+        setActiveTabKey('execution');
+        // 启动进度轮询
+        if (!progressIntervalRef.current && newTaskIds.length > 0) {
+          progressIntervalRef.current = setInterval(async () => {
+            try {
+              const allComplete = await Promise.all(
+                newTaskIds.map(async (taskId: string) => {
+                  try {
+                    const progressResponse = await api.get(`/batch-execution/progress/${taskId}`);
+                    const progressData = progressResponse.data?.data;
+                    if (progressData) {
+                      setExecutionStatuses(prev => {
+                        const newMap = new Map(prev);
+                        newMap.set(taskId, progressData);
+                        return newMap;
+                      });
+                      return progressData.status === 'COMPLETED' || progressData.status === 'FAILED' || progressData.status === 'CANCELLED';
+                    }
+                  } catch (e) {
+                    // 忽略错误
+                  }
+                  return false;
+                })
+              );
+              if (allComplete.every(Boolean)) {
+                if (progressIntervalRef.current) {
+                  clearInterval(progressIntervalRef.current);
+                  progressIntervalRef.current = null;
+                }
+                loadHistoryRecords();
+              }
+            } catch (e) {
+              // 忽略轮询错误
+            }
+          }, 2000);
+        }
+        setSelectedRecordIds([]);
+        loadHistoryRecords();
+      }
+    } catch (error: any) {
+      message.error('批量重试失败: ' + (error.response?.data?.message || error.message || '未知错误'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
   // 初始化时加载历史记录
   useEffect(() => {
     loadHistoryRecords();
@@ -2158,7 +2368,7 @@ const BatchExecution: React.FC = () => {
           cursor: grabbing;
         }
       `}</style>
-      <Card title="批量执行SQL脚本" extra={
+        <Card title="批量执行SQL脚本" extra={
         <Space>
           <Space size="small">
             <span style={{ fontSize: 13 }}>上传时解析SQL</span>
@@ -2168,6 +2378,24 @@ const BatchExecution: React.FC = () => {
               size="small"
             />
           </Space>
+          {!parseSqlOnUpload && (
+            <Space size="small">
+              <span style={{ fontSize: 13 }}>线程数</span>
+              <Select
+                value={threadCount}
+                onChange={setThreadCount}
+                style={{ width: 70 }}
+                size="small"
+                disabled={executionStatus?.status === 'RUNNING'}
+              >
+                <Select.Option value={1}>1</Select.Option>
+                <Select.Option value={2}>2</Select.Option>
+                <Select.Option value={3}>3</Select.Option>
+                <Select.Option value={5}>5</Select.Option>
+                <Select.Option value={10}>10</Select.Option>
+              </Select>
+            </Space>
+          )}
           <Upload
             customRequest={handleUpload}
             showUploadList={false}
@@ -2188,7 +2416,7 @@ const BatchExecution: React.FC = () => {
             icon={<PlayCircleOutlined />}
             onClick={handleStartExecution}
             loading={loading}
-            disabled={scriptFiles.length === 0 || executionStatus?.status === 'RUNNING'}
+            disabled={scriptFiles.length === 0}
           >
             开始执行
           </Button>
@@ -2209,7 +2437,7 @@ const BatchExecution: React.FC = () => {
             <Button
               icon={<ReloadOutlined />}
               onClick={handleRetryExecution}
-              disabled={executionStatus.status === 'RUNNING'}
+              disabled={executionStatus?.status === 'RUNNING'}
             >
               重新执行失败项
             </Button>
@@ -2376,6 +2604,38 @@ const BatchExecution: React.FC = () => {
           {executionStatus && (
             <Tabs.TabPane tab="执行进度" key="progress">
               <Space direction="vertical" style={{ width: '100%' }}>
+                {/* 多任务标签页 */}
+                {executionStatuses.size > 1 && (
+                  <Tabs
+                    activeKey={activeTaskId || undefined}
+                    onChange={(key) => {
+                      setActiveTaskId(key);
+                      setCurrentTaskId(key);
+                    }}
+                    type="card"
+                    size="small"
+                  >
+                    {Array.from(executionStatuses.entries()).map(([taskId, status]) => (
+                      <Tabs.TabPane
+                        key={taskId}
+                        tab={
+                          <span>
+                            {taskId.substring(0, 8)}...
+                            <Tag
+                              color={status.status === 'RUNNING' ? 'processing' :
+                                     status.status === 'COMPLETED' ? 'success' :
+                                     status.status === 'FAILED' ? 'error' : 'default'}
+                              style={{ marginLeft: 8 }}
+                            >
+                              {status.status === 'RUNNING' ? `${status.progress}%` : status.status}
+                            </Tag>
+                          </span>
+                        }
+                      />
+                    ))}
+                  </Tabs>
+                )}
+
                 <Descriptions column={4} bordered>
                   <Descriptions.Item label="总脚本数">
                     {executionStatus.totalScripts}
@@ -2390,7 +2650,7 @@ const BatchExecution: React.FC = () => {
                     <Tag color="error">{executionStatus.failedScripts}</Tag>
                   </Descriptions.Item>
                 </Descriptions>
-                
+
                 <Progress
                   percent={executionStatus.progress}
                   status={executionStatus.status === 'FAILED' ? 'exception' : 'active'}
@@ -2490,6 +2750,13 @@ const BatchExecution: React.FC = () => {
                 <Col span={10}>
                   <Space>
                     <Button onClick={handleSearchHistory}>查询</Button>
+                    <Button
+                      type="primary"
+                      disabled={selectedRecordIds.length === 0}
+                      onClick={handleBatchRetryFromRecords}
+                    >
+                      批量重试 ({selectedRecordIds.length})
+                    </Button>
                     <Button
                       danger
                       disabled={selectedRecordIds.length === 0}

@@ -29,6 +29,13 @@ public class BatchExecutionRequest {
     private Boolean promptOnError = false;
     
     /**
+     * 并发执行线程数（仅在不解析SQL模式下有效）
+     * 1 = 顺序执行（默认）
+     * >1 = 并发执行
+     */
+    private Integer threadCount = 1;
+    
+    /**
      * 脚本文件信息
      */
     @Data

@@ -31,7 +31,7 @@ import {
   HistoryOutlined,
   EyeOutlined,
 } from '@ant-design/icons';
-import { ConnectionConfig, ConnectionGroupDetail, StatisticsQueryRequest, StatisticsQueryResult, StatisticsQueryStreamMessage, StatisticsQueryRecord } from '../types';
+import { ConnectionConfig, ConnectionGroupDetail, StatisticsQueryRequest, StatisticsQueryResult, StatisticsQueryStreamMessage, StatisticsQueryRecord, Result, PageResult } from '../types';
 import api from '../utils/api';
 import SqlEditor from './SqlEditor';
 import { formatDateTimeForDisplay } from '../utils/dateFormat';
@@ -87,12 +87,17 @@ const StatisticsQuery: React.FC = () => {
           api.get('/connection'),
           api.get('/connection-group/details'),
         ]);
+        // connectionsRes 和 groupsRes 是 Result 包装：{ code, message, data: [...] }
+        const connectionsData = connectionsRes as any;
+        const groupsData = groupsRes as any;
         // 排除Redis类型的连接
-        const filteredConnections = (connectionsRes.data || []).filter(
-          (conn: ConnectionConfig) => conn.databaseType !== 'redis'
+        const filteredConnections = ((connectionsData?.data || []) as ConnectionConfig[]).filter(
+          (conn) => conn.databaseType !== 'redis'
         );
         setConnections(filteredConnections);
-        setGroups(groupsRes.data || []);
+        // groupsRes 是 Result 对象：{ code, message, data: [...] }，需取 .data 得到数组
+        const groupsList = ((groupsRes as any)?.data || []) as ConnectionGroupDetail[];
+        setGroups(groupsList);
       } catch (error: any) {
         message.error('加载数据失败: ' + (error.message || '未知错误'));
       }
@@ -740,14 +745,14 @@ const StatisticsQuery: React.FC = () => {
         params.keyword = historyKeyword;
       }
       console.log('加载历史记录，参数:', params);
-      const response = await api.get('/statistics-query/records', { params });
+      const response = await api.get('/statistics-query/records', { params }) as any;
       console.log('历史记录API响应:', response);
-      
+
       // api拦截器已经返回response.data，这里response就是Result对象
       // Result格式: { code, message, data: PageResult{ records, total, current, size } }
-      const pageResult = response.data;
+      const pageResult = (response as any)?.data;
       console.log('解析后的PageResult:', pageResult);
-      
+
       if (pageResult) {
         setHistoryRecords(pageResult.records || []);
         setHistoryTotal(pageResult.total || 0);
@@ -773,10 +778,10 @@ const StatisticsQuery: React.FC = () => {
   // 查看历史记录详情
   const handleViewRecord = async (id: number) => {
     try {
-      const response = await api.get(`/statistics-query/records/${id}`);
+      const response = await api.get(`/statistics-query/records/${id}`) as any;
       // api拦截器已经返回response.data，这里response就是Result对象
       // Result格式: { code, message, data: StatisticsQueryRecordDTO }
-      setSelectedRecord(response.data);
+      setSelectedRecord((response as any)?.data);
       setRecordDetailModalVisible(true);
     } catch (error: any) {
       message.error('获取记录详情失败: ' + (error.message || '未知错误'));

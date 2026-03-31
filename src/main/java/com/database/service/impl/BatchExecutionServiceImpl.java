@@ -31,6 +31,7 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.SQLTimeoutException;
+import java.sql.BatchUpdateException;
 import java.sql.Statement;
 import java.util.*;
 import java.util.concurrent.*;
@@ -38,6 +39,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
+import javax.annotation.PreDestroy;
 
 /**
  * 批量执行服务实现
@@ -46,7 +48,9 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 @Slf4j
 public class BatchExecutionServiceImpl implements BatchExecutionService {
-    
+
+    private static final long MAX_PARSE_FILE_SIZE = 5 * 1024 * 1024; // 5MB，超过此大小不解析SQL
+
     private final ConnectionConfigRepository connectionRepository;
     private final ConnectionManager connectionManager;
     private final SqlScriptParser sqlScriptParser;
@@ -65,16 +69,161 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
     // 存储解析进度信息（key: fileId或uploadId）
     private final Map<String, ParseProgressInfo> parseProgressStorage = new ConcurrentHashMap<>();
     
-    // 线程池用于并行执行
-    private final ExecutorService executorService = Executors.newCachedThreadPool();
-    
+    // 线程池用于并行执行 - 增加线程数提高并发能力
+    private final ExecutorService executorService = Executors.newFixedThreadPool(
+            Math.max(8, Runtime.getRuntime().availableProcessors() * 2),
+            r -> {
+                Thread t = new Thread(r, "BatchExec-" + System.nanoTime() % 10000);
+                t.setDaemon(true);
+                return t;
+            }
+    );
+
+    /**
+     * SQL 并发执行专用线程池（复用线程，避免每次并发执行都创建/销毁线程池）
+     *
+     * - 预解析分区并发（executeItemsInParallel）
+     * - 流式并发消费者（executeStreamingFileInParallel）
+     */
+    private final ExecutorService parallelSqlExecutor = Executors.newFixedThreadPool(
+            Math.max(16, Runtime.getRuntime().availableProcessors() * 4),
+            r -> {
+                Thread t = new Thread(r, "BatchSQL-" + System.nanoTime() % 10000);
+                t.setDaemon(true);
+                return t;
+            }
+    );
+
+    // 专用连接池 - 复用数据库连接，减少创建开销
+    private final Map<Long, ConnectionPool> connectionPools = new ConcurrentHashMap<>();
+
+    /**
+     * 连接池类 - 管理单个数据源的连接复用
+     */
+    private class ConnectionPool {
+        private final Long connectionId;
+        private final DatabaseType dbType;
+        private final ConnectionConfig config;
+        private final Queue<Connection> pool = new ConcurrentLinkedQueue<>();
+        private final AtomicLong lastBorrowTime = new AtomicLong(System.currentTimeMillis());
+        private static final int MAX_POOL_SIZE = 10; // 每个数据源最多10个连接
+        private static final long MAX_IDLE_TIME_MS = 5 * 60 * 1000; // 5分钟空闲
+
+        ConnectionPool(Long connectionId, DatabaseType dbType, ConnectionConfig config) {
+            this.connectionId = connectionId;
+            this.dbType = dbType;
+            this.config = config;
+        }
+
+        synchronized Connection borrowConnection(ConnectionManager connectionManager) throws SQLException {
+            // 先尝试从池中获取可用连接
+            Connection conn = pool.poll();
+            while (conn != null) {
+                try {
+                    if (!conn.isClosed() && conn.isValid(5)) {
+                        lastBorrowTime.set(System.currentTimeMillis());
+                        return conn;
+                    }
+                } catch (SQLException e) {
+                    // 连接无效，丢弃
+                }
+                conn = pool.poll();
+            }
+
+            // 池为空，创建新连接（不超过最大池大小）
+            if (pool.size() < MAX_POOL_SIZE) {
+                com.database.dto.ConnectionDTO dto = convertToDTO(config);
+                Connection newConn = connectionManager.getConnection(dto, dbType);
+                lastBorrowTime.set(System.currentTimeMillis());
+                return newConn;
+            }
+
+            // 池已满，等待并重试
+            throw new SQLException("连接池已满");
+        }
+
+        void returnConnection(Connection conn) {
+            if (conn == null) return;
+            try {
+                if (!conn.isClosed()) {
+                    // 检查空闲时间，过长则关闭
+                    if (System.currentTimeMillis() - lastBorrowTime.get() > MAX_IDLE_TIME_MS) {
+                        conn.close();
+                        return;
+                    }
+                    // 放回池中
+                    if (pool.size() < MAX_POOL_SIZE) {
+                        pool.offer(conn);
+                    } else {
+                        conn.close();
+                    }
+                }
+            } catch (SQLException e) {
+                // 忽略关闭错误
+            }
+        }
+
+        void closeAll() {
+            Connection conn;
+            while ((conn = pool.poll()) != null) {
+                try {
+                    conn.close();
+                } catch (SQLException e) {
+                    // 忽略
+                }
+            }
+        }
+    }
+
+    /**
+     * 获取或创建连接池
+     */
+    private ConnectionPool getConnectionPool(Long connectionId, DatabaseType dbType, ConnectionConfig config) {
+        return connectionPools.computeIfAbsent(connectionId,
+            k -> new ConnectionPool(connectionId, dbType, config));
+    }
+
+    /**
+     * 从连接池获取连接
+     */
+    private Connection getConnectionFromPool(Long connectionId, ConnectionConfig config, DatabaseType dbType) throws SQLException {
+        ConnectionPool pool = getConnectionPool(connectionId, dbType, config);
+        try {
+            return pool.borrowConnection(connectionManager);
+        } catch (SQLException e) {
+            // 连接池获取失败，回退到直接创建连接
+            log.warn("连接池获取失败，回退到直接创建连接: {}", e.getMessage());
+            com.database.dto.ConnectionDTO dto = convertToDTO(config);
+            return connectionManager.getConnection(dto, dbType);
+        }
+    }
+
+    /**
+     * 归还连接到连接池
+     */
+    private void returnConnectionToPool(Long connectionId, Connection conn, ConnectionConfig config, DatabaseType dbType) {
+        ConnectionPool pool = connectionPools.get(connectionId);
+        if (pool != null) {
+            pool.returnConnection(conn);
+        } else {
+            // 没有连接池，直接关闭
+            if (conn != null) {
+                try {
+                    conn.close();
+                } catch (SQLException e) {
+                    // 忽略
+                }
+            }
+        }
+    }
+
     // 线程池用于SQL解析（多线程解析大文件）
     // 增加线程数以提高并发解析能力（每个CPU核心2-3个线程）
     private final ExecutorService parseExecutor = Executors.newFixedThreadPool(
             Math.max(8, Runtime.getRuntime().availableProcessors() * 2),
             r -> new Thread(r, "SQLParse-" + r.hashCode())
     );
-    
+
     // 线程池用于批量上传（并行处理多个文件）
     // 限制并发数，避免内存溢出（最多同时处理20个文件）
     private final ExecutorService uploadExecutor = Executors.newFixedThreadPool(
@@ -159,6 +308,14 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
     @Override
     public String uploadScriptFile(String fileName, String content) {
         String fileId = UUID.randomUUID().toString();
+        long fileSize = content.length();
+        
+        // 检查文件大小，超过5MB不解析
+        if (fileSize > MAX_PARSE_FILE_SIZE) {
+            log.info("文件超过5MB，不解析SQL: fileName={}, fileSize={}", fileName, fileSize);
+            fileStorage.put(fileId, new ScriptFile(fileId, fileName, content, null));
+            return fileId;
+        }
         
         // 创建解析进度跟踪
         ParseProgressInfo progressInfo = new ParseProgressInfo(fileId, fileName, (long) content.length());
@@ -222,43 +379,69 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         
         return true;
     }
-    
+
     @Override
     public String completeChunkUpload(String uploadId) {
         ChunkUploadInfo info = chunkUploadStorage.get(uploadId);
         if (info == null) {
             throw new RuntimeException("上传会话不存在: " + uploadId);
         }
-        
+
         String fileId = UUID.randomUUID().toString();
-        
+
         try {
             // 合并所有分片
             byte[] fileData = info.mergeChunks();
             String content = new String(fileData, StandardCharsets.UTF_8);
-            
+
+            // 检查文件大小（使用原始文件大小），超过5MB不解析
+            boolean shouldParse = info.getFileSize() <= MAX_PARSE_FILE_SIZE;
+
+            if (!shouldParse) {
+                // 不解析：直接存储文件内容
+                log.info("文件超过5MB，不解析SQL: fileName={}, fileSize={}", info.getFileName(), info.getFileSize());
+
+                fileStorage.put(fileId, new ScriptFile(fileId, info.getFileName(), content, null));
+
+                // 创建解析进度信息（标记为已完成但未解析）
+                ParseProgressInfo progressInfo = new ParseProgressInfo(fileId, info.getFileName(), (long) content.length());
+                progressInfo.setStatus(ParseProgressInfo.ParseStatus.COMPLETED);
+                progressInfo.setProgress(100);
+                progressInfo.setSqlCount(null); // 未解析
+                parseProgressStorage.put(uploadId, progressInfo);
+                parseProgressStorage.put(fileId, progressInfo);
+
+                // 清理分片数据
+                chunkUploadStorage.remove(uploadId);
+
+                log.info("完成分片上传(不解析): uploadId={}, fileId={}, fileName={}, size={}",
+                    uploadId, fileId, info.getFileName(), content.length());
+
+                return fileId;
+            }
+
             // 创建解析进度跟踪（使用uploadId作为key，前端可以通过uploadId查询进度）
             ParseProgressInfo progressInfo = new ParseProgressInfo(fileId, info.getFileName(), (long) content.length());
             parseProgressStorage.put(uploadId, progressInfo); // 使用uploadId作为key
             parseProgressStorage.put(fileId, progressInfo); // 同时使用fileId作为key
-            
+
             // 使用多线程解析SQL（带进度回调）
             long parseStartTime = System.currentTimeMillis();
             List<ParsedSqlStatement> parsedStatements = parseScriptWithMultiThread(content, progressInfo);
             long parseTime = System.currentTimeMillis() - parseStartTime;
-            
+
             fileStorage.put(fileId, new ScriptFile(fileId, info.getFileName(), content, parsedStatements));
             progressInfo.setStatus(ParseProgressInfo.ParseStatus.COMPLETED);
             progressInfo.setProgress(100);
             progressInfo.setSqlCount(parsedStatements.size());
             progressInfo.setParseTime(parseTime);
-            
+
             // 清理分片数据
             chunkUploadStorage.remove(uploadId);
-            
-            log.info("完成分片上传: uploadId={}, fileId={}, fileName={}, size={}, sqlCount={}, parseTime={}ms", 
+
+            log.info("完成分片上传: uploadId={}, fileId={}, fileName={}, size={}, sqlCount={}, parseTime={}ms",
                 uploadId, fileId, info.getFileName(), content.length(), parsedStatements.size(), parseTime);
-            
+
             return fileId;
         } catch (Exception e) {
             ParseProgressInfo progressInfo = parseProgressStorage.get(uploadId);
@@ -746,7 +929,8 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         info.setFileId(file.getFileId());
         info.setFileName(file.getFileName());
         info.setFileSize((long) file.getContent().length());
-        info.setSqlCount(file.getParsedStatements() != null ? file.getParsedStatements().size() : 0);
+        info.setContent(file.getContent());
+        info.setSqlCount(file.getParsedStatements() != null ? file.getParsedStatements().size() : null);
         
         if (file.getParsedStatements() != null) {
             List<SqlStatementInfo> sqlInfos = new ArrayList<>();
@@ -772,6 +956,7 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         private String fileName;
         private Long fileSize;
         private Integer sqlCount;
+        private String content;
         private List<SqlStatementInfo> sqlStatements;
         
         public String getFileId() { return fileId; }
@@ -785,6 +970,9 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         
         public Integer getSqlCount() { return sqlCount; }
         public void setSqlCount(Integer sqlCount) { this.sqlCount = sqlCount; }
+
+        public String getContent() { return content; }
+        public void setContent(String content) { this.content = content; }
         
         public List<SqlStatementInfo> getSqlStatements() { return sqlStatements; }
         public void setSqlStatements(List<SqlStatementInfo> sqlStatements) { this.sqlStatements = sqlStatements; }
@@ -884,6 +1072,7 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         task.setStreamingWorks(streamingWorks);
         task.setContinueOnError(Boolean.TRUE.equals(request.getContinueOnError()));
         task.setPromptOnError(Boolean.TRUE.equals(request.getPromptOnError()) && !streamingWorks.isEmpty());
+        task.setThreadCount(request.getThreadCount() != null ? request.getThreadCount() : 1);
         taskStorage.put(taskId, task);
         
         executorService.submit(() -> executeTask(task));
@@ -981,6 +1170,112 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             taskId, newTaskId, newItems.size());
         return newTaskId;
     }
+
+    @Override
+    public String retryFromRecord(String taskId, boolean onlyFailed) {
+        // 从数据库获取历史记录
+        BatchExecutionRecord record = recordRepository.findByTaskId(taskId)
+            .orElseThrow(() -> new RuntimeException("执行记录不存在: " + taskId));
+
+        // 解析执行结果
+        List<BatchExecutionResponse.ScriptExecutionResult> results;
+        try {
+            results = objectMapper.readValue(record.getResults(),
+                new TypeReference<List<BatchExecutionResponse.ScriptExecutionResult>>() {});
+        } catch (Exception e) {
+            throw new RuntimeException("解析执行结果失败: " + e.getMessage());
+        }
+
+        // 过滤需要重试的项目
+        List<ScriptExecutionItem> itemsToRetry = new ArrayList<>();
+
+        for (BatchExecutionResponse.ScriptExecutionResult result : results) {
+            boolean shouldRetry;
+
+            if (onlyFailed) {
+                // 只重试失败的任务
+                shouldRetry = "FAILED".equals(result.getStatus());
+            } else {
+                // 重试所有未成功执行的任务（包括失败、未执行等）
+                shouldRetry = !"SUCCESS".equals(result.getStatus());
+            }
+
+            if (shouldRetry) {
+                // 获取原始SQL内容
+                String sql = result.getSql();
+                if (sql == null || sql.isEmpty()) {
+                    // 尝试从fileStorage重新解析获取
+                    try {
+                        FileParseInfo parseInfo = getFileParseInfo(result.getFileId());
+                        if (parseInfo != null && parseInfo.getSqlStatements() != null
+                            && result.getScriptIndex() < parseInfo.getSqlStatements().size()) {
+                            sql = parseInfo.getSqlStatements().get(result.getScriptIndex()).getSql();
+                        }
+                    } catch (Exception e) {
+                        log.warn("获取SQL内容失败: fileId={}, index={}, error={}",
+                            result.getFileId(), result.getScriptIndex(), e.getMessage());
+                    }
+                }
+
+                if (sql != null && !sql.isEmpty()) {
+                    ScriptExecutionItem item = new ScriptExecutionItem();
+                    item.setFileId(result.getFileId());
+                    item.setFileName(result.getFileName());
+                    item.setScriptIndex(result.getScriptIndex());
+                    item.setSql(sql);
+                    item.setConnectionId(result.getConnectionId());
+                    item.setStatus(ExecutionStatus.PENDING);
+                    itemsToRetry.add(item);
+                }
+            }
+        }
+
+        if (itemsToRetry.isEmpty()) {
+            throw new RuntimeException("没有需要重试的任务");
+        }
+
+        // 获取连接ID列表
+        Set<Long> connectionIdSet = itemsToRetry.stream()
+            .map(ScriptExecutionItem::getConnectionId)
+            .filter(Objects::nonNull)
+            .collect(Collectors.toSet());
+        List<Long> connectionIds = new ArrayList<>(connectionIdSet);
+
+        // 创建新任务
+        String newTaskId = UUID.randomUUID().toString();
+        ExecutionTask newTask = new ExecutionTask(newTaskId, itemsToRetry, connectionIds);
+        taskStorage.put(newTaskId, newTask);
+
+        // 异步执行
+        executorService.submit(() -> executeTask(newTask));
+
+        log.info("从历史记录重新执行: originalTaskId={}, newTaskId={}, retryCount={}, onlyFailed={}",
+            taskId, newTaskId, itemsToRetry.size(), onlyFailed);
+        return newTaskId;
+    }
+
+    @Override
+    public List<String> batchRetryFromRecords(List<String> taskIds) {
+        List<String> newTaskIds = new ArrayList<>();
+        List<String> errors = new ArrayList<>();
+
+        for (String taskId : taskIds) {
+            try {
+                String newTaskId = retryFromRecord(taskId, true);
+                newTaskIds.add(newTaskId);
+            } catch (Exception e) {
+                errors.add(taskId + ": " + e.getMessage());
+                log.warn("重试任务失败: taskId={}, error={}", taskId, e.getMessage());
+            }
+        }
+
+        if (newTaskIds.isEmpty() && !errors.isEmpty()) {
+            throw new RuntimeException("批量重试失败: " + String.join("; ", errors));
+        }
+
+        log.info("批量重试完成: 总数={}, 成功={}, 失败={}", taskIds.size(), newTaskIds.size(), errors.size());
+        return newTaskIds;
+    }
     
     @Override
     public List<String> getAllTaskIds() {
@@ -1062,6 +1357,17 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         dto.setErrorMessage(record.getErrorMessage());
         dto.setCreateTime(record.getCreateTime());
         dto.setCompleteTime(record.getCompleteTime());
+
+        // 解析connectionIds
+        if (record.getConnectionIds() != null && !record.getConnectionIds().isEmpty()) {
+            try {
+                List<Long> connectionIds = objectMapper.readValue(record.getConnectionIds(),
+                    new TypeReference<List<Long>>() {});
+                dto.setConnectionIds(connectionIds);
+            } catch (Exception e) {
+                log.warn("解析connectionIds失败: taskId=" + record.getTaskId(), e);
+            }
+        }
         
         // 解析执行结果详情
         if (record.getResults() != null && !record.getResults().isEmpty()) {
@@ -1103,6 +1409,8 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
     private void executeTask(ExecutionTask task) {
         task.setStatus(ExecutionStatus.RUNNING);
         
+        int threadCount = task.getThreadCount();
+        
         Map<Long, List<ScriptExecutionItem>> itemsByConnection = task.getExecutionItems().stream()
             .collect(Collectors.groupingBy(
                 ScriptExecutionItem::getConnectionId,
@@ -1128,9 +1436,25 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
                 .thenComparing(ScriptExecutionItem::getScriptIndex));
             List<StreamingFileWork> streamWorks = streamingByConnection.getOrDefault(connectionId, new ArrayList<>());
             
-            CompletableFuture<Void> future = CompletableFuture.runAsync(() -> {
-                executeItemsForConnection(task, connectionId, items, streamWorks);
-            }, executorService);
+            CompletableFuture<Void> future;
+            
+        // 如果threadCount > 1，则使用并发执行
+        // 并发模式：预解析模式直接分区执行，流式模式将流式文件分配到不同线程
+        log.info("执行任务: taskId={}, threadCount={}, items.size={}, streamWorks.size={}",
+            task.getTaskId(), threadCount, items.size(), streamWorks.size());
+
+        if (threadCount > 1 && (!items.isEmpty() || !streamWorks.isEmpty())) {
+                // 并发执行模式
+                final int tc = threadCount;
+                future = CompletableFuture.runAsync(() -> {
+                    executeItemsInParallel(task, connectionId, items, streamWorks, tc);
+                }, executorService);
+            } else {
+                // 顺序执行模式（默认或单线程）
+                future = CompletableFuture.runAsync(() -> {
+                    executeItemsForConnection(task, connectionId, items, streamWorks);
+                }, executorService);
+            }
             
             futures.add(future);
         }
@@ -1157,6 +1481,122 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
     }
     
     /**
+     * 并发执行SQL项（多线程）
+     * 注意：并发执行下每个分区/消费者使用独立连接；连接统一从专用连接池借用并归还，以减少创建开销
+     */
+    private void executeItemsInParallel(ExecutionTask task, Long connectionId,
+                                        List<ScriptExecutionItem> items,
+                                        List<StreamingFileWork> streamWorks,
+                                        int threadCount) {
+        log.info("开始并发执行: taskId={}, connectionId={}, items={}, streamWorks={}, threadCount={}",
+            task.getTaskId(), connectionId, items.size(), streamWorks.size(), threadCount);
+
+        // 检查任务是否已被取消
+        if (task.isCancelled()) {
+            log.warn("任务在并发执行开始前已被取消: taskId={}", task.getTaskId());
+            return;
+        }
+
+        ConnectionConfig config = connectionRepository.findById(connectionId)
+            .orElseThrow(() -> new RuntimeException("连接配置不存在: " + connectionId));
+        
+        DatabaseType dbType = DatabaseType.fromCode(config.getDatabaseType());
+        
+        try {
+            List<CompletableFuture<Void>> partitionFutures = new ArrayList<>();
+
+            log.debug("并发执行准备完成，开始分区: taskId={}, connectionId={}", task.getTaskId(), connectionId);
+
+            // 1. 处理预解析的SQL项 - 分区并发执行
+            if (!items.isEmpty()) {
+                // 将SQL项分成threadCount组
+                List<List<ScriptExecutionItem>> partitions = new ArrayList<>();
+                int partitionSize = Math.max(1, items.size() / threadCount);
+                for (int i = 0; i < items.size(); i += partitionSize) {
+                    partitions.add(items.subList(i, Math.min(i + partitionSize, items.size())));
+                }
+                
+                for (List<ScriptExecutionItem> partition : partitions) {
+                    final List<ScriptExecutionItem> partitionItems = partition;
+                    final Long connId = connectionId;
+                    CompletableFuture<Void> pf = CompletableFuture.runAsync(() -> {
+                        // 使用连接池获取连接
+                        Connection conn = null;
+                        try {
+                            conn = getNewConnection(connId, config, dbType);
+                            conn.setAutoCommit(false);
+
+                            for (ScriptExecutionItem item : partitionItems) {
+                                if (task.isCancelled()) break;
+                                executeScriptItem(task, conn, item, dbType, config);
+                            }
+                            if (conn != null && !conn.isClosed()) conn.commit();
+                        } catch (Exception e) {
+                            try { if (conn != null && !conn.isClosed()) conn.rollback(); } catch (SQLException ignored) {}
+                            log.error("分区并发执行失败: taskId={}, partitionSize={}, continueOnError={}",
+                                task.getTaskId(), partitionItems.size(), task.getContinueOnError(), e);
+                            for (ScriptExecutionItem item : partitionItems) {
+                                if (item.getStatus() == ExecutionStatus.PENDING) {
+                                    item.setStatus(ExecutionStatus.FAILED);
+                                    item.setErrorMessage(e.getMessage());
+                                    task.getFailedCount().incrementAndGet();
+                                }
+                            }
+                        } finally {
+                            // 归还连接到连接池
+                            returnNewConnection(connId, conn, config, dbType);
+                        }
+                    }, parallelSqlExecutor);
+                    partitionFutures.add(pf);
+                }
+            }
+
+            // 2. 处理流式执行的文件 - 并发执行
+            if (!streamWorks.isEmpty()) {
+                for (StreamingFileWork work : streamWorks) {
+                    final StreamingFileWork streamingWork = work;
+                    CompletableFuture<Void> pf = CompletableFuture.runAsync(() -> {
+                        // 流式并发：1个解析线程 + N个消费者并行执行（每个消费者独立连接）
+                        // 注意：并发执行会改变“严格顺序执行”的语义；默认每条SQL独立提交，以最大化吞吐并降低锁持有时间。
+                        // promptOnError（等待用户决策）在并发模式下不支持，避免多个线程同时阻塞等待造成死锁/挂起。
+                        if (task.getPromptOnError()) {
+                            log.warn("并发流式执行不支持 promptOnError，将按 continueOnError 策略处理: taskId={}, connectionId={}",
+                                task.getTaskId(), connectionId);
+                        }
+                        try {
+                            executeStreamingFileInParallel(task, streamingWork, config, dbType, threadCount);
+                        } catch (Exception e) {
+                            log.error("流式并发执行失败: connectionId={}, file={}", connectionId, streamingWork.getFileName(), e);
+                        }
+                    }, parallelSqlExecutor);
+                    partitionFutures.add(pf);
+                }
+            }
+            
+            // 等待所有分区完成
+            CompletableFuture.allOf(partitionFutures.toArray(new CompletableFuture[0])).join();
+            
+        } catch (Exception e) {
+            log.error("并发执行失败: connectionId={}", connectionId, e);
+        }
+    }
+    
+    /**
+     * 获取新连接（使用连接池）
+     * 用于并发执行，复用连接减少创建开销
+     */
+    private Connection getNewConnection(Long connectionId, ConnectionConfig config, DatabaseType dbType) throws SQLException {
+        return getConnectionFromPool(connectionId, config, dbType);
+    }
+
+    /**
+     * 归还连接到连接池
+     */
+    private void returnNewConnection(Long connectionId, Connection conn, ConnectionConfig config, DatabaseType dbType) {
+        returnConnectionToPool(connectionId, conn, config, dbType);
+    }
+    
+    /**
      * 保存执行记录到数据库
      */
     private void saveExecutionRecord(ExecutionTask task) {
@@ -1164,7 +1604,14 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             BatchExecutionRecord record = new BatchExecutionRecord();
             record.setTaskId(task.getTaskId());
             record.setStatus(task.getStatus().name());
-            record.setTotalScripts(task.getExecutionItems().size());
+            
+            // 总脚本数：预解析的executionItems + 流式执行标记
+            int totalScripts = task.getExecutionItems().size();
+            if (totalScripts == 0 && !task.getStreamingWorks().isEmpty()) {
+                // 流式执行模式：使用已执行数作为总数
+                totalScripts = Math.max(task.getExecutedCount().get(), 1);
+            }
+            record.setTotalScripts(totalScripts);
             record.setExecutedScripts(task.getExecutedCount().get());
             record.setSuccessScripts(task.getSuccessCount().get());
             record.setFailedScripts(task.getFailedCount().get());
@@ -1177,7 +1624,7 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             }
             
             record.setErrorMessage(task.getErrorMessage());
-            
+
             // 保存执行结果详情（JSON格式）
             try {
                 BatchExecutionResponse response = task.toResponse();
@@ -1185,6 +1632,16 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
                 record.setResults(resultsJson);
             } catch (Exception e) {
                 log.warn("序列化执行结果失败", e);
+            }
+
+            // 保存连接ID列表（JSON格式）
+            try {
+                if (task.getConnectionIds() != null && !task.getConnectionIds().isEmpty()) {
+                    String connectionIdsJson = objectMapper.writeValueAsString(task.getConnectionIds());
+                    record.setConnectionIds(connectionIdsJson);
+                }
+            } catch (Exception e) {
+                log.warn("序列化connectionIds失败", e);
             }
             
             // 如果任务已完成，设置完成时间
@@ -1227,24 +1684,23 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
     /**
      * 为特定数据源执行脚本列表（含流式文件：边解析边执行）
      */
-    private void executeItemsForConnection(ExecutionTask task, Long connectionId, 
+    private void executeItemsForConnection(ExecutionTask task, Long connectionId,
                                           List<ScriptExecutionItem> items,
                                           List<StreamingFileWork> streamingWorks) {
         ConnectionConfig config = connectionRepository.findById(connectionId)
             .orElseThrow(() -> new RuntimeException("连接配置不存在: " + connectionId));
-        
+
         DatabaseType dbType = DatabaseType.fromCode(config.getDatabaseType());
-        
+
         Connection conn = null;
         try {
-            // 获取连接
-            conn = connectionManager.getConnection(connectionId, 
-                convertToDTO(config), dbType);
-            
+            // 使用连接池获取连接
+            conn = getConnectionFromPool(connectionId, config, dbType);
+
             // 关闭自动提交，使用事务
             boolean originalAutoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
-            
+
             try {
                 // 合并预解析与流式工作，按 (order, fileId) 排序以保证文件顺序
                 List<Object> workUnits = new ArrayList<>();
@@ -1263,14 +1719,18 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
                 workUnits.sort(Comparator
                     .<Object>comparingInt(x -> (Integer) ((Object[]) x)[0])
                     .thenComparing(x -> (String) ((Object[]) x)[1]));
-                
+
                 for (Object unit : workUnits) {
                     Object[] arr = (Object[]) unit;
                     if (task.isCancelled()) break;
                     try {
                         if (conn == null || conn.isClosed() || !conn.isValid(5)) {
-                            if (conn != null && !conn.isClosed()) try { conn.close(); } catch (SQLException e) {}
-                            conn = connectionManager.getConnection(connectionId, convertToDTO(config), dbType);
+                            // 归还旧连接
+                            if (conn != null) {
+                                returnConnectionToPool(connectionId, conn, config, dbType);
+                            }
+                            // 获取新连接
+                            conn = getConnectionFromPool(connectionId, config, dbType);
                             conn.setAutoCommit(false);
                         }
                     } catch (SQLException e) {
@@ -1324,10 +1784,10 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             
         } catch (Exception e) {
             log.error("执行数据源脚本失败: connectionId={}", connectionId, e);
-            
+
             // 标记未执行的脚本为失败
             for (ScriptExecutionItem item : items) {
-                if (item.getStatus() == ExecutionStatus.PENDING || 
+                if (item.getStatus() == ExecutionStatus.PENDING ||
                     item.getStatus() == ExecutionStatus.RUNNING) {
                     item.setStatus(ExecutionStatus.FAILED);
                     // 如果已经有错误信息（在executeScriptItem中设置），保持原样
@@ -1339,7 +1799,8 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
                 }
             }
         } finally {
-            // 不关闭连接，由ConnectionManager管理
+            // 归还连接到连接池
+            returnConnectionToPool(connectionId, conn, config, dbType);
         }
     }
     
@@ -1404,19 +1865,42 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
     
     private void runPreParsedFile(ExecutionTask task, Connection conn,
             List<ScriptExecutionItem> fileItems, ConnectionConfig config, DatabaseType dbType) throws Exception {
-        for (ScriptExecutionItem item : fileItems) {
-            if (task.isCancelled()) throw new InterruptedException("任务已取消");
-            executeScriptItem(task, conn, item, dbType, config);
+        if (task.isCancelled()) {
+            throw new InterruptedException("任务已取消");
+        }
+
+        // 如果是顺序执行模式（单线程），启用批量执行以提高性能
+        // 批量执行可以显著减少网络往返次数，提升整体吞吐量
+        // 适用场景：大量 DML/DDL 语句（INSERT/UPDATE/DELETE/CREATE 等）
+        if (task.getThreadCount() <= 1) {
+            // 单线程模式：使用批量执行
+            executeScriptItemsBatch(task, conn, fileItems, dbType, config);
+        } else {
+            // 多线程模式：各线程已分区，使用普通逐条执行
+            for (ScriptExecutionItem item : fileItems) {
+                if (task.isCancelled()) {
+                    throw new InterruptedException("任务已取消");
+                }
+                executeScriptItem(task, conn, item, dbType, config);
+            }
         }
     }
     
     /**
      * 边解析边执行：每解析出一条SQL立即执行，不预加载全部
+     * 优化：使用批量缓冲执行，减少网络往返次数
      */
     private void executeStreamingFile(ExecutionTask task, Connection conn, StreamingFileWork work,
             ConnectionConfig config, DatabaseType dbType) throws Exception {
+        // 批量缓冲大小：积累这么多SQL后批量执行一次
+        final int BATCH_BUFFER_SIZE = 50;
+
+        List<ScriptExecutionItem> buffer = new ArrayList<>(BATCH_BUFFER_SIZE);
+
+        // 使用 forEachStatement 解析 SQL，同时收集到缓冲区
         sqlScriptParser.forEachStatement(work.getContent(), stmt -> {
             if (task.isCancelled()) throw new RuntimeException("任务已取消");
+
             ScriptExecutionItem item = new ScriptExecutionItem();
             item.setFileId(work.getFileId());
             item.setFileName(work.getFileName());
@@ -1426,94 +1910,433 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             item.setOrder(work.getOrder());
             item.setIsBlockStatement(stmt.isBlockStatement());
             task.addExecutionItem(item);
-            try {
-                executeScriptItem(task, conn, item, dbType, config);
-            } catch (Exception e) {
-                task.getExecutedCount().incrementAndGet();
-                task.getFailedCount().incrementAndGet();
-                if (task.getPromptOnError()) {
-                    BatchExecutionResponse.PendingErrorDecision info = new BatchExecutionResponse.PendingErrorDecision();
-                    info.setFileName(work.getFileName());
-                    info.setScriptIndex(stmt.getIndex());
-                    info.setSql(stmt.getSql());
-                    info.setErrorMessage(e.getMessage());
-                    try {
-                        boolean cont = task.waitForErrorDecision(info);
-                        if (!cont) {
-                            task.cancel();
-                            throw new RuntimeException("用户选择停止执行");
-                        }
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                        throw new RuntimeException(ie);
-                    }
-                } else {
-                    throw new RuntimeException(e);
-                }
+            buffer.add(item);
+
+            // 缓冲区满时批量执行
+            if (buffer.size() >= BATCH_BUFFER_SIZE) {
+                flushBuffer(task, conn, buffer, dbType, config, work);
+                buffer.clear();
             }
         });
+
+        // 执行剩余缓冲区中的 SQL
+        if (!buffer.isEmpty()) {
+            flushBuffer(task, conn, buffer, dbType, config, work);
+            buffer.clear();
+        }
+    }
+
+    /**
+     * 刷新缓冲区：批量执行缓冲区中的 SQL
+     */
+    private void flushBuffer(ExecutionTask task, Connection conn, List<ScriptExecutionItem> buffer,
+                             DatabaseType dbType, ConnectionConfig config, StreamingFileWork work) {
+        if (buffer.isEmpty()) {
+            return;
+        }
+
+        try {
+            // 使用批量执行
+            executeScriptItemsBatch(task, conn, buffer, dbType, config);
+        } catch (Exception e) {
+            // 批量执行失败，回退到逐条执行并按 continueOnError 策略处理
+            log.warn("批量执行失败，回退到逐条执行: {}", e.getMessage());
+            for (ScriptExecutionItem item : buffer) {
+                if (task.isCancelled()) break;
+                try {
+                    executeScriptItemSingle(task, conn, item, dbType, config);
+                } catch (Exception ex) {
+                    task.getExecutedCount().incrementAndGet();
+                    task.getFailedCount().incrementAndGet();
+                    if (!task.getContinueOnError()) {
+                        throw new RuntimeException(ex);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * 流式解析 + 多消费者并行执行。
+     *
+     * 模型：
+     * - 生产者：解析线程，持续从脚本文本中解析出 SQL，放入队列
+     * - 消费者：N 个执行线程，各自持有独立连接，从队列取 SQL 执行
+     *
+     * 语义与约束：
+     * - 并发执行将不保证 SQL 的严格顺序；若脚本存在强顺序依赖（如先建表后插入），请使用顺序模式或预解析分区模式。
+     * - 默认使用 autoCommit=true，让每条 SQL 独立提交（提升吞吐、减少锁/事务持有时间）。
+     * - promptOnError 在并发模式下不支持；出错时按 continueOnError 决定是否取消任务。
+     */
+    private void executeStreamingFileInParallel(ExecutionTask task,
+                                               StreamingFileWork work,
+                                               ConnectionConfig config,
+                                               DatabaseType dbType,
+                                               int threadCount) throws Exception {
+        log.info("开始流式并发执行: taskId={}, connectionId={}, fileName={}, workers={}",
+            task.getTaskId(), work.getConnectionId(), work.getFileName(), threadCount);
+
+        final int workers = Math.max(1, threadCount);
+        // 有界队列防止解析过快导致内存膨胀；容量可按需要调整
+        final int queueCapacity = 1000;
+        final BlockingQueue<ParsedSqlStatement> queue = new LinkedBlockingQueue<>(queueCapacity);
+        final ParsedSqlStatement POISON = new ParsedSqlStatement(-1, "__POISON__", false);
+        final AtomicInteger producerIndex = new AtomicInteger(0);
+
+        // 生产者只负责解析，放到解析线程池，避免占用执行线程
+        CompletableFuture<Void> producer = CompletableFuture.runAsync(() -> {
+            try {
+                sqlScriptParser.forEachStatement(work.getContent(), stmt -> {
+                    if (task.isCancelled()) {
+                        throw new RuntimeException("任务已取消");
+                    }
+                    // 重新分配一个连续索引，避免后续展示中出现跨文件/跨线程的乱序索引冲突
+                    ParsedSqlStatement toPut = new ParsedSqlStatement(
+                        producerIndex.getAndIncrement(),
+                        stmt.getSql(),
+                        stmt.isBlockStatement()
+                    );
+                    try {
+                        // 队列满时阻塞，形成自然背压
+                        queue.put(toPut);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new RuntimeException(e);
+                    }
+                });
+            } finally {
+                // 通知所有消费者退出
+                for (int i = 0; i < workers; i++) {
+                    try {
+                        queue.put(POISON);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+        }, parseExecutor);
+
+        List<CompletableFuture<Void>> consumers = new ArrayList<>();
+        final Long connId = work.getConnectionId();
+        for (int i = 0; i < workers; i++) {
+            CompletableFuture<Void> c = CompletableFuture.runAsync(() -> {
+                Connection conn = null;
+                try {
+                    conn = getNewConnection(connId, config, dbType);
+                    // 每条 SQL 独立提交，避免并发下的大事务与锁竞争
+                    try { conn.setAutoCommit(true); } catch (SQLException ignored) { }
+
+                    while (!task.isCancelled()) {
+                        ParsedSqlStatement stmt;
+                        try {
+                            stmt = queue.take();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                        if (stmt == POISON || stmt.getIndex() == -1) {
+                            break;
+                        }
+
+                        ScriptExecutionItem item = new ScriptExecutionItem();
+                        item.setFileId(work.getFileId());
+                        item.setFileName(work.getFileName());
+                        item.setScriptIndex(stmt.getIndex());
+                        item.setSql(stmt.getSql());
+                        item.setConnectionId(work.getConnectionId());
+                        item.setOrder(work.getOrder());
+                        item.setIsBlockStatement(stmt.isBlockStatement());
+                        task.addExecutionItem(item);
+
+                        try {
+                            executeScriptItem(task, conn, item, dbType, config);
+                        } catch (Exception e) {
+                            // executeScriptItem 仅在成功时递增 executed/success；失败需要在这里递增计数
+                            task.getExecutedCount().incrementAndGet();
+                            task.getFailedCount().incrementAndGet();
+                            if (!task.getContinueOnError()) {
+                                task.cancel();
+                                break;
+                            }
+                        }
+                    }
+                } catch (Exception e) {
+                    log.error("流式并发消费者异常: connectionId={}, file={}, continueOnError={}",
+                        work.getConnectionId(), work.getFileName(), task.getContinueOnError(), e);
+                    if (!task.getContinueOnError()) {
+                        log.warn("流式并发发生异常且continueOnError=false，任务将被取消: taskId={}", task.getTaskId());
+                        task.cancel();
+                    }
+                } finally {
+                    // 归还连接到专用连接池，减少连接创建开销
+                    returnNewConnection(connId, conn, config, dbType);
+                }
+            }, parallelSqlExecutor);
+            consumers.add(c);
+        }
+
+        // 先等生产者完成（确保 poison pills 已投递），再等所有消费者退出
+        producer.join();
+        CompletableFuture.allOf(consumers.toArray(new CompletableFuture[0])).join();
+    }
+
+    @PreDestroy
+    public void shutdownExecutorsAndPools() {
+        try {
+            executorService.shutdown();
+        } catch (Exception ignored) { }
+        try {
+            parallelSqlExecutor.shutdown();
+        } catch (Exception ignored) { }
+        try {
+            parseExecutor.shutdown();
+        } catch (Exception ignored) { }
+        try {
+            uploadExecutor.shutdown();
+        } catch (Exception ignored) { }
+
+        // 关闭并清理专用连接池
+        for (ConnectionPool pool : connectionPools.values()) {
+            try {
+                pool.closeAll();
+            } catch (Exception ignored) { }
+        }
+        connectionPools.clear();
     }
     
     /**
-     * 执行单个脚本项
+     * 批量执行多个脚本项（使用 JDBC addBatch + executeBatch）
+     * 适用于大量 DML/DDL 语句，能显著减少网络往返次数
+     *
+     * 注意：
+     * - 不适用于 SELECT 查询（需要处理结果集）
+     * - 不适用于 PL/SQL 块
+     * - 每条 SQL 独立统计执行结果
      */
-    private void executeScriptItem(ExecutionTask task, Connection conn, 
+    private void executeScriptItemsBatch(ExecutionTask task, Connection conn,
+                                          List<ScriptExecutionItem> items,
+                                          DatabaseType dbType, ConnectionConfig config) throws Exception {
+        if (items == null || items.isEmpty()) {
+            return;
+        }
+
+        long batchStartTime = System.currentTimeMillis();
+
+        try (Statement stmt = conn.createStatement()) {
+            // 设置查询超时
+            int queryTimeout = 1800;
+            try {
+                stmt.setQueryTimeout(queryTimeout);
+            } catch (SQLException e) {
+                log.warn("设置查询超时失败: {}", e.getMessage());
+            }
+
+            // 预处理：过滤出可以批量执行的 SQL
+            List<ScriptExecutionItem> batchableItems = new ArrayList<>();
+            List<ScriptExecutionItem> nonBatchableItems = new ArrayList<>();
+
+            for (ScriptExecutionItem item : items) {
+                if (task.isCancelled()) {
+                    break;
+                }
+
+                String sqlType = detectSqlType(item.getSql());
+                item.setSqlType(sqlType);
+
+                boolean isSelect = "SELECT".equalsIgnoreCase(sqlType);
+                boolean isPlSqlBlock = item.getIsBlockStatement() != null && item.getIsBlockStatement();
+
+                if (isSelect || isPlSqlBlock) {
+                    nonBatchableItems.add(item);
+                } else {
+                    batchableItems.add(item);
+                }
+            }
+
+            // 1. 先执行非批量项（SELECT、PL/SQL 块等）
+            for (ScriptExecutionItem item : nonBatchableItems) {
+                if (task.isCancelled()) {
+                    break;
+                }
+                try {
+                    executeScriptItemSingle(task, conn, item, dbType, config);
+                } catch (Exception e) {
+                    // 非批量项执行失败，记录错误
+                    task.getExecutedCount().incrementAndGet();
+                    task.getFailedCount().incrementAndGet();
+                    if (!task.getContinueOnError()) {
+                        throw e;
+                    }
+                }
+            }
+
+            // 2. 批量执行可批量执行的 SQL
+            if (!batchableItems.isEmpty()) {
+                log.info("开始批量执行: total={}, batchSize={}", items.size(), batchableItems.size());
+
+                List<int[]> updateCounts = new ArrayList<>();
+                int successCount = 0;
+                int failCount = 0;
+
+                for (ScriptExecutionItem item : batchableItems) {
+                    if (task.isCancelled()) {
+                        break;
+                    }
+
+                    try {
+                        // 替换动态参数
+                        String sql = replaceDynamicParams(item.getSql(), config);
+                        sql = sql.trim();
+
+                        // 移除末尾分隔符
+                        if (sql.endsWith("/")) {
+                            sql = sql.substring(0, sql.length() - 1).trim();
+                        } else if (sql.endsWith(";")) {
+                            sql = sql.substring(0, sql.length() - 1).trim();
+                        }
+
+                        if (!sql.isEmpty()) {
+                            stmt.addBatch(sql);
+                        }
+
+                        item.setStatus(ExecutionStatus.RUNNING);
+                    } catch (Exception e) {
+                        item.setStatus(ExecutionStatus.FAILED);
+                        item.setErrorMessage(e.getMessage());
+                        task.getExecutedCount().incrementAndGet();
+                        task.getFailedCount().incrementAndGet();
+                        failCount++;
+
+                        if (!task.getContinueOnError()) {
+                            throw e;
+                        }
+                    }
+                }
+
+                // 执行批量
+                try {
+                    int[] counts = stmt.executeBatch();
+                    updateCounts.add(counts);
+
+                    // 统计成功/失败
+                    for (int i = 0; i < batchableItems.size(); i++) {
+                        ScriptExecutionItem item = batchableItems.get(i);
+                        if (item.getStatus() == ExecutionStatus.RUNNING) {
+                            // 检查对应的 update count
+                            int idx = i;
+                            int count = (counts != null && idx < counts.length) ? counts[idx] : -1;
+
+                            item.setStatus(ExecutionStatus.SUCCESS);
+                            item.setAffectedRows(count);
+                            item.setErrorMessage(null);
+                            successCount++;
+                            task.getExecutedCount().incrementAndGet();
+                            task.getSuccessCount().incrementAndGet();
+                        }
+                    }
+
+                    log.info("批量执行完成: success={}, failed={}, time={}ms",
+                        successCount, failCount, System.currentTimeMillis() - batchStartTime);
+
+                } catch (BatchUpdateException e) {
+                    // 批量执行部分失败
+                    int[] counts = e.getUpdateCounts();
+                    log.error("批量执行部分失败: {}", e.getMessage());
+
+                    for (int i = 0; i < batchableItems.size(); i++) {
+                        ScriptExecutionItem item = batchableItems.get(i);
+                        if (item.getStatus() == ExecutionStatus.RUNNING) {
+                            if (counts != null && i < counts.length && counts[i] >= 0) {
+                                item.setStatus(ExecutionStatus.SUCCESS);
+                                item.setAffectedRows(counts[i]);
+                                successCount++;
+                                task.getExecutedCount().incrementAndGet();
+                                task.getSuccessCount().incrementAndGet();
+                            } else {
+                                item.setStatus(ExecutionStatus.FAILED);
+                                item.setErrorMessage("批量执行失败: " + e.getMessage());
+                                failCount++;
+                                task.getExecutedCount().incrementAndGet();
+                                task.getFailedCount().incrementAndGet();
+                            }
+                        }
+                    }
+
+                    if (!task.getContinueOnError() && failCount > 0) {
+                        throw e;
+                    }
+                }
+
+                // 清除批量状态
+                stmt.clearBatch();
+            }
+
+        } catch (Exception e) {
+            log.error("批量执行失败: {}", e.getMessage(), e);
+            throw e;
+        }
+    }
+
+    /**
+     * 执行单个脚本项（原有逻辑）
+     */
+    private void executeScriptItem(ExecutionTask task, Connection conn,
                                    ScriptExecutionItem item, DatabaseType dbType,
                                    ConnectionConfig config) throws Exception {
         if (task.isCancelled()) {
             throw new InterruptedException("任务已取消");
         }
-        
+
         // 识别并记录SQL类型
         String sqlType = detectSqlType(item.getSql());
         item.setSqlType(sqlType);
-        
+
+        executeScriptItemSingle(task, conn, item, dbType, config);
+    }
+
+    /**
+     * 执行单个脚本项的核心逻辑
+     */
+    private void executeScriptItemSingle(ExecutionTask task, Connection conn,
+                                          ScriptExecutionItem item, DatabaseType dbType,
+                                          ConnectionConfig config) throws Exception {
         item.setStatus(ExecutionStatus.RUNNING);
         long startTime = System.currentTimeMillis();
-        
+
         try (Statement stmt = conn.createStatement()) {
             // 设置查询超时时间（秒）
-            // 默认30分钟，防止SQL执行时间过长导致无响应
-            // 对于大数据量操作，可以根据实际情况调整
             int queryTimeout = 1800; // 30分钟
-            
-            // 尝试从系统配置或连接配置中获取超时时间
+
             try {
-                // 可以根据需要从配置文件或数据库配置中读取超时时间
-                // 这里先使用固定值，后续可以优化为可配置
                 stmt.setQueryTimeout(queryTimeout);
             } catch (SQLException e) {
                 log.warn("设置查询超时失败，使用默认超时: {}", e.getMessage());
-                // 如果设置超时失败，尝试使用更短的超时时间
                 try {
-                    stmt.setQueryTimeout(Math.min(queryTimeout, 600)); // 最多10分钟
+                    stmt.setQueryTimeout(Math.min(queryTimeout, 600));
                 } catch (SQLException e2) {
                     log.warn("设置查询超时完全失败，将无超时限制: {}", e2.getMessage());
                 }
             }
-            
+
             // 判断是否为PL/SQL块
             boolean isPlSqlBlock = item.getIsBlockStatement() != null && item.getIsBlockStatement();
-            
+
             // 替换SQL中的动态参数
             String sql = replaceDynamicParams(item.getSql(), config);
             sql = sql.trim();
-            
+
             // 对于Oracle PL/SQL块，使用executeUpdate执行
-            // 注意：解析器已经保留了END;中的分号，移除了末尾的/
             if (isPlSqlBlock && dbType == DatabaseType.ORACLE) {
-                // 确保END后面有分号（Oracle PL/SQL块必须）
                 String upperSql = sql.toUpperCase().trim();
                 if (upperSql.endsWith("END") && !sql.trim().endsWith(";")) {
                     sql = sql.trim() + ";";
                 }
-                // 使用executeUpdate执行PL/SQL块
                 log.debug("执行Oracle PL/SQL块: sql长度={}", sql.length());
                 int updateCount = stmt.executeUpdate(sql);
                 item.setAffectedRows(updateCount);
             } else {
-                // 普通SQL语句：移除末尾的分隔符（/ 或 ;）
-                // 注意：解析器已经移除了分隔符，这里再次确保
+                // 普通SQL语句：移除末尾的分隔符
                 if (sql.endsWith("/")) {
                     sql = sql.substring(0, sql.length() - 1).trim();
                 } else if (sql.endsWith(";")) {
@@ -1521,42 +2344,40 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
                 }
                 // 使用execute执行普通SQL
                 boolean hasResult = stmt.execute(sql);
-                
+
                 // 获取影响行数
                 if (!hasResult) {
                     int updateCount = stmt.getUpdateCount();
                     item.setAffectedRows(updateCount);
                 }
             }
-            
+
             long executionTime = System.currentTimeMillis() - startTime;
             item.setExecutionTime(executionTime);
-            
-            // SQL执行成功，立即标记为成功，并清除错误信息
+
+            // SQL执行成功，立即标记为成功
             item.setStatus(ExecutionStatus.SUCCESS);
-            item.setErrorMessage(null); // 清除错误信息，确保成功的SQL没有错误信息
+            item.setErrorMessage(null);
             task.getExecutedCount().incrementAndGet();
             task.getSuccessCount().incrementAndGet();
-            
+
         } catch (SQLTimeoutException e) {
-            // 查询超时异常
             long executionTime = System.currentTimeMillis() - startTime;
             item.setExecutionTime(executionTime);
             String errorMsg = String.format("SQL执行超时（已执行 %d 秒）: %s", executionTime / 1000, e.getMessage());
             item.setErrorMessage(errorMsg);
             item.setStatus(ExecutionStatus.FAILED);
-            log.error("执行SQL超时: connectionId={}, fileName={}, sql长度={}, executionTime={}ms, error={}", 
-                config.getId(), item.getFileName(), 
-                item.getSql() != null ? item.getSql().length() : 0, 
+            log.error("执行SQL超时: connectionId={}, fileName={}, sql长度={}, executionTime={}ms, error={}",
+                config.getId(), item.getFileName(),
+                item.getSql() != null ? item.getSql().length() : 0,
                 executionTime, e.getMessage());
             throw new RuntimeException(errorMsg, e);
         } catch (Exception e) {
-            // 只有执行失败的SQL才记录错误信息
             long executionTime = System.currentTimeMillis() - startTime;
             item.setExecutionTime(executionTime);
             item.setErrorMessage(e.getMessage());
             item.setStatus(ExecutionStatus.FAILED);
-            log.error("执行SQL失败: connectionId={}, fileName={}, sql长度={}, executionTime={}ms, error={}", 
+            log.error("执行SQL失败: connectionId={}, fileName={}, sql长度={}, executionTime={}ms, error={}",
                 config.getId(), item.getFileName(),
                 item.getSql() != null ? item.getSql().length() : 0,
                 executionTime, e.getMessage());
@@ -1765,6 +2586,7 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         private final Object errorDecisionLock = new Object();
         private volatile boolean errorDecisionContinue = false;
         private volatile boolean errorDecisionReceived = false;
+        private int threadCount = 1; // 并发执行线程数
         
         private ExecutionStatus status = ExecutionStatus.PENDING;
         private String errorMessage;
@@ -1775,6 +2597,14 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             this.taskId = taskId;
             this.executionItems = executionItems;
             this.connectionIds = connectionIds;
+        }
+        
+        public void setThreadCount(int threadCount) {
+            this.threadCount = Math.max(1, threadCount);
+        }
+        
+        public int getThreadCount() {
+            return threadCount;
         }
         
         public void addExecutionItem(ScriptExecutionItem item) {
@@ -1830,13 +2660,21 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             BatchExecutionResponse response = new BatchExecutionResponse();
             response.setTaskId(taskId);
             response.setStatus(status.name());
-            response.setTotalScripts(executionItems.size());
+            
+            // 总脚本数：预解析的executionItems + 流式执行标记（不准确但至少显示正在执行）
+            // 注意：流式执行模式下executionItems可能为空，但实际在执行中
+            int totalScripts = executionItems.size();
+            if (totalScripts == 0 && !streamingWorks.isEmpty()) {
+                // 流式执行模式：无法预知总脚本数，使用已执行数作为参考
+                totalScripts = Math.max(executedCount.get(), 1);
+            }
+            response.setTotalScripts(totalScripts);
             response.setExecutedScripts(executedCount.get());
             response.setSuccessScripts(successCount.get());
             response.setFailedScripts(failedCount.get());
             
-            int progress = executionItems.isEmpty() ? 100 : 
-                (executedCount.get() * 100 / executionItems.size());
+            int progress = totalScripts == 0 ? 100 : 
+                (executedCount.get() * 100 / totalScripts);
             response.setProgress(progress);
             response.setErrorMessage(errorMessage);
             response.setPendingErrorDecision(pendingErrorDecision);

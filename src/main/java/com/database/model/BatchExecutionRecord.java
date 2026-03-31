@@ -3,6 +3,7 @@ package com.database.model;
 import lombok.Data;
 import javax.persistence.*;
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
  * 批量执行记录实体
@@ -68,6 +69,12 @@ public class BatchExecutionRecord {
      */
     @Column(name = "results", columnDefinition = "TEXT")
     private String results;
+
+    /**
+     * 关联的连接ID列表（JSON格式存储）
+     */
+    @Column(name = "connection_ids", columnDefinition = "TEXT")
+    private String connectionIds;
     
     /**
      * 创建时间

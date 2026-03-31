@@ -1,6 +1,26 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
 import api from '../utils/api';
 import { message } from 'antd';
+import type { Result } from '../types';
+
+/** 后端统一 Result 包装；axios 拦截器返回的是整段 body，业务数据在 data 里 */
+function readStoredToken(): string | null {
+  const t = localStorage.getItem('token');
+  if (!t || t === 'undefined') {
+    if (t === 'undefined') localStorage.removeItem('token');
+    return null;
+  }
+  return t;
+}
+
+interface LoginPayload {
+  token: string;
+  token_type?: string;
+  userId: number;
+  username: string;
+  role: string;
+  enabled?: boolean;
+}
 
 interface User {
   id: number;
@@ -36,8 +56,8 @@ interface AuthProviderProps {
 
 export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
-  const [token, setToken] = useState<string | null>(localStorage.getItem('token'));
-  const [isLoading, setIsLoading] = useState<boolean>(!!localStorage.getItem('token'));
+  const [token, setToken] = useState<string | null>(() => readStoredToken());
+  const [isLoading, setIsLoading] = useState<boolean>(() => !!readStoredToken());
 
   const logout = useCallback(() => {
     localStorage.removeItem('token');
@@ -49,15 +69,19 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
 
   const loadUserInfo = useCallback(async () => {
     if (!token) return;
-    
+
     try {
       setIsLoading(true);
-      const response = await api.get('/auth/me', {
+      const res = (await api.get('/auth/me', {
         headers: {
           Authorization: `Bearer ${token}`,
         },
-      });
-      setUser(response.data);
+      })) as Result<User>;
+      const userData = res?.data;
+      if (!userData) {
+        throw new Error(res?.message || '用户信息为空');
+      }
+      setUser(userData);
     } catch (error: any) {
       console.error('加载用户信息失败:', error);
       logout();
@@ -76,9 +100,13 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
 
   const login = async (username: string, password: string) => {
     try {
-      const response = await api.post('/auth/login', { username, password });
-      const { token: newToken, username: userUsername, role, userId } = response.data;
-      
+      const res = (await api.post('/auth/login', { username, password })) as Result<LoginPayload>;
+      const data = res?.data;
+      if (!data?.token) {
+        throw new Error(res?.message || '登录响应缺少 token');
+      }
+      const { token: newToken, username: userUsername, role, userId } = data;
+
       localStorage.setItem('token', newToken);
       setToken(newToken);
       setUser({

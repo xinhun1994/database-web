@@ -70,6 +70,21 @@ public interface BatchExecutionService {
      * @return 新的任务ID
      */
     String retryExecution(String taskId, List<ScriptUpdate> scriptUpdates);
+
+    /**
+     * 从历史记录继续执行失败任务
+     * @param taskId 历史记录的任务ID
+     * @param onlyFailed 是否只重试失败的任务，false表示重试所有未成功执行的任务
+     * @return 新的任务ID
+     */
+    String retryFromRecord(String taskId, boolean onlyFailed);
+
+    /**
+     * 批量重试执行历史记录中的任务
+     * @param taskIds 历史记录的任务ID列表
+     * @return 新任务ID列表
+     */
+    List<String> batchRetryFromRecords(List<String> taskIds);
     
     /**
      * 获取所有执行任务列表

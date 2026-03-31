@@ -23,10 +23,11 @@ api.interceptors.request.use(
   async (config) => {
     // 确保 baseURL 始终为 /api（防止在某些情况下丢失，特别是在刷新页面时）
     config.baseURL = config.baseURL || API_BASE_URL;
+    
+    // 设置 Authorization header（曾误存过字符串 "undefined"，需排除）
     const token = localStorage.getItem('token');
-    if (token) {
-      config.headers = config.headers || {};
-      config.headers.Authorization = `Bearer ${token}`;
+    if (token && token !== 'undefined') {
+      (config.headers as Record<string, string>)['Authorization'] = `Bearer ${token}`;
     }
 
     const method = (config.method || '').toLowerCase();
@@ -52,7 +53,7 @@ api.interceptors.request.use(
   }
 );
 
-// 响应拦截器
+// 响应拦截器：直接返回 response.data，让调用方直接拿到数据
 api.interceptors.response.use(
   (response) => {
     return response.data;

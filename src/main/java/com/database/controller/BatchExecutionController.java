@@ -30,13 +30,16 @@ import java.util.concurrent.CompletableFuture;
 @RequiredArgsConstructor
 @Slf4j
 public class BatchExecutionController {
-    
+
+    private static final long MAX_PARSE_FILE_SIZE = 5 * 1024 * 1024; // 5MB，超过此大小不解析SQL
+
     private final BatchExecutionService batchExecutionService;
     private final BatchExecutionServiceImpl batchExecutionServiceImpl;
-    
+
     /**
      * 上传SQL文件
      * @param parseSql 是否在上传时解析SQL，默认true。为false时仅上传不解析，执行时再解析
+     *                 当文件超过5MB时，无论此值为何，都会自动不解析SQL
      */
     @PostMapping("/upload")
     @RequireRole({"ADMIN", "EXECUTE"})
@@ -47,21 +50,29 @@ public class BatchExecutionController {
             if (file.isEmpty()) {
                 return Result.error("文件不能为空");
             }
-            
+
             String fileName = file.getOriginalFilename();
             if (fileName == null || !fileName.toLowerCase().endsWith(".sql")) {
                 return Result.error("只支持上传.sql文件");
             }
-            
+
+            long fileSize = file.getSize();
+            // 超过5MB自动不解析SQL
+            boolean shouldParse = Boolean.TRUE.equals(parseSql) && fileSize <= MAX_PARSE_FILE_SIZE;
+            String parseWarning = null;
+            if (!shouldParse && parseSql != null && parseSql && fileSize > MAX_PARSE_FILE_SIZE) {
+                parseWarning = "文件超过5MB，执行时再解析SQL";
+            }
+
             String content = new String(file.getBytes(), StandardCharsets.UTF_8);
             String fileId = UUID.randomUUID().toString();
-            
-            if (Boolean.FALSE.equals(parseSql)) {
+
+            if (!shouldParse) {
                 // 不解析：仅存储文件内容，执行时再解析
                 long startTime = System.currentTimeMillis();
                 batchExecutionServiceImpl.uploadScriptFileWithoutParsing(fileName, content, fileId);
                 long uploadTime = System.currentTimeMillis() - startTime;
-                
+
                 UploadResponse response = new UploadResponse();
                 response.setFileId(fileId);
                 response.setFileName(fileName);
@@ -69,31 +80,33 @@ public class BatchExecutionController {
                 response.setContent(content);
                 response.setSqlCount(null); // 未解析
                 response.setUploadTime(uploadTime);
+                response.setWarning(parseWarning);
                 return Result.success(response);
             }
+
+            // 同步解析SQL（直接执行解析，返回结果时已完成）
+            long startParseTime = System.currentTimeMillis();
             
-            // 解析SQL：先创建进度信息，解析在后台异步进行
+            // 先创建进度信息（uploadScriptFile方法需要）
             BatchExecutionServiceImpl.ParseProgressInfo progressInfo = 
                 new BatchExecutionServiceImpl.ParseProgressInfo(fileId, fileName, (long) content.length());
             batchExecutionServiceImpl.getParseProgressStorage().put(fileId, progressInfo);
             
-            batchExecutionServiceImpl.getUploadExecutor().submit(() -> {
-                try {
-                    batchExecutionServiceImpl.uploadScriptFile(fileName, content, fileId);
-                } catch (Exception e) {
-                    log.error("异步解析SQL文件失败: fileId={}", fileId, e);
-                    progressInfo.setStatus(BatchExecutionServiceImpl.ParseProgressInfo.ParseStatus.FAILED);
-                    progressInfo.setErrorMessage(e.getMessage());
-                }
-            });
+            // 调用同步解析方法
+            batchExecutionServiceImpl.uploadScriptFile(fileName, content, fileId);
             
+            // 获取解析结果
+            BatchExecutionServiceImpl.FileParseInfo parseInfo =
+                batchExecutionServiceImpl.getFileParseInfo(fileId);
+
             UploadResponse response = new UploadResponse();
             response.setFileId(fileId);
             response.setFileName(fileName);
             response.setFileSize(file.getSize());
             response.setContent(content);
-            response.setSqlCount(0); // 解析中
-            response.setUploadTime(0L);
+            response.setSqlCount(parseInfo.getSqlCount());
+            response.setUploadTime(System.currentTimeMillis() - startParseTime);
+            response.setWarning(parseWarning);
             return Result.success(response);
         } catch (IOException e) {
             log.error("上传文件失败", e);
@@ -102,8 +115,103 @@ public class BatchExecutionController {
     }
     
     /**
+     * 分片上传初始化
+     */
+    @PostMapping("/chunk/init")
+    @RequireRole({"ADMIN", "EXECUTE"})
+    public Result<ChunkUploadInitResponse> initChunkUpload(
+            @RequestParam("fileName") String fileName,
+            @RequestParam("fileSize") Long fileSize,
+            @RequestParam(value = "chunkSize", defaultValue = "1048576") Integer chunkSize) {
+        try {
+            String uploadId = batchExecutionService.initChunkUpload(fileName, fileSize, chunkSize);
+            
+            ChunkUploadInitResponse response = new ChunkUploadInitResponse();
+            response.setUploadId(uploadId);
+            response.setChunkSize(chunkSize);
+            response.setTotalChunks((int) Math.ceil((double) fileSize / chunkSize));
+            
+            return Result.success(response);
+        } catch (Exception e) {
+            log.error("初始化分片上传失败", e);
+            return Result.error("初始化分片上传失败: " + e.getMessage());
+        }
+    }
+    
+    /**
+     * 分片上传
+     */
+    @PostMapping("/chunk/upload")
+    @RequireRole({"ADMIN", "EXECUTE"})
+    public Result<ChunkUploadResponse> uploadChunk(
+            @RequestParam("uploadId") String uploadId,
+            @RequestParam("chunkIndex") Integer chunkIndex,
+            @RequestParam("chunk") MultipartFile chunk) {
+        try {
+            byte[] chunkData = chunk.getBytes();
+            batchExecutionService.uploadChunk(uploadId, chunkIndex, chunkData);
+            
+            ChunkUploadResponse response = new ChunkUploadResponse();
+            response.setSuccess(true);
+            response.setChunkIndex(chunkIndex);
+            
+            return Result.success(response);
+        } catch (Exception e) {
+            log.error("上传分片失败: uploadId={}, chunkIndex={}", uploadId, chunkIndex, e);
+            return Result.error("上传分片失败: " + e.getMessage());
+        }
+    }
+    
+    /**
+     * 分片上传完成
+     */
+    @PostMapping("/chunk/complete")
+    @RequireRole({"ADMIN", "EXECUTE"})
+    public Result<UploadResponse> completeChunkUpload(@RequestParam("uploadId") String uploadId) {
+        try {
+            String fileId = batchExecutionService.completeChunkUpload(uploadId);
+
+            // 获取文件信息
+            BatchExecutionServiceImpl.FileParseInfo fileInfo = batchExecutionServiceImpl.getFileParseInfo(fileId);
+
+            UploadResponse response = new UploadResponse();
+            response.setFileId(fileId);
+            response.setFileName(fileInfo.getFileName());
+            response.setFileSize((long) fileInfo.getContent().length());
+            response.setContent(fileInfo.getContent());
+            response.setSqlCount(fileInfo.getSqlCount());
+
+            // 如果文件未解析（超过5MB），添加警告信息
+            if (fileInfo.getSqlCount() == null) {
+                response.setWarning("文件超过5MB，执行时再解析SQL");
+            }
+
+            // 添加SQL语句详情
+            if (fileInfo.getSqlStatements() != null) {
+                List<SqlStatementInfo> sqlInfos = new ArrayList<>();
+                int maxShow = Math.min(100, fileInfo.getSqlStatements().size());
+                for (int i = 0; i < maxShow; i++) {
+                    BatchExecutionServiceImpl.SqlStatementInfo sqlInfo = fileInfo.getSqlStatements().get(i);
+                    SqlStatementInfo info = new SqlStatementInfo();
+                    info.setIndex(sqlInfo.getIndex());
+                    info.setSql(sqlInfo.getSql());
+                    info.setIsBlockStatement(sqlInfo.getIsBlockStatement());
+                    info.setSqlLength(sqlInfo.getSqlLength());
+                    sqlInfos.add(info);
+                }
+                response.setSqlStatements(sqlInfos);
+            }
+
+            return Result.success(response);
+        } catch (Exception e) {
+            log.error("完成分片上传失败: uploadId={}", uploadId, e);
+            return Result.error("完成分片上传失败: " + e.getMessage());
+        }
+    }
+    
+    /**
      * 批量上传SQL文件（并行处理优化）
-     * @param parseSql 是否在上传时解析SQL，默认true
+     * @param parseSql 是否在上传时解析SQL，默认true。当文件超过5MB时，无论此值为何，都会自动不解析SQL
      */
     @PostMapping("/upload-multiple")
     @RequireRole({"ADMIN", "EXECUTE"})
@@ -112,41 +220,50 @@ public class BatchExecutionController {
             @RequestParam(value = "parseSql", defaultValue = "true") Boolean parseSql) {
         try {
             List<UploadResponse> responses = Collections.synchronizedList(new ArrayList<>());
-            boolean doParse = Boolean.TRUE.equals(parseSql);
-            
+            boolean doParseByUser = Boolean.TRUE.equals(parseSql);
+
             List<CompletableFuture<UploadResponse>> futures = new ArrayList<>();
-            
+
             for (MultipartFile file : files) {
                 if (file.isEmpty()) {
                     continue;
                 }
-                
+
                 CompletableFuture<UploadResponse> future = CompletableFuture.supplyAsync(() -> {
                     try {
                         String fileName = file.getOriginalFilename();
+                        long fileSize = file.getSize();
+                        // 超过5MB自动不解析SQL
+                        boolean shouldParse = doParseByUser && fileSize <= MAX_PARSE_FILE_SIZE;
+                        String parseWarning = null;
+                        if (!shouldParse && doParseByUser && fileSize > MAX_PARSE_FILE_SIZE) {
+                            parseWarning = "文件超过5MB，执行时再解析SQL";
+                        }
+
                         String content = new String(file.getBytes(), StandardCharsets.UTF_8);
                         long startTime = System.currentTimeMillis();
                         String fileId;
-                        
-                        if (doParse) {
+
+                        if (shouldParse) {
                             fileId = batchExecutionService.uploadScriptFile(fileName, content);
                         } else {
                             fileId = batchExecutionServiceImpl.uploadScriptFileWithoutParsing(fileName, content);
                         }
                         long uploadTime = System.currentTimeMillis() - startTime;
-                        
-                        BatchExecutionServiceImpl.FileParseInfo parseInfo = 
+
+                        BatchExecutionServiceImpl.FileParseInfo parseInfo =
                             batchExecutionServiceImpl.getFileParseInfo(fileId);
-                        
+
                         UploadResponse response = new UploadResponse();
                         response.setFileId(fileId);
                         response.setFileName(fileName);
                         response.setFileSize(file.getSize());
                         response.setContent(content);
-                        response.setSqlCount(doParse ? parseInfo.getSqlCount() : null);
+                        response.setSqlCount(shouldParse ? parseInfo.getSqlCount() : null);
                         response.setUploadTime(uploadTime);
-                        
-                        if (parseInfo.getSqlStatements() != null) {
+                        response.setWarning(parseWarning);
+
+                        if (shouldParse && parseInfo.getSqlStatements() != null) {
                             List<SqlStatementInfo> sqlInfos = new ArrayList<>();
                             int maxShow = Math.min(100, parseInfo.getSqlStatements().size());
                             for (int i = 0; i < maxShow; i++) {
@@ -160,7 +277,7 @@ public class BatchExecutionController {
                             }
                             response.setSqlStatements(sqlInfos);
                         }
-                        
+
                         return response;
                     } catch (Exception e) {
                         log.error("处理文件失败: {}", file.getOriginalFilename(), e);
@@ -332,6 +449,48 @@ public class BatchExecutionController {
             return Result.error("重新执行失败: " + e.getMessage());
         }
     }
+
+    /**
+     * 从历史记录继续执行失败任务
+     */
+    @PostMapping("/retry-from-record/{taskId}")
+    @RequireRole({"ADMIN", "EXECUTE"})
+    public Result<StartExecutionResponse> retryFromRecord(
+            @PathVariable String taskId,
+            @RequestParam(value = "onlyFailed", defaultValue = "true") boolean onlyFailed) {
+        try {
+            String newTaskId = batchExecutionService.retryFromRecord(taskId, onlyFailed);
+
+            StartExecutionResponse response = new StartExecutionResponse();
+            response.setTaskId(newTaskId);
+
+            return Result.success(response);
+        } catch (Exception e) {
+            log.error("从历史记录继续执行失败", e);
+            return Result.error("从历史记录继续执行失败: " + e.getMessage());
+        }
+    }
+
+    /**
+     * 批量重试执行历史记录中的任务
+     */
+    @PostMapping("/batch-retry")
+    @RequireRole({"ADMIN", "EXECUTE"})
+    public Result<BatchRetryResponse> batchRetryFromRecords(@RequestBody BatchRetryRequest request) {
+        try {
+            List<String> newTaskIds = batchExecutionService.batchRetryFromRecords(request.getTaskIds());
+
+            BatchRetryResponse response = new BatchRetryResponse();
+            response.setNewTaskIds(newTaskIds);
+            response.setTotalCount(request.getTaskIds().size());
+            response.setSuccessCount(newTaskIds.size());
+
+            return Result.success(response);
+        } catch (Exception e) {
+            log.error("批量重试执行失败", e);
+            return Result.error("批量重试执行失败: " + e.getMessage());
+        }
+    }
     
     /**
      * 获取所有任务ID列表
@@ -439,27 +598,31 @@ public class BatchExecutionController {
         private Integer sqlCount; // 解析出的SQL语句数量
         private Long uploadTime; // 上传和解析耗时（毫秒）
         private List<SqlStatementInfo> sqlStatements; // SQL语句详情
-        
+        private String warning; // 警告信息（如文件过大）
+
         public String getFileId() { return fileId; }
         public void setFileId(String fileId) { this.fileId = fileId; }
-        
+
         public String getFileName() { return fileName; }
         public void setFileName(String fileName) { this.fileName = fileName; }
-        
+
         public Long getFileSize() { return fileSize; }
         public void setFileSize(Long fileSize) { this.fileSize = fileSize; }
-        
+
         public String getContent() { return content; }
         public void setContent(String content) { this.content = content; }
-        
+
         public Integer getSqlCount() { return sqlCount; }
         public void setSqlCount(Integer sqlCount) { this.sqlCount = sqlCount; }
-        
+
         public Long getUploadTime() { return uploadTime; }
         public void setUploadTime(Long uploadTime) { this.uploadTime = uploadTime; }
-        
+
         public List<SqlStatementInfo> getSqlStatements() { return sqlStatements; }
         public void setSqlStatements(List<SqlStatementInfo> sqlStatements) { this.sqlStatements = sqlStatements; }
+
+        public String getWarning() { return warning; }
+        public void setWarning(String warning) { this.warning = warning; }
     }
     
     /**
@@ -608,6 +771,34 @@ public class BatchExecutionController {
         
         public String getErrorMessage() { return errorMessage; }
         public void setErrorMessage(String errorMessage) { this.errorMessage = errorMessage; }
+    }
+
+    /**
+     * 批量重试请求
+     */
+    public static class BatchRetryRequest {
+        private List<String> taskIds;
+
+        public List<String> getTaskIds() { return taskIds; }
+        public void setTaskIds(List<String> taskIds) { this.taskIds = taskIds; }
+    }
+
+    /**
+     * 批量重试响应
+     */
+    public static class BatchRetryResponse {
+        private List<String> newTaskIds;
+        private Integer totalCount;
+        private Integer successCount;
+
+        public List<String> getNewTaskIds() { return newTaskIds; }
+        public void setNewTaskIds(List<String> newTaskIds) { this.newTaskIds = newTaskIds; }
+
+        public Integer getTotalCount() { return totalCount; }
+        public void setTotalCount(Integer totalCount) { this.totalCount = totalCount; }
+
+        public Integer getSuccessCount() { return successCount; }
+        public void setSuccessCount(Integer successCount) { this.successCount = successCount; }
     }
 }
 

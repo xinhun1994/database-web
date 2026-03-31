@@ -544,6 +544,7 @@ const ConnectionManager: React.FC = () => {
     setGroupLoading(true);
     try {
       const result = await api.get('/connection-group/details');
+      // result 是 Result 包装：{ code, message, data: [...] }
       setGroups(result.data || []);
     } catch (error: any) {
       message.error('加载分组列表失败: ' + error.message);
@@ -585,7 +586,7 @@ const ConnectionManager: React.FC = () => {
         await api.put(`/connection-group/${editingGroupId}`, values);
         message.success('更新成功');
       } else {
-        await api.post('/connection-group', values);
+        await api.post('/connection-group/groups', values);
         message.success('创建成功');
       }
       setGroupModalVisible(false);
