@@ -152,8 +152,11 @@ const BatchExecution: React.FC = () => {
   const [progressStatusFilter, setProgressStatusFilter] = useState<string | undefined>(undefined);
   const [progressFileFilter, setProgressFileFilter] = useState<string | undefined>(undefined);
   const [progressSqlSearch, setProgressSqlSearch] = useState<string>('');
-  const [activeTabKey, setActiveTabKey] = useState<string>('files');
-  
+  const [activeTabKey, setActiveTabKey] = useState<string>('working');
+
+  // 新增任务弹窗
+  const [createTaskModalVisible, setCreateTaskModalVisible] = useState(false);
+
   // 上传时是否解析SQL，默认开启
   const [parseSqlOnUpload, setParseSqlOnUpload] = useState<boolean>(true);
   
@@ -1545,6 +1548,8 @@ const BatchExecution: React.FC = () => {
     setConnectionSearchText('');
     setSelectedGroupFilter(undefined);
     setSelectedFileIds([]);
+    // 返回新增任务页面
+    setCreateTaskModalVisible(true);
   };
 
   // 获取连接所属的分组列表
@@ -2352,6 +2357,14 @@ const BatchExecution: React.FC = () => {
     loadHistoryRecords();
   }, []);
 
+  // Tab切换时刷新数据
+  const handleTabChange = (key: string) => {
+    setActiveTabKey(key);
+    if (key === 'history') {
+      loadHistoryRecords();
+    }
+  };
+
   return (
     <div style={{ padding: '24px' }}>
       <style>{`
@@ -2369,274 +2382,121 @@ const BatchExecution: React.FC = () => {
         }
       `}</style>
         <Card title="批量执行SQL脚本" extra={
-        <Space>
-          <Space size="small">
-            <span style={{ fontSize: 13 }}>上传时解析SQL</span>
-            <Switch
-              checked={parseSqlOnUpload}
-              onChange={setParseSqlOnUpload}
-              size="small"
-            />
-          </Space>
-          {!parseSqlOnUpload && (
-            <Space size="small">
-              <span style={{ fontSize: 13 }}>线程数</span>
-              <Select
-                value={threadCount}
-                onChange={setThreadCount}
-                style={{ width: 70 }}
-                size="small"
-                disabled={executionStatus?.status === 'RUNNING'}
-              >
-                <Select.Option value={1}>1</Select.Option>
-                <Select.Option value={2}>2</Select.Option>
-                <Select.Option value={3}>3</Select.Option>
-                <Select.Option value={5}>5</Select.Option>
-                <Select.Option value={10}>10</Select.Option>
-              </Select>
-            </Space>
-          )}
-          <Upload
-            customRequest={handleUpload}
-            showUploadList={false}
-            accept=".sql"
-            multiple
-          >
-            <Button icon={<UploadOutlined />}>上传SQL文件</Button>
-          </Upload>
-          <Button
-            icon={<LinkOutlined />}
-            onClick={() => setMatchModalVisible(true)}
-            disabled={scriptFiles.length === 0 || connections.length === 0}
-          >
-            匹配数据源
-          </Button>
-          <Button
-            type="primary"
-            icon={<PlayCircleOutlined />}
-            onClick={handleStartExecution}
-            loading={loading}
-            disabled={scriptFiles.length === 0}
-          >
-            开始执行
-          </Button>
-          {executionStatus?.status === 'RUNNING' && (
-            <Popconfirm
-              title="确定要中断执行吗？"
-              onConfirm={handleCancelExecution}
-            >
-              <Button
-                danger
-                icon={<StopOutlined />}
-              >
-                中断执行
-              </Button>
-            </Popconfirm>
-          )}
-          {executionStatus && executionStatus.failedScripts > 0 && (
-            <Button
-              icon={<ReloadOutlined />}
-              onClick={handleRetryExecution}
-              disabled={executionStatus?.status === 'RUNNING'}
-            >
-              重新执行失败项
-            </Button>
-          )}
-        </Space>
+        <Button type="primary" icon={<UploadOutlined />} onClick={() => setCreateTaskModalVisible(true)}>
+          新增任务
+        </Button>
       }>
-        <Tabs activeKey={activeTabKey} onChange={setActiveTabKey}>
-          <Tabs.TabPane tab="脚本文件" key="files">
+        <Tabs activeKey={activeTabKey} onChange={handleTabChange}>
+          <Tabs.TabPane tab="工作中任务" key="working">
+            {/* 工作中任务列表 */}
             <Table
-              dataSource={scriptFiles}
-              columns={fileColumns}
-              rowKey="fileId"
-              pagination={false}
-              components={{
-                body: {
-                  row: (props: any) => {
-                    const index = scriptFiles.findIndex(
-                      (file) => file.fileId === props['data-row-key']
-                    );
-                    const isDragging = draggedRowIndex === index;
-                    const isDragOver = dragOverIndex === index;
-                    return (
-                      <tr
-                        {...props}
-                        draggable={true}
-                        onDragStart={(e) => {
-                          // 如果点击的是按钮或可展开区域，不触发拖拽
-                          const target = e.target as HTMLElement;
-                          if (target.closest('button') || 
-                              target.closest('.ant-btn') || 
-                              target.closest('.ant-table-row-expand-icon') ||
-                              target.closest('.ant-table-row-expand-icon-cell')) {
-                            e.preventDefault();
-                            return;
-                          }
-                          handleDragStart(index);
-                          // 设置拖拽图像，提升性能
-                          e.dataTransfer.effectAllowed = 'move';
-                          e.dataTransfer.dropEffect = 'move';
-                          // 设置拖拽数据
-                          e.dataTransfer.setData('text/plain', index.toString());
-                        }}
-                        onMouseDown={(e) => {
-                          // 如果点击的是按钮，阻止拖拽
-                          const target = e.target as HTMLElement;
-                          if (target.closest('button') || target.closest('.ant-btn')) {
-                            e.stopPropagation();
-                          }
-                        }}
-                        onDragOver={(e) => handleDragOver(e, index)}
-                        onDragLeave={handleDragLeave}
-                        onDrop={(e) => handleDrop(e, index)}
-                        onDragEnd={handleDragEnd}
-                        style={{
-                          cursor: 'move',
-                          backgroundColor: isDragging 
-                            ? '#e6f7ff' 
-                            : isDragOver 
-                              ? '#f0f9ff' 
-                              : undefined,
-                          opacity: isDragging ? 0.6 : 1,
-                          borderTop: isDragOver ? '2px solid #1890ff' : undefined,
-                          transition: isDragging ? 'none' : 'background-color 0.15s ease',
-                          userSelect: 'none',
-                        }}
-                      />
-                    );
+              dataSource={Array.from(executionStatuses.entries()).map(([tid, status]) => ({
+                ...status,
+                taskId: tid,
+              }))}
+              columns={[
+                {
+                  title: '任务ID',
+                  dataIndex: 'taskId',
+                  key: 'taskId',
+                  width: 200,
+                  ellipsis: true,
+                },
+                {
+                  title: '状态',
+                  dataIndex: 'status',
+                  key: 'status',
+                  width: 100,
+                  render: (status: string) => {
+                    const statusMap: Record<string, { color: string; text: string }> = {
+                      RUNNING: { color: 'processing', text: '运行中' },
+                      COMPLETED: { color: 'success', text: '已完成' },
+                      FAILED: { color: 'error', text: '失败' },
+                      CANCELLED: { color: 'default', text: '已取消' },
+                      AWAITING_DECISION: { color: 'warning', text: '等待决策' },
+                    };
+                    const config = statusMap[status] || { color: 'default', text: status };
+                    return <Tag color={config.color}>{config.text}</Tag>;
                   },
                 },
-              }}
-              expandable={{
-                expandedRowRender: (record: ScriptFile) => {
-                  const fileConnections = record.connectionIds
-                    ?.map(id => connections.find(conn => conn.id === id))
-                    .filter((conn): conn is ConnectionConfig => conn !== undefined) || [];
-
-                  if (fileConnections.length === 0) {
-                    return (
-                      <div style={{ padding: '16px', backgroundColor: '#fafafa' }}>
-                        <Typography.Text type="secondary">暂无匹配的数据源，请点击"匹配数据源"按钮进行匹配</Typography.Text>
-                      </div>
-                    );
-                  }
-
-                  return (
-                    <div style={{ padding: '16px', backgroundColor: '#fafafa' }}>
-                      <Space direction="vertical" style={{ width: '100%' }} size="middle">
-                        <Typography.Text strong>已匹配的数据源 ({fileConnections.length} 个)：</Typography.Text>
-                        <Table
-                          columns={[
-                            {
-                              title: '连接名称',
-                              dataIndex: 'name',
-                              key: 'name',
-                            },
-                            {
-                              title: '数据库类型',
-                              dataIndex: 'databaseType',
-                              key: 'databaseType',
-                              render: (type: string) => <Tag>{type}</Tag>,
-                            },
-                            {
-                              title: '主机',
-                              dataIndex: 'host',
-                              key: 'host',
-                            },
-                            {
-                              title: '端口',
-                              dataIndex: 'port',
-                              key: 'port',
-                            },
-                            {
-                              title: '数据库',
-                              dataIndex: 'database',
-                              key: 'database',
-                              render: (text: string) => text || '-',
-                            },
-                            {
-                              title: '操作',
-                              key: 'action',
-                              render: (_: any, conn: ConnectionConfig) => (
-                                <Button
-                                  type="link"
-                                  danger
-                                  size="small"
-                                  onClick={() => {
-                                    const newConnectionIds = (record.connectionIds || []).filter(id => id !== conn.id);
-                                    handleUpdateFileConnections(record.fileId, newConnectionIds);
-                                  }}
-                                >
-                                  移除
-                                </Button>
-                              ),
-                            },
-                          ]}
-                          dataSource={fileConnections}
-                          rowKey="id"
-                          pagination={false}
-                          size="small"
-                        />
-                        <div>
-                          <Button
-                            type="link"
-                            size="small"
-                            icon={<LinkOutlined />}
-                            onClick={() => {
-                              setMatchModalVisible(true);
-                              setActiveFileId(record.fileId);
-                            }}
-                          >
-                            管理数据源
-                          </Button>
-                        </div>
-                      </Space>
-                    </div>
-                  );
+                {
+                  title: '进度',
+                  dataIndex: 'progress',
+                  key: 'progress',
+                  width: 200,
+                  render: (progress: number, record: any) => (
+                    <Space direction="vertical" size="small" style={{ width: '100%' }}>
+                      <Progress percent={progress} size="small" />
+                      <Text type="secondary" style={{ fontSize: 12 }}>
+                        {record.executedScripts}/{record.totalScripts} 脚本
+                        (成功: {record.successScripts}, 失败: {record.failedScripts})
+                      </Text>
+                    </Space>
+                  ),
                 },
-                rowExpandable: () => true,
-                defaultExpandAllRows: false,
-              }}
+                {
+                  title: '操作',
+                  key: 'action',
+                  width: 200,
+                  render: (_, record: any) => (
+                    <Space>
+                      <Button
+                        size="small"
+                        icon={<EyeOutlined />}
+                        onClick={() => {
+                          setActiveTaskId(record.taskId);
+                          setCurrentTaskId(record.taskId);
+                        }}
+                      >
+                        查看详情
+                      </Button>
+                      {record.status === 'RUNNING' && (
+                        <Popconfirm
+                          title="确定要中断执行吗？"
+                          onConfirm={() => handleCancelExecution()}
+                        >
+                          <Button size="small" danger icon={<StopOutlined />}>
+                            中断
+                          </Button>
+                        </Popconfirm>
+                      )}
+                      {(record.status === 'FAILED' || record.status === 'CANCELLED') && record.failedScripts > 0 && (
+                        <Button
+                          size="small"
+                          icon={<ReloadOutlined />}
+                          onClick={handleRetryExecution}
+                        >
+                          重试
+                        </Button>
+                      )}
+                    </Space>
+                  ),
+                },
+              ]}
+              rowKey="taskId"
+              pagination={false}
+              locale={{ emptyText: '暂无工作中的任务' }}
             />
-          </Tabs.TabPane>
-          
-          {executionStatus && (
-            <Tabs.TabPane tab="执行进度" key="progress">
-              <Space direction="vertical" style={{ width: '100%' }}>
-                {/* 多任务标签页 */}
-                {executionStatuses.size > 1 && (
-                  <Tabs
-                    activeKey={activeTaskId || undefined}
-                    onChange={(key) => {
-                      setActiveTaskId(key);
-                      setCurrentTaskId(key);
-                    }}
-                    type="card"
-                    size="small"
-                  >
-                    {Array.from(executionStatuses.entries()).map(([taskId, status]) => (
-                      <Tabs.TabPane
-                        key={taskId}
-                        tab={
-                          <span>
-                            {taskId.substring(0, 8)}...
-                            <Tag
-                              color={status.status === 'RUNNING' ? 'processing' :
-                                     status.status === 'COMPLETED' ? 'success' :
-                                     status.status === 'FAILED' ? 'error' : 'default'}
-                              style={{ marginLeft: 8 }}
-                            >
-                              {status.status === 'RUNNING' ? `${status.progress}%` : status.status}
-                            </Tag>
-                          </span>
-                        }
-                      />
-                    ))}
-                  </Tabs>
-                )}
 
-                <Descriptions column={4} bordered>
+            {/* 当前任务详情 */}
+            {activeTaskId && executionStatus && (
+              <Card title={`任务详情: ${activeTaskId}`} style={{ marginTop: 16 }}>
+                <Descriptions column={2} size="small">
+                  <Descriptions.Item label="状态">
+                    <Tag color={
+                      executionStatus.status === 'RUNNING' ? 'processing' :
+                      executionStatus.status === 'COMPLETED' ? 'success' :
+                      executionStatus.status === 'FAILED' ? 'error' : 'default'
+                    }>
+                      {executionStatus.status === 'RUNNING' ? '运行中' :
+                       executionStatus.status === 'COMPLETED' ? '已完成' :
+                       executionStatus.status === 'FAILED' ? '失败' :
+                       executionStatus.status === 'CANCELLED' ? '已取消' : executionStatus.status}
+                    </Tag>
+                  </Descriptions.Item>
+                  <Descriptions.Item label="进度">
+                    {executionStatus.progress}%
+                  </Descriptions.Item>
                   <Descriptions.Item label="总脚本数">
                     {executionStatus.totalScripts}
                   </Descriptions.Item>
@@ -2644,82 +2504,115 @@ const BatchExecution: React.FC = () => {
                     {executionStatus.executedScripts}
                   </Descriptions.Item>
                   <Descriptions.Item label="成功">
-                    <Tag color="success">{executionStatus.successScripts}</Tag>
+                    <Text type="success">{executionStatus.successScripts}</Text>
                   </Descriptions.Item>
                   <Descriptions.Item label="失败">
-                    <Tag color="error">{executionStatus.failedScripts}</Tag>
+                    <Text type="danger">{executionStatus.failedScripts}</Text>
                   </Descriptions.Item>
                 </Descriptions>
 
-                <Progress
-                  percent={executionStatus.progress}
-                  status={executionStatus.status === 'FAILED' ? 'exception' : 'active'}
-                />
-                
+                {executionStatus.errorMessage && (
+                  <div style={{ marginTop: 16 }}>
+                    <Text type="danger">错误信息: {executionStatus.errorMessage}</Text>
+                  </div>
+                )}
+
                 <Divider />
-                
-                {/* 筛选控件 */}
-                <Row gutter={16}>
-                  <Col span={6}>
-                    <Select
-                      placeholder="筛选状态"
-                      value={progressStatusFilter}
-                      onChange={setProgressStatusFilter}
-                      allowClear
-                      style={{ width: '100%' }}
-                    >
-                      <Select.Option value="PENDING">待执行</Select.Option>
-                      <Select.Option value="RUNNING">执行中</Select.Option>
-                      <Select.Option value="SUCCESS">成功</Select.Option>
-                      <Select.Option value="FAILED">失败</Select.Option>
-                      <Select.Option value="CANCELLED">已取消</Select.Option>
-                      <Select.Option value="EXECUTED_ROLLED_BACK">已执行被回滚</Select.Option>
-                    </Select>
-                  </Col>
-                  <Col span={6}>
-                    <Select
-                      placeholder="筛选文件"
-                      value={progressFileFilter}
-                      onChange={setProgressFileFilter}
-                      allowClear
-                      style={{ width: '100%' }}
-                      showSearch
-                      filterOption={(input, option) =>
-                        (option?.children as unknown as string)?.toLowerCase().includes(input.toLowerCase())
-                      }
-                    >
-                      {executionStatus.results
-                        ?.map(r => r.fileName)
-                        .filter((name, index, self) => self.indexOf(name) === index)
-                        .map(fileName => (
-                          <Select.Option key={fileName} value={fileName}>
-                            {fileName}
-                          </Select.Option>
-                        ))}
-                    </Select>
-                  </Col>
-                  <Col span={12}>
-                    <Input
-                      placeholder="搜索SQL内容"
-                      prefix={<SearchOutlined />}
-                      value={progressSqlSearch}
-                      onChange={(e) => setProgressSqlSearch(e.target.value)}
-                      allowClear
-                    />
-                  </Col>
-                </Row>
-                
-                {/* 筛选后的结果表格 */}
+
+                {/* SQL执行结果列表 */}
                 <Table
-                  dataSource={filteredExecutionResults}
-                  columns={resultColumns}
+                  dataSource={executionStatus.results}
+                  columns={[
+                    {
+                      title: '文件',
+                      dataIndex: 'fileName',
+                      key: 'fileName',
+                      width: 150,
+                      ellipsis: true,
+                    },
+                    {
+                      title: '索引',
+                      dataIndex: 'scriptIndex',
+                      key: 'scriptIndex',
+                      width: 60,
+                    },
+                    {
+                      title: 'SQL',
+                      dataIndex: 'sql',
+                      key: 'sql',
+                      ellipsis: true,
+                      render: (sql: string) => (
+                        <Text ellipsis style={{ maxWidth: 300 }}>{sql}</Text>
+                      ),
+                    },
+                    {
+                      title: '状态',
+                      dataIndex: 'status',
+                      key: 'status',
+                      width: 100,
+                      render: (status: string) => {
+                        const statusMap: Record<string, { color: string; text: string }> = {
+                          PENDING: { color: 'default', text: '待执行' },
+                          RUNNING: { color: 'processing', text: '执行中' },
+                          SUCCESS: { color: 'success', text: '成功' },
+                          FAILED: { color: 'error', text: '失败' },
+                          EXECUTED_ROLLED_BACK: { color: 'warning', text: '已回滚' },
+                        };
+                        const config = statusMap[status] || { color: 'default', text: status };
+                        return <Tag color={config.color}>{config.text}</Tag>;
+                      },
+                    },
+                    {
+                      title: '耗时(ms)',
+                      dataIndex: 'executionTime',
+                      key: 'executionTime',
+                      width: 100,
+                    },
+                    {
+                      title: '影响行数',
+                      dataIndex: 'affectedRows',
+                      key: 'affectedRows',
+                      width: 100,
+                    },
+                    {
+                      title: '错误信息',
+                      dataIndex: 'errorMessage',
+                      key: 'errorMessage',
+                      ellipsis: true,
+                      render: (error: string) => error ? <Text type="danger">{error}</Text> : '-',
+                    },
+                    {
+                      title: '操作',
+                      key: 'action',
+                      width: 100,
+                      render: (_, record: any) => (
+                        record.status === 'FAILED' && (
+                          <Button
+                            size="small"
+                            onClick={() => {
+                              setEditingScript({
+                                fileId: record.fileId,
+                                scriptIndex: record.scriptIndex,
+                                sql: record.sql,
+                              });
+                              editForm.sql = record.sql;
+                              setEditModalVisible(true);
+                            }}
+                          >
+                            修改SQL
+                          </Button>
+                        )
+                      ),
+                    },
+                  ]}
                   rowKey={(record) => `${record.fileId}-${record.scriptIndex}`}
                   pagination={{ pageSize: 20 }}
+                  size="small"
                 />
-              </Space>
-            </Tabs.TabPane>
-          )}
-          
+              </Card>
+            )}
+          </Tabs.TabPane>
+
           <Tabs.TabPane tab="执行历史" key="history">
             <Space direction="vertical" style={{ width: '100%' }} size="middle">
               <Row gutter={16}>
@@ -3288,6 +3181,140 @@ const BatchExecution: React.FC = () => {
         ) : (
           <Empty description="文件内容为空" />
         )}
+      </Modal>
+
+      {/* 新增任务弹窗 */}
+      <Modal
+        title="新增任务"
+        open={createTaskModalVisible}
+        onCancel={() => setCreateTaskModalVisible(false)}
+        footer={null}
+        width={600}
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size="large">
+          <div>
+            <Space direction="vertical" style={{ width: '100%' }}>
+              <Space>
+                <span>上传时解析SQL</span>
+                <Switch
+                  checked={parseSqlOnUpload}
+                  onChange={setParseSqlOnUpload}
+                />
+              </Space>
+              {!parseSqlOnUpload && (
+                <Space>
+                  <span>并发线程数</span>
+                  <Select
+                    value={threadCount}
+                    onChange={setThreadCount}
+                    style={{ width: 100 }}
+                  >
+                    <Select.Option value={1}>1</Select.Option>
+                    <Select.Option value={2}>2</Select.Option>
+                    <Select.Option value={3}>3</Select.Option>
+                    <Select.Option value={5}>5</Select.Option>
+                    <Select.Option value={10}>10</Select.Option>
+                  </Select>
+                </Space>
+              )}
+            </Space>
+          </div>
+
+          <Upload.Dragger
+            customRequest={handleUpload}
+            showUploadList={false}
+            accept=".sql"
+            multiple
+          >
+            <p className="ant-upload-drag-icon">
+              <UploadOutlined />
+            </p>
+            <p className="ant-upload-text">点击或拖拽文件到此区域上传</p>
+            <p className="ant-upload-hint">支持单个或批量上传SQL文件</p>
+          </Upload.Dragger>
+
+          {scriptFiles.length > 0 && (
+            <>
+              <Divider />
+              <div>
+                <Text strong>已上传文件 ({scriptFiles.length})</Text>
+                <List
+                  size="small"
+                  dataSource={scriptFiles}
+                  renderItem={(file) => {
+                    const fileConnections = file.connectionIds
+                      ?.map(id => connections.find(conn => conn.id === id))
+                      .filter((conn): conn is ConnectionConfig => conn !== undefined) || [];
+
+                    return (
+                      <List.Item
+                        actions={[
+                          <Button
+                            size="small"
+                            icon={<EyeOutlined />}
+                            onClick={() => {
+                              setViewingFile(file);
+                              setViewContentModalVisible(true);
+                            }}
+                          >
+                            查看SQL
+                          </Button>,
+                          <Button
+                            size="small"
+                            danger
+                            icon={<DeleteOutlined />}
+                            onClick={() => handleDeleteFile(file.fileId)}
+                          />,
+                        ]}
+                      >
+                        <List.Item.Meta
+                          title={file.fileName}
+                          description={
+                            <Space direction="vertical" size="small">
+                              <Text type="secondary">SQL数量: {file.sqlCount || '未解析'}</Text>
+                              {fileConnections.length > 0 ? (
+                                <Text type="secondary">
+                                  已匹配数据源: {fileConnections.map(c => c.name).join(', ')}
+                                </Text>
+                              ) : (
+                                <Text type="warning">未匹配数据源</Text>
+                              )}
+                            </Space>
+                          }
+                        />
+                      </List.Item>
+                    );
+                  }}
+                  style={{ maxHeight: 300, overflow: 'auto' }}
+                />
+              </div>
+
+              <Space style={{ width: '100%', justifyContent: 'flex-end' }}>
+                <Button onClick={() => setCreateTaskModalVisible(false)}>取消</Button>
+                <Button
+                  icon={<LinkOutlined />}
+                  onClick={() => {
+                    setCreateTaskModalVisible(false);
+                    setMatchModalVisible(true);
+                  }}
+                  disabled={connections.length === 0}
+                >
+                  匹配数据源
+                </Button>
+                <Button
+                  type="primary"
+                  icon={<PlayCircleOutlined />}
+                  onClick={() => {
+                    setCreateTaskModalVisible(false);
+                    handleStartExecution();
+                  }}
+                >
+                  开始执行
+                </Button>
+              </Space>
+            </>
+          )}
+        </Space>
       </Modal>
     </div>
   );

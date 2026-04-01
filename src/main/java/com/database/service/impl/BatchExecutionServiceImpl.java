@@ -105,14 +105,17 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         private final DatabaseType dbType;
         private final ConnectionConfig config;
         private final Queue<Connection> pool = new ConcurrentLinkedQueue<>();
+        private final Map<Connection, Statement> statementCache = new ConcurrentHashMap<>();
         private final AtomicLong lastBorrowTime = new AtomicLong(System.currentTimeMillis());
-        private static final int MAX_POOL_SIZE = 10; // 每个数据源最多10个连接
+        private final int maxPoolSize; // 动态池大小
         private static final long MAX_IDLE_TIME_MS = 5 * 60 * 1000; // 5分钟空闲
 
         ConnectionPool(Long connectionId, DatabaseType dbType, ConnectionConfig config) {
             this.connectionId = connectionId;
             this.dbType = dbType;
             this.config = config;
+            // 动态设置池大小：至少20个，最多50个
+            this.maxPoolSize = Math.min(50, Math.max(20, Runtime.getRuntime().availableProcessors() * 4));
         }
 
         synchronized Connection borrowConnection(ConnectionManager connectionManager) throws SQLException {
@@ -131,7 +134,7 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             }
 
             // 池为空，创建新连接（不超过最大池大小）
-            if (pool.size() < MAX_POOL_SIZE) {
+            if (pool.size() < maxPoolSize) {
                 com.database.dto.ConnectionDTO dto = convertToDTO(config);
                 Connection newConn = connectionManager.getConnection(dto, dbType);
                 lastBorrowTime.set(System.currentTimeMillis());
@@ -148,13 +151,15 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
                 if (!conn.isClosed()) {
                     // 检查空闲时间，过长则关闭
                     if (System.currentTimeMillis() - lastBorrowTime.get() > MAX_IDLE_TIME_MS) {
+                        closeStatement(conn);
                         conn.close();
                         return;
                     }
                     // 放回池中
-                    if (pool.size() < MAX_POOL_SIZE) {
+                    if (pool.size() < maxPoolSize) {
                         pool.offer(conn);
                     } else {
+                        closeStatement(conn);
                         conn.close();
                     }
                 }
@@ -163,16 +168,52 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             }
         }
 
-        void closeAll() {
-            Connection conn;
-            while ((conn = pool.poll()) != null) {
+        Statement getStatement(Connection conn) throws SQLException {
+            return statementCache.computeIfAbsent(conn, c -> {
                 try {
-                    conn.close();
+                    Statement stmt = c.createStatement();
+                    stmt.setQueryTimeout(1800);
+                    return stmt;
+                } catch (SQLException e) {
+                    throw new RuntimeException(e);
+                }
+            });
+        }
+
+        void closeStatement(Connection conn) {
+            Statement stmt = statementCache.remove(conn);
+            if (stmt != null) {
+                try {
+                    stmt.close();
                 } catch (SQLException e) {
                     // 忽略
                 }
             }
         }
+
+        void closeAll() {
+            Connection conn;
+            while ((conn = pool.poll()) != null) {
+                try {
+                    closeStatement(conn);
+                    conn.close();
+                } catch (SQLException e) {
+                    // 忽略
+                }
+            }
+            statementCache.clear();
+        }
+    }
+
+    /**
+     * 从连接池获取Statement（复用）
+     */
+    private Statement getStatementFromPool(Long connectionId, Connection conn) throws SQLException {
+        ConnectionPool pool = connectionPools.get(connectionId);
+        if (pool != null) {
+            return pool.getStatement(conn);
+        }
+        return conn.createStatement();
     }
 
     /**
@@ -1892,8 +1933,8 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
      */
     private void executeStreamingFile(ExecutionTask task, Connection conn, StreamingFileWork work,
             ConnectionConfig config, DatabaseType dbType) throws Exception {
-        // 批量缓冲大小：积累这么多SQL后批量执行一次
-        final int BATCH_BUFFER_SIZE = 50;
+        // 批量缓冲大小：增加到500条，减少提交次数
+        final int BATCH_BUFFER_SIZE = 500;
 
         List<ScriptExecutionItem> buffer = new ArrayList<>(BATCH_BUFFER_SIZE);
 
@@ -2123,15 +2164,8 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
 
         long batchStartTime = System.currentTimeMillis();
 
-        try (Statement stmt = conn.createStatement()) {
-            // 设置查询超时
-            int queryTimeout = 1800;
-            try {
-                stmt.setQueryTimeout(queryTimeout);
-            } catch (SQLException e) {
-                log.warn("设置查询超时失败: {}", e.getMessage());
-            }
-
+        Statement stmt = getStatementFromPool(items.get(0).getConnectionId(), conn);
+        try {
             // 预处理：过滤出可以批量执行的 SQL
             List<ScriptExecutionItem> batchableItems = new ArrayList<>();
             List<ScriptExecutionItem> nonBatchableItems = new ArrayList<>();
@@ -2304,21 +2338,8 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         item.setStatus(ExecutionStatus.RUNNING);
         long startTime = System.currentTimeMillis();
 
-        try (Statement stmt = conn.createStatement()) {
-            // 设置查询超时时间（秒）
-            int queryTimeout = 1800; // 30分钟
-
-            try {
-                stmt.setQueryTimeout(queryTimeout);
-            } catch (SQLException e) {
-                log.warn("设置查询超时失败，使用默认超时: {}", e.getMessage());
-                try {
-                    stmt.setQueryTimeout(Math.min(queryTimeout, 600));
-                } catch (SQLException e2) {
-                    log.warn("设置查询超时完全失败，将无超时限制: {}", e2.getMessage());
-                }
-            }
-
+        Statement stmt = getStatementFromPool(item.getConnectionId(), conn);
+        try {
             // 判断是否为PL/SQL块
             boolean isPlSqlBlock = item.getIsBlockStatement() != null && item.getIsBlockStatement();
 
