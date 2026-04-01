@@ -97,9 +97,9 @@ ai:
 
   # 豆包大模型配置
   doubao:
-    api-key: ${DOUBAO_API_KEY:89807252-2d74-4600-931b-e3851261131d}
+    api-key: ${DOUBAO_API_KEY:89807252-2d74-4600-931b-e38512611312}
     base-url: ${DOUBAO_BASE_URL:https://ark.cn-beijing.volces.com/api/v3/}
-    model: ${DOUBAO_MODEL:ep-20251128140331-tdb2c}
+    model: ${DOUBAO_MODEL:ep-20251128140331-tdb2c1}
     temperature: 0.3
     max-tokens: 2000
     enable-thinking: true      # 启用思考模式，让AI展示思考过程
