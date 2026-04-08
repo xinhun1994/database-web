@@ -601,7 +601,7 @@ const QueryEditor: React.FC = () => {
           const requestData: any = {
             connectionId: selectedConnectionId,
             sql: sqlStatement,
-            current,
+            current: 1,  // 每次重新查询都从第一页开始
             size,
           };
           
@@ -2213,8 +2213,8 @@ const QueryEditor: React.FC = () => {
                                 )
                               : currentFilteredRecords;
                             
-                            // 如果结果为空但只有一行且所有值都是null，说明是占位行，返回空数组以显示表头但不显示数据行
-                            if (data.length === 1 && queryResult.total === 0) {
+                            // 如果只有一行且所有值都是null，说明是占位行，返回空数组以显示表头但不显示数据行
+                            if (data.length === 1) {
                               const firstRow = data[0];
                               const allNull = Object.values(firstRow).every(val => val === null || val === undefined);
                               if (allNull) {
