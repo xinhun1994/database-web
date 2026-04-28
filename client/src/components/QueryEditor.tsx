@@ -43,10 +43,10 @@ import api from '../utils/api';
 import { formatDateTimeForDisplay } from '../utils/dateFormat';
 import { copyToClipboard } from '../utils/copyToClipboard';
 import axios from 'axios';
-import { 
-  ConnectionConfig, 
-  QueryResult, 
-  SQLOptimizationRequest, 
+import {
+  ConnectionConfig,
+  QueryResult,
+  SQLOptimizationRequest,
   SQLOptimizationResponse,
   QueryAnalysisRequest,
   QueryAnalysisResponse,
@@ -56,6 +56,8 @@ import {
   SQLGenerationResponseData,
   DatabaseInsightsRequest,
   DatabaseInsightsResponse,
+  SQLErrorFixRequest,
+  SQLErrorFixResponse,
 } from '../types';
 import EditableTable from './EditableTable';
 import SqlEditor from './SqlEditor';
@@ -133,6 +135,11 @@ const QueryEditor: React.FC = () => {
   const [generationLoading, setGenerationLoading] = useState(false);
   const [generationResult, setGenerationResult] = useState<SQLGenerationResponseData | null>(null);
   const [generationError, setGenerationError] = useState<string | null>(null);
+  const [errorFixModalVisible, setErrorFixModalVisible] = useState(false);
+  const [errorFixLoading, setErrorFixLoading] = useState(false);
+  const [errorFixResult, setErrorFixResult] = useState<SQLErrorFixResponse | null>(null);
+  const [errorFixError, setErrorFixError] = useState<string | null>(null);
+  const [errorFixPayload, setErrorFixPayload] = useState<SQLErrorFixRequest | null>(null);
   
   const { Text } = Typography;
   const { Panel } = Collapse;
@@ -458,86 +465,155 @@ const QueryEditor: React.FC = () => {
   };
 
   // 从SQL语句中解析表名（保留schema前缀）
-  const extractTableName = (sql: string): string | null => {
-    if (!sql) return null;
-    
+  // 返回所有FROM子句中的表名（处理JOIN情况）
+  const extractTableNames = (sql: string): string[] => {
+    if (!sql) return [];
+
     const trimmedSql = sql.trim();
     const upperSql = trimmedSql.toUpperCase();
-    
+
     // 处理SELECT语句
     if (upperSql.startsWith('SELECT')) {
-      // 查找FROM关键字
-      const fromIndex = upperSql.indexOf(' FROM ');
-      if (fromIndex === -1) return null;
-      
-      // 提取FROM后面的部分
-      let fromPart = trimmedSql.substring(fromIndex + 6).trim();
-      
-      // 移除可能的WHERE、GROUP BY、ORDER BY等子句
-      const whereIndex = fromPart.toUpperCase().indexOf(' WHERE ');
-      const groupIndex = fromPart.toUpperCase().indexOf(' GROUP BY ');
-      const orderIndex = fromPart.toUpperCase().indexOf(' ORDER BY ');
-      const limitIndex = fromPart.toUpperCase().indexOf(' LIMIT ');
-      
-      let endIndex = fromPart.length;
-      if (whereIndex !== -1) endIndex = Math.min(endIndex, whereIndex);
-      if (groupIndex !== -1) endIndex = Math.min(endIndex, groupIndex);
-      if (orderIndex !== -1) endIndex = Math.min(endIndex, orderIndex);
-      if (limitIndex !== -1) endIndex = Math.min(endIndex, limitIndex);
-      
-      fromPart = fromPart.substring(0, endIndex).trim();
-      
-      // 处理JOIN情况，取第一个表（包括INNER JOIN、LEFT JOIN、RIGHT JOIN、FULL JOIN等）
-      const joinPatterns = [' INNER JOIN ', ' LEFT JOIN ', ' RIGHT JOIN ', ' FULL JOIN ', ' JOIN '];
-      let joinEndIndex = fromPart.length;
+      const tables: string[] = [];
+
+      // 查找所有FROM位置（处理多个子查询和JOIN）
+      let searchPos = 0;
+      const fromPattern = /FROM\s+/gi;
+
+      while (true) {
+        const match = fromPattern.exec(upperSql);
+        if (!match) break;
+
+        // 提取FROM后面的内容
+        let fromStart = match.index + match[0].length;
+        // 找到下一个关键字或子查询结束位置
+        let fromEnd = findClauseEnd(upperSql, fromStart);
+        let fromPart = trimmedSql.substring(fromStart, fromEnd).trim();
+
+        // 移除子查询包围（括号内的内容）
+        while (fromPart.startsWith('(') && fromPart.endsWith(')')) {
+          fromPart = fromPart.substring(1, fromPart.length - 1).trim();
+        }
+
+        // 提取第一个表名（到第一个JOIN、逗号或子句前）
+        const tableName = extractFirstTable(fromPart);
+        if (tableName) {
+          tables.push(tableName);
+        }
+
+        searchPos = fromEnd;
+      }
+
+      // 查找所有JOIN（LEFT JOIN, RIGHT JOIN, INNER JOIN等）
+      const joinPatterns = [
+        /LEFT\s+JOIN\s+/gi,
+        /RIGHT\s+JOIN\s+/gi,
+        /INNER\s+JOIN\s+/gi,
+        /FULL\s+JOIN\s+/gi,
+        /CROSS\s+JOIN\s+/gi,
+        /JOIN\s+/gi,
+      ];
+
       for (const pattern of joinPatterns) {
-        const joinIndex = fromPart.toUpperCase().indexOf(pattern);
-        if (joinIndex !== -1) {
-          joinEndIndex = Math.min(joinEndIndex, joinIndex);
+        pattern.lastIndex = 0; // 重置
+        while (true) {
+          const match = pattern.exec(upperSql);
+          if (!match) break;
+
+          const joinStart = match.index + match[0].length;
+          const joinEnd = findClauseEnd(upperSql, joinStart);
+          let joinPart = trimmedSql.substring(joinStart, joinEnd).trim();
+
+          // 移除子查询包围
+          while (joinPart.startsWith('(') && joinPart.endsWith(')')) {
+            joinPart = joinPart.substring(1, joinPart.length - 1).trim();
+          }
+
+          const tableName = extractFirstTable(joinPart);
+          if (tableName && !tables.includes(tableName)) {
+            tables.push(tableName);
+          }
         }
       }
-      fromPart = fromPart.substring(0, joinEndIndex).trim();
-      
-      // 移除可能的别名（空格后的部分）
-      const spaceIndex = fromPart.indexOf(' ');
-      if (spaceIndex !== -1) {
-        fromPart = fromPart.substring(0, spaceIndex);
-      }
-      
-      // 保留schema.table格式，不截取
-      // 移除可能的引号
-      fromPart = fromPart.replace(/^["'`]|["'`]$/g, '');
-      
-      return fromPart || null;
+
+      return tables;
     }
-    
+
     // 处理UPDATE语句
     if (upperSql.startsWith('UPDATE')) {
       const updateIndex = upperSql.indexOf('UPDATE ');
-      if (updateIndex === -1) return null;
-      
+      if (updateIndex === -1) return [];
+
       let tablePart = trimmedSql.substring(updateIndex + 7).trim();
-      
+
       // 移除SET子句
       const setIndex = tablePart.toUpperCase().indexOf(' SET ');
       if (setIndex !== -1) {
         tablePart = tablePart.substring(0, setIndex).trim();
       }
-      
+
       // 移除可能的别名
       const spaceIndex = tablePart.indexOf(' ');
       if (spaceIndex !== -1) {
         tablePart = tablePart.substring(0, spaceIndex);
       }
-      
-      // 保留schema.table格式，不截取
+
       // 移除可能的引号
       tablePart = tablePart.replace(/^["'`]|["'`]$/g, '');
-      
-      return tablePart || null;
+
+      return tablePart ? [tablePart] : [];
     }
-    
-    return null;
+
+    return [];
+  };
+
+  // 查找SQL子句结束位置（WHERE、GROUP BY、ORDER BY、LIMIT等之前）
+  const findClauseEnd = (upperSql: string, startPos: number): number => {
+    const keywords = ['WHERE', 'GROUP BY', 'ORDER BY', 'HAVING', 'LIMIT', 'OFFSET', 'INNER JOIN',
+      'LEFT JOIN', 'RIGHT JOIN', 'FULL JOIN', 'CROSS JOIN', 'JOIN', 'UNION', ';', ')'];
+
+    let earliest = upperSql.length;
+
+    for (const kw of keywords) {
+      const idx = upperSql.indexOf(kw, startPos);
+      if (idx !== -1 && idx < earliest) {
+        earliest = idx;
+      }
+    }
+
+    return earliest;
+  };
+
+  // 从表片段中提取第一个表名（到第一个空格、逗号、ON或括号前）
+  const extractFirstTable = (tableFragment: string): string => {
+    // 移除可能的前导括号
+    let part = tableFragment.trim();
+
+    // 找到第一个分隔符
+    const separators = [' ', ',', '\n', '\t', ' ON ', ' on ', 'AS ', ' as '];
+    let minIdx = part.length;
+
+    for (const sep of separators) {
+      const idx = part.indexOf(sep);
+      if (idx !== -1 && idx < minIdx) {
+        minIdx = idx;
+      }
+    }
+
+    if (minIdx < part.length) {
+      part = part.substring(0, minIdx);
+    }
+
+    // 移除引号
+    part = part.replace(/^["'`]|["'`]$/g, '');
+
+    return part.trim();
+  };
+
+  // 兼容旧函数（返回第一个表名）
+  const extractTableName = (sql: string): string | null => {
+    const tables = extractTableNames(sql);
+    return tables.length > 0 ? tables[0] : null;
   };
 
   const executeQuery = async () => {
@@ -688,46 +764,78 @@ const QueryEditor: React.FC = () => {
     }
 
     setLoading(true);
+    const results: Array<{ sql: string; result: QueryResult | null; error?: string }> = [];
     let totalAffectedRows = 0;
-    const errors: string[] = [];
-    
+    let hasErrors = false;
+
     try {
       for (let i = 0; i < sqlStatements.length; i++) {
         const sqlStatement = sqlStatements[i];
         try {
           message.info(`正在执行更新 ${i + 1}/${sqlStatements.length}`);
-          
+
           const requestData: any = {
             connectionId: selectedConnectionId,
             sql: sqlStatement,
           };
-          
+
           // 如果是 Redis 连接，添加数据库索引
           if (selectedConnection?.databaseType === 'redis') {
             requestData.databaseIndex = redisDatabase;
           }
-          
+
           // 执行更新同样可能是长事务，这里禁用前端超时，让后端决定超时策略。
           const result = await api.post('/query/update', requestData, { timeout: 0 });
-          totalAffectedRows += result.data || 0;
+          const affectedRows = result.data || 0;
+          totalAffectedRows += affectedRows;
+
+          // 构建成功结果，显示影响行数
+          const resultData: QueryResult = {
+            records: [{
+              '__type': 'UPDATE_RESULT',
+              '__affectedRows': affectedRows,
+              '__message': `SQL执行成功，影响行数: ${affectedRows}`,
+              '__sqlType': detectSqlType(sqlStatement),
+            }],
+            total: 1,
+            current: 1,
+            size: 1,
+          };
+          results.push({
+            sql: sqlStatement,
+            result: resultData,
+          });
         } catch (error: any) {
-          errors.push(`SQL ${i + 1}: ${error.message}`);
+          hasErrors = true;
+          results.push({
+            sql: sqlStatement,
+            result: null,
+            error: error.message,
+          });
         }
       }
-      
-      if (errors.length === 0) {
+
+      // 设置查询结果（用于在结果框中显示）
+      setQueryResults(results);
+      if (results.length > 0) {
+        setActiveTab('0');
+      }
+
+      // 显示执行结果摘要
+      const successCount = results.filter(r => r.result !== null).length;
+      const failCount = results.filter(r => r.error).length;
+      if (failCount === 0) {
         message.success(`所有更新执行成功，总影响行数: ${totalAffectedRows}`);
       } else {
-        message.warning(`部分更新失败: ${errors.join('; ')}`);
-        if (totalAffectedRows > 0) {
-          message.info(`成功更新的影响行数: ${totalAffectedRows}`);
-        }
+        message.warning(`执行完成: 成功 ${successCount} 个, 失败 ${failCount} 个`);
       }
-      
-      // 清空查询结果
-      setQueryResults([]);
     } catch (error: any) {
       message.error('执行更新失败: ' + error.message);
+      // 即使有异常也尝试显示结果
+      if (results.length > 0) {
+        setQueryResults(results);
+        setActiveTab('0');
+      }
     } finally {
       setLoading(false);
     }
@@ -1460,7 +1568,7 @@ const QueryEditor: React.FC = () => {
     }
   };
 
-  // 复制为INSERT语句
+  // 复制为INSERT语句（支持多表选择弹窗）
   const handleCopyAsInsert = async () => {
     const currentResult = queryResults[parseInt(activeTab)];
     if (!currentResult || !currentResult.result || !currentResult.result.records || currentResult.result.records.length === 0) {
@@ -1468,20 +1576,74 @@ const QueryEditor: React.FC = () => {
       return;
     }
 
-    // 尝试从SQL中提取表名
-    const tableName = extractTableName(currentResult.sql);
-    if (!tableName) {
-      // 使用prompt让用户输入表名（简单直接）
+    const records = currentResult.result.records;
+
+    // 尝试从SQL中提取所有表名
+    const tableNames = extractTableNames(currentResult.sql);
+
+    if (tableNames.length === 0) {
+      // 无法解析表名，使用prompt让用户输入
       const userInput = prompt('无法从SQL语句中解析表名，请输入表名（支持schema.table格式）:');
       if (!userInput || !userInput.trim()) {
         message.warning('未输入表名，操作已取消');
         return;
       }
-      generateInsertStatements(currentResult.result.records, userInput.trim(), selectedConnection?.databaseType);
+      generateInsertStatements(records, userInput.trim(), selectedConnection?.databaseType);
       return;
     }
 
-    generateInsertStatements(currentResult.result.records, tableName, selectedConnection?.databaseType);
+    if (tableNames.length === 1) {
+      // 只有一个表，直接使用
+      generateInsertStatements(records, tableNames[0], selectedConnection?.databaseType);
+      return;
+    }
+
+    // 多个表，弹出选择框
+    // @AI-Begin hT5wQ 20260428 Qoder
+    const modalRef = Modal.confirm({
+      title: '选择目标表',
+      content: (
+        <div>
+          <p>检测到SQL语句包含多个表，请选择要导出INSERT的表：</p>
+          <Select
+            style={{ width: '100%', marginTop: 8 }}
+            placeholder="请选择表名"
+            onChange={(value) => {
+              generateInsertStatements(records, value, selectedConnection?.databaseType);
+              modalRef.destroy();
+            }}
+            options={tableNames.map(name => ({ label: name, value: name }))}
+          />
+          <div style={{ marginTop: 16 }}>
+            <Text type="secondary">检测到的表：</Text>
+            <div style={{ marginTop: 8 }}>
+              {tableNames.map((name, idx) => (
+                <Tag key={idx} style={{ marginBottom: 4 }}>{name}</Tag>
+              ))}
+            </div>
+          </div>
+          <div style={{ marginTop: 12 }}>
+            <Text type="secondary">或者手动输入表名：</Text>
+            <Input
+              style={{ marginTop: 4 }}
+              placeholder="手动输入表名（支持schema.table格式）"
+              onPressEnter={(e) => {
+                const value = (e.target as HTMLInputElement).value;
+                if (value.trim()) {
+                  generateInsertStatements(records, value.trim(), selectedConnection?.databaseType);
+                  modalRef.destroy();
+                }
+              }}
+            />
+          </div>
+        </div>
+      ),
+      okText: '确定',
+      cancelText: '取消',
+      width: 500,
+      footer: null,
+    });
+    // @AI-End hT5wQ 20260428 Qoder
   };
 
   // 生成INSERT语句
@@ -1740,6 +1902,76 @@ const QueryEditor: React.FC = () => {
     };
     setLastInsightsPayload(payload);
     await executeInsights(payload);
+  };
+
+  // SQL错误分析与修复
+  const executeErrorFix = async (payload: SQLErrorFixRequest) => {
+    setErrorFixLoading(true);
+    setErrorFixError(null);
+    setErrorFixResult(null);
+    try {
+      const result = await api.post('/ai/sql/error-fix', payload);
+      setErrorFixResult(result.data);
+    } catch (error: any) {
+      const errorMessage = error?.message || 'SQL错误分析失败';
+      setErrorFixError(errorMessage);
+      message.error('SQL错误分析失败: ' + errorMessage);
+    } finally {
+      setErrorFixLoading(false);
+    }
+  };
+
+  // 打开错误修复弹窗
+  const handleFixSQLError = (sql: string, errorMessage: string) => {
+    if (!selectedConnectionId) {
+      message.warning('请先选择连接');
+      return;
+    }
+    if (!sql.trim()) {
+      message.warning('请输入SQL语句');
+      return;
+    }
+    if (!errorMessage.trim()) {
+      message.warning('请提供错误信息');
+      return;
+    }
+
+    const payload: SQLErrorFixRequest = {
+      connectionId: selectedConnectionId,
+      sql: sql,
+      errorMessage: errorMessage,
+    };
+    setErrorFixPayload(payload);
+    setErrorFixResult(null);
+    setErrorFixError(null);
+    setErrorFixModalVisible(true);
+    executeErrorFix(payload);
+  };
+
+  // 应用修复后的SQL到编辑器
+  const handleApplyFixedSql = (fixedSql: string) => {
+    if (!fixedSql || !fixedSql.trim()) {
+      message.warning('暂无可应用的SQL');
+      return;
+    }
+    const commentedSql = `-- 【AI修复后的SQL - 原始SQL可能有语法错误，请确认后执行】\n${fixedSql.trim()}`;
+    setSql(commentedSql);
+    setErrorFixModalVisible(false);
+    message.success('已将修复后的SQL写入编辑器（已添加注释标记）');
+  };
+
+  // 复制修复后的SQL
+  const handleCopyFixedSql = async (fixedSql: string) => {
+    if (!fixedSql || !fixedSql.trim()) {
+      message.warning('暂无可复制的SQL');
+      return;
+    }
+    const success = await copyToClipboard(fixedSql);
+    if (success) {
+      message.success('已复制到剪贴板');
+    } else {
+      message.error('复制失败，请手动复制');
+    }
   };
 
   // 生成优化的列定义
@@ -2075,12 +2307,75 @@ const QueryEditor: React.FC = () => {
                     <Tag color="red" style={{ fontSize: '14px', padding: '8px 16px' }}>
                       执行失败: {error}
                     </Tag>
-                    <div style={{ marginTop: '16px', color: '#666', fontSize: '12px' }}>
-                      SQL: {item.sql.substring(0, 100)}{item.sql.length > 100 ? '...' : ''}
+                    <div style={{ marginTop: '16px', color: '#666', fontSize: '12px', maxWidth: '700px', margin: '16px auto 0' }}>
+                      <div style={{ marginBottom: '8px', fontWeight: 500 }}>执行的SQL:</div>
+                      <div style={{
+                        background: '#f5f5f5',
+                        padding: '8px 12px',
+                        borderRadius: '4px',
+                        textAlign: 'left',
+                        wordBreak: 'break-all',
+                        fontFamily: 'monospace',
+                        fontSize: '12px',
+                      }}>
+                        {item.sql}
+                      </div>
                     </div>
+                    {aiEnabled && (
+                      <div style={{ marginTop: '16px' }}>
+                        <Button
+                          type="primary"
+                          icon={<RobotOutlined />}
+                          onClick={() => handleFixSQLError(item.sql, error || '')}
+                          style={{ marginRight: 8 }}
+                        >
+                          AI修复
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 ) : queryResult ? (
-                  <div>
+                  (() => {
+                    const firstRecord = queryResult.records?.[0];
+                    // 检测是否是更新操作结果（UPDATE_RESULT）
+                    if (firstRecord && (firstRecord as any).__type === 'UPDATE_RESULT') {
+                      const updateResult = firstRecord as any;
+                      return (
+                        <div style={{ padding: '24px', textAlign: 'center' }}>
+                          <div style={{
+                            background: '#f6ffed',
+                            border: '1px solid #b7eb8f',
+                            borderRadius: '4px',
+                            padding: '20px 40px',
+                            display: 'inline-block',
+                          }}>
+                            <div style={{ fontSize: '32px', fontWeight: 600, color: '#52c41a', marginBottom: '8px' }}>
+                              {updateResult.__affectedRows}
+                            </div>
+                            <div style={{ fontSize: '14px', color: '#52c41a' }}>
+                              影响行数
+                            </div>
+                          </div>
+                          <div style={{ marginTop: '16px', color: '#666', fontSize: '12px', maxWidth: '600px', margin: '16px auto 0' }}>
+                            <div style={{ marginBottom: '8px', fontWeight: 500 }}>执行的SQL:</div>
+                            <div style={{
+                              background: '#f5f5f5',
+                              padding: '8px 12px',
+                              borderRadius: '4px',
+                              textAlign: 'left',
+                              wordBreak: 'break-all',
+                              fontFamily: 'monospace',
+                              fontSize: '12px',
+                            }}>
+                              {item.sql}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    }
+                    // 正常SELECT结果渲染
+                    return (
+                      <React.Fragment>
                     <div style={{ marginBottom: 16 }}>
                       <Space>
                         <Tag color="blue">
@@ -2277,7 +2572,9 @@ const QueryEditor: React.FC = () => {
                         }}
                       />
                     </div>
-                  </div>
+                    </React.Fragment>
+                    );
+                    })()
                 ) : null,
               };
             })}
@@ -2902,9 +3199,11 @@ const QueryEditor: React.FC = () => {
               type="primary"
               onClick={() => {
                 if (optimizationResult?.optimizedSql) {
-                  setSql(optimizationResult.optimizedSql);
+                  // 添加注释标记，然后替换编辑器内容
+                  const commentedSql = `-- 【AI优化后的SQL - 请确认后执行】\n${optimizationResult.optimizedSql.trim()}`;
+                  setSql(commentedSql);
                   setOptimizationModalVisible(false);
-                  message.success('已应用优化后的SQL');
+                  message.success('已将优化后的SQL写入编辑器（已添加注释标记）');
                 }
               }}
             >
@@ -3034,16 +3333,48 @@ const QueryEditor: React.FC = () => {
             )}
 
             {/* 优化后的SQL */}
+            {/* @AI-Begin wL9fK 20260428 Qoder */}
             {optimizationResult.optimizedSql && (
-              <div>
-                <Text strong style={{ fontSize: 16 }}>优化后的SQL</Text>
-                <Card size="small" style={{ marginTop: 8 }}>
-                  <Text code style={{ whiteSpace: 'pre-wrap', fontSize: 12 }}>
+              <div style={{ marginTop: 16 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <Text strong style={{ fontSize: 16 }}>优化后的SQL</Text>
+                  <Space>
+                    <Button
+                      size="small"
+                      icon={<CopyOutlined />}
+                      onClick={async () => {
+                        const success = await copyToClipboard(optimizationResult.optimizedSql!);
+                        if (success) {
+                          message.success('已复制优化SQL到剪贴板');
+                        } else {
+                          message.error('复制失败，请手动复制');
+                        }
+                      }}
+                    >
+                      复制
+                    </Button>
+                    <Button
+                      size="small"
+                      type="primary"
+                      onClick={() => {
+                        const commentedSql = `-- 【AI优化后的SQL - 请确认后执行】\n${optimizationResult.optimizedSql!.trim()}`;
+                        setSql(commentedSql);
+                        setOptimizationModalVisible(false);
+                        message.success('已将优化后的SQL写入编辑器（已添加注释标记）');
+                      }}
+                    >
+                      应用到编辑器
+                    </Button>
+                  </Space>
+                </div>
+                <Card size="small" style={{ background: '#f6f8fa' }}>
+                  <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-all', fontSize: 13, fontFamily: 'monospace' }}>
                     {optimizationResult.optimizedSql}
-                  </Text>
+                  </pre>
                 </Card>
               </div>
             )}
+            {/* @AI-End wL9fK 20260428 Qoder */}
 
             {!optimizationResult.optimizationSuggestions?.length && 
              !optimizationResult.executionPlanAnalysis && 
@@ -3078,6 +3409,198 @@ const QueryEditor: React.FC = () => {
             status="info"
             title="等待优化分析"
             subTitle="选择SQL后点击“SQL优化”即可生成优化建议。"
+          />
+        )}
+      </Modal>
+
+      {/* SQL错误分析与修复Modal */}
+      <Modal
+        title="SQL错误分析与修复"
+        open={errorFixModalVisible}
+        onCancel={() => {
+          setErrorFixModalVisible(false);
+          setErrorFixResult(null);
+          setErrorFixError(null);
+          setErrorFixPayload(null);
+        }}
+        footer={[
+          <Button key="close" onClick={() => {
+            setErrorFixModalVisible(false);
+            setErrorFixResult(null);
+            setErrorFixError(null);
+            setErrorFixPayload(null);
+          }}>
+            关闭
+          </Button>,
+          errorFixResult?.fixedSql && (
+            <Button
+              key="apply"
+              type="primary"
+              onClick={() => handleApplyFixedSql(errorFixResult?.fixedSql || '')}
+            >
+              应用修复SQL到编辑器
+            </Button>
+          ),
+        ]}
+        width={900}
+        style={{ top: 20 }}
+      >
+        {errorFixLoading ? (
+          <div style={{ textAlign: 'center', padding: '40px' }}>
+            <Space direction="vertical" size="large">
+              <Spin />
+              <div>正在分析SQL错误...</div>
+            </Space>
+          </div>
+        ) : errorFixResult ? (
+          <div style={{ maxHeight: '70vh', overflowY: 'auto' }}>
+            {/* 原始错误信息 */}
+            {errorFixPayload && (
+              <Alert
+                message="原始错误信息"
+                description={
+                  <div>
+                    <div style={{ marginBottom: 8 }}>
+                      <Text strong>错误:</Text> {errorFixPayload.errorMessage}
+                    </div>
+                    <div style={{ marginBottom: 4 }}>
+                      <Text strong>SQL:</Text>
+                    </div>
+                    <pre style={{
+                      background: '#f5f5f5',
+                      padding: '8px',
+                      borderRadius: '4px',
+                      fontSize: '12px',
+                      fontFamily: 'monospace',
+                      maxHeight: '100px',
+                      overflow: 'auto',
+                      wordBreak: 'break-all',
+                    }}>
+                      {errorFixPayload.sql}
+                    </pre>
+                  </div>
+                }
+                type="error"
+                showIcon
+                style={{ marginBottom: 16 }}
+              />
+            )}
+
+            {/* 错误分析 */}
+            {errorFixResult.errorAnalysis && (
+              <Alert
+                message="错误分析"
+                description={errorFixResult.errorAnalysis}
+                type="info"
+                showIcon
+                style={{ marginBottom: 16 }}
+              />
+            )}
+
+            {/* 修复建议 */}
+            {errorFixResult.fixSuggestion && (
+              <Alert
+                message="修复建议"
+                description={errorFixResult.fixSuggestion}
+                type="warning"
+                showIcon
+                style={{ marginBottom: 16 }}
+              />
+            )}
+
+            {/* 修复步骤 */}
+            {errorFixResult.fixSteps && errorFixResult.fixSteps.length > 0 && (
+              <div style={{ marginBottom: 16 }}>
+                <Text strong style={{ fontSize: 16 }}>修复步骤</Text>
+                <List
+                  size="small"
+                  style={{ marginTop: 8 }}
+                  dataSource={errorFixResult.fixSteps}
+                  renderItem={(step, index) => (
+                    <List.Item key={index}>
+                      <Text>{step}</Text>
+                    </List.Item>
+                  )}
+                />
+              </div>
+            )}
+
+            {/* 修复后的SQL */}
+            {errorFixResult.fixedSql && (
+              <div style={{ marginBottom: 16 }}>
+                <Text strong style={{ fontSize: 16 }}>修复后的SQL</Text>
+                <Card
+                  size="small"
+                  style={{ marginTop: 8, background: '#f6ffed', border: '1px solid #b7eb8f' }}
+                  title={null}
+                  extra={
+                    <Button
+                      size="small"
+                      icon={<CopyOutlined />}
+                      onClick={() => handleCopyFixedSql(errorFixResult.fixedSql || '')}
+                    >
+                      复制
+                    </Button>
+                  }
+                >
+                  <pre style={{
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-all',
+                    fontSize: '12px',
+                    fontFamily: 'monospace',
+                    margin: 0,
+                  }}>
+                    {errorFixResult.fixedSql}
+                  </pre>
+                </Card>
+              </div>
+            )}
+
+            {/* 相关数据库对象 */}
+            {errorFixResult.relatedObjects && errorFixResult.relatedObjects.length > 0 && (
+              <div style={{ marginBottom: 16 }}>
+                <Text strong style={{ fontSize: 16 }}>相关数据库对象</Text>
+                <Space wrap style={{ marginTop: 8 }}>
+                  {errorFixResult.relatedObjects.map((obj, index) => (
+                    <Tag key={index} color="blue">{obj}</Tag>
+                  ))}
+                </Space>
+              </div>
+            )}
+
+            {/* 预防建议 */}
+            {errorFixResult.preventionAdvice && (
+              <Alert
+                message="预防建议"
+                description={errorFixResult.preventionAdvice}
+                type="success"
+                showIcon
+                style={{ marginBottom: 16 }}
+              />
+            )}
+          </div>
+        ) : errorFixError ? (
+          <Result
+            status="error"
+            title="SQL错误分析失败"
+            subTitle={errorFixError}
+            extra={[
+              <Button
+                key="retry"
+                type="primary"
+                disabled={!errorFixPayload}
+                loading={errorFixLoading}
+                onClick={() => errorFixPayload && executeErrorFix(errorFixPayload)}
+              >
+                重试
+              </Button>,
+            ]}
+          />
+        ) : (
+          <Result
+            status="info"
+            title="等待分析"
+            subTitle="正在分析SQL错误，请稍候..."
           />
         )}
       </Modal>

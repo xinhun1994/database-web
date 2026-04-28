@@ -89,11 +89,17 @@ public class SQLOptimizationServiceImpl implements SQLOptimizationService {
         SQLOptimizationResponse.EstimatedPerformance performance = evaluatePerformance(suggestions);
         response.setEstimatedPerformance(performance);
         
-        // 4. 生成优化后的SQL（如果有建议）
-        String optimizedSql = generateOptimizedSql(sql, suggestions);
-        if (optimizedSql != null) {
+        // 4. 生成优化后的SQL（基于所有建议，让AI生成最终优化版本）
+        // @AI-Begin vQ8k2 20260428 Qoder
+        String optimizedSql = generateOptimizedSqlByAI(sql, suggestions, request.getConnectionId(), dbType);
+        if (optimizedSql == null || optimizedSql.trim().isEmpty()) {
+            // 降级：尝试从建议中提取
+            optimizedSql = extractOptimizedSqlFromSuggestions(suggestions);
+        }
+        if (optimizedSql != null && !optimizedSql.trim().isEmpty()) {
             response.setOptimizedSql(optimizedSql);
         }
+        // @AI-End vQ8k2 20260428 Qoder
         
         return response;
     }
@@ -297,17 +303,105 @@ public class SQLOptimizationServiceImpl implements SQLOptimizationService {
         return performance;
     }
     
+    // @AI-Begin pR3mN 20260428 Qoder
     /**
-     * 生成优化后的SQL
+     * 通过AI生成综合优化后的SQL
      */
-    private String generateOptimizedSql(String originalSql, List<OptimizationSuggestion> suggestions) {
-        // 如果有优化建议包含suggestedSql，返回第一个
+    private String generateOptimizedSqlByAI(String originalSql, List<OptimizationSuggestion> suggestions, Long connectionId, DatabaseType dbType) {
+        // 如果没有优化建议，无需生成
+        if (suggestions == null || suggestions.isEmpty()) {
+            return null;
+        }
+
+        try {
+            LLMProvider provider = getLLMProvider();
+            if (provider == null || !provider.isAvailable()) {
+                log.warn("LLM Provider不可用，跳过AI生成优化SQL");
+                return null;
+            }
+
+            // 构建优化建议摘要
+            StringBuilder suggestionsSummary = new StringBuilder();
+            for (int i = 0; i < suggestions.size(); i++) {
+                OptimizationSuggestion s = suggestions.get(i);
+                suggestionsSummary.append(i + 1).append(". [").append(s.getSeverity()).append("] ").append(s.getTitle());
+                if (s.getDescription() != null) {
+                    suggestionsSummary.append(" - ").append(s.getDescription());
+                }
+                suggestionsSummary.append("\n");
+                if (s.getSuggestedSql() != null && !s.getSuggestedSql().trim().isEmpty()) {
+                    suggestionsSummary.append("   建议SQL: ").append(s.getSuggestedSql()).append("\n");
+                }
+                if (s.getSuggestedIndex() != null && !s.getSuggestedIndex().trim().isEmpty()) {
+                    suggestionsSummary.append("   建议索引: ").append(s.getSuggestedIndex()).append("\n");
+                }
+            }
+
+            // 获取Schema信息
+            String schemaPrompt = "";
+            try {
+                String sp = schemaService.getSchemaPrompt(connectionId);
+                if (sp != null && !sp.isEmpty()) {
+                    schemaPrompt = "\n数据库Schema信息:\n" + sp + "\n";
+                }
+            } catch (Exception e) {
+                log.debug("获取Schema信息失败，跳过: " + e.getMessage());
+            }
+
+            // 构建提示词
+            StringBuilder prompt = new StringBuilder();
+            prompt.append("你是一个专业的数据库优化专家。请根据以下优化建议，对原始SQL进行综合优化，输出最终的优化SQL。\n\n");
+            prompt.append("数据库类型: ").append(dbType.getCode()).append("\n\n");
+            prompt.append("原始SQL:\n").append(originalSql).append("\n\n");
+            prompt.append(schemaPrompt);
+            prompt.append("优化建议:\n").append(suggestionsSummary).append("\n");
+            prompt.append("要求:\n");
+            prompt.append("1. 综合应用所有适用的优化建议，生成一份最终的优化SQL\n");
+            prompt.append("2. 只输出优化后的SQL语句，不要输出任何解释或说明\n");
+            prompt.append("3. 不要使用markdown代码块格式，直接输出纯SQL\n");
+            prompt.append("4. 如果某些建议互相冲突，优先应用高严重级别的建议\n");
+            prompt.append("5. 确保优化后的SQL语法正确且可执行\n");
+
+            LLMRequest llmRequest = new LLMRequest();
+            llmRequest.setMessages(Arrays.asList(
+                new Message("system", "你是一个专业的数据库优化专家，擅长根据优化建议生成最终优化SQL。只输出纯SQL，不要任何解释。"),
+                new Message("user", prompt.toString())
+            ));
+
+            LLMResponse llmResponse = provider.chat(llmRequest);
+            String content = llmResponse.getContent();
+
+            if (content != null) {
+                // 清理AI可能返回的markdown代码块
+                String cleaned = content.trim();
+                if (cleaned.startsWith("```sql")) {
+                    cleaned = cleaned.substring(6);
+                } else if (cleaned.startsWith("```")) {
+                    cleaned = cleaned.substring(3);
+                }
+                if (cleaned.endsWith("```")) {
+                    cleaned = cleaned.substring(0, cleaned.length() - 3);
+                }
+                return cleaned.trim();
+            }
+            return null;
+        } catch (Exception e) {
+            log.error("AI生成优化SQL失败", e);
+            return null;
+        }
+    }
+
+    /**
+     * 从建议中提取优化SQL（降级方案）
+     */
+    private String extractOptimizedSqlFromSuggestions(List<OptimizationSuggestion> suggestions) {
         return suggestions.stream()
             .filter(s -> s.getSuggestedSql() != null && !s.getSuggestedSql().trim().isEmpty())
             .map(OptimizationSuggestion::getSuggestedSql)
             .findFirst()
             .orElse(null);
     }
+    // @AI-End pR3mN 20260428 Qoder
     
     /**
      * 获取LLM Provider
