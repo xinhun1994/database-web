@@ -21,7 +21,10 @@ public class AIConfig {
      */
     @Value("${ai.enabled:true}")
     private boolean enabled;
-    
+
+    @Value("${ai.default-provider:doubao}")
+    private String defaultProvider;
+
     @Value("${ai.features.sql-generation:true}")
     private boolean sqlGenerationFeatureEnabled;
     

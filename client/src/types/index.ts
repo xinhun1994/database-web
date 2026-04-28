@@ -325,6 +325,22 @@ export interface DatabaseInsightsResponse {
   aiInsights?: string[];
 }
 
+// SQL错误分析与修复相关类型定义
+export interface SQLErrorFixRequest {
+  connectionId: number;
+  sql: string;
+  errorMessage: string;
+}
+
+export interface SQLErrorFixResponse {
+  errorAnalysis?: string;
+  fixSuggestion?: string;
+  fixedSql?: string;
+  fixSteps?: string[];
+  relatedObjects?: string[];
+  preventionAdvice?: string;
+}
+
 // AI Chat 相关类型定义
 export interface ChatRequest {
   connectionId?: number;

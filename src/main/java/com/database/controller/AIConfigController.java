@@ -32,6 +32,7 @@ public class AIConfigController {
         Map<String, Object> status = new HashMap<>();
         status.put("enabled", aiConfig.isEnabled());
         status.put("features", aiConfig.getFeatureStatuses());
+        status.put("defaultProvider", aiConfig.getDefaultProvider());
         return Result.success(status);
     }
 }
