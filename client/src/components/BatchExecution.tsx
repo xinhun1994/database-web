@@ -112,6 +112,127 @@ interface ParseProgressData {
 
 const BATCH_EXEC_STORAGE_KEY = 'batch_exec_current_task';
 
+// 执行详情弹窗子组件
+interface BatchExecutionDetailModalProps {
+  record: BatchExecutionRecord;
+  resultColumns: any[];
+}
+
+const BatchExecutionDetailModal: React.FC<BatchExecutionDetailModalProps> = ({ record, resultColumns }) => {
+  const [detailStatusFilter, setDetailStatusFilter] = useState<string | undefined>(undefined);
+  const [detailFileFilter, setDetailFileFilter] = useState<string | undefined>(undefined);
+  const [detailSqlSearch, setDetailSqlSearch] = useState<string>('');
+
+  const results = record.results || [];
+
+  // 获取所有文件名用于筛选
+  const fileNameOptions = useMemo(() => {
+    const names = Array.from(new Set(results.map(r => r.fileName)));
+    return names.map(name => ({ label: name, value: name }));
+  }, [results]);
+
+  // 筛选后的结果
+  const filteredResults = useMemo(() => {
+    let filtered = results;
+    if (detailStatusFilter) {
+      filtered = filtered.filter(r => r.status === detailStatusFilter);
+    }
+    if (detailFileFilter) {
+      filtered = filtered.filter(r => r.fileName === detailFileFilter);
+    }
+    if (detailSqlSearch.trim()) {
+      const searchLower = detailSqlSearch.toLowerCase();
+      filtered = filtered.filter(r => r.sql?.toLowerCase().includes(searchLower));
+    }
+    return filtered;
+  }, [results, detailStatusFilter, detailFileFilter, detailSqlSearch]);
+
+  return (
+    <div style={{ maxHeight: '70vh', overflowY: 'auto' }}>
+      <Descriptions column={2} bordered size="small">
+        <Descriptions.Item label="任务ID">{record.taskId}</Descriptions.Item>
+        <Descriptions.Item label="状态">
+          <Tag color={record.status === 'COMPLETED' ? 'success' : record.status === 'FAILED' ? 'error' : 'processing'}>
+            {record.status}
+          </Tag>
+        </Descriptions.Item>
+        <Descriptions.Item label="总脚本数">{record.totalScripts}</Descriptions.Item>
+        <Descriptions.Item label="已执行">{record.executedScripts}</Descriptions.Item>
+        <Descriptions.Item label="成功">{record.successScripts}</Descriptions.Item>
+        <Descriptions.Item label="失败">{record.failedScripts}</Descriptions.Item>
+        <Descriptions.Item label="创建时间">
+          {record.createTime ? new Date(record.createTime).toLocaleString('zh-CN') : '-'}
+        </Descriptions.Item>
+        <Descriptions.Item label="完成时间">
+          {record.completeTime ? new Date(record.completeTime).toLocaleString('zh-CN') : '-'}
+        </Descriptions.Item>
+      </Descriptions>
+      {record.errorMessage && (
+        <>
+          <Divider />
+          <Typography.Text type="danger">错误信息：{record.errorMessage}</Typography.Text>
+        </>
+      )}
+      {results.length > 0 && (
+        <>
+          <Divider />
+          <div style={{ marginBottom: 12, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <span style={{ fontWeight: 500 }}>筛选：</span>
+            <Select
+              placeholder="按状态筛选"
+              allowClear
+              style={{ width: 140 }}
+              value={detailStatusFilter}
+              onChange={setDetailStatusFilter}
+              options={[
+                { label: '待执行', value: 'PENDING' },
+                { label: '执行中', value: 'RUNNING' },
+                { label: '成功', value: 'SUCCESS' },
+                { label: '失败', value: 'FAILED' },
+                { label: '已取消', value: 'CANCELLED' },
+                { label: '已执行被回滚', value: 'EXECUTED_ROLLED_BACK' },
+              ]}
+            />
+            <Select
+              placeholder="按文件名筛选"
+              allowClear
+              style={{ width: 180 }}
+              value={detailFileFilter}
+              onChange={setDetailFileFilter}
+              options={fileNameOptions}
+              showSearch
+              filterOption={(input, option) =>
+                (option?.label as string)?.toLowerCase().includes(input.toLowerCase())
+              }
+            />
+            <Input
+              placeholder="搜索SQL内容"
+              allowClear
+              style={{ width: 200 }}
+              value={detailSqlSearch}
+              onChange={e => setDetailSqlSearch(e.target.value)}
+              prefix={<SearchOutlined />}
+            />
+            <span style={{ color: '#999', fontSize: 12 }}>
+              共 {filteredResults.length} 条 / 总 {results.length} 条
+            </span>
+          </div>
+          <div style={{ overflowX: 'auto' }}>
+            <Table
+              dataSource={filteredResults}
+              columns={resultColumns}
+              rowKey={(r: ScriptExecutionResult) => `${r.fileId}-${r.scriptIndex}`}
+              pagination={{ pageSize: 10, showSizeChanger: true, showQuickJumper: true, showTotal: total => `共 ${total} 条` }}
+              size="small"
+              scroll={{ x: 'max-content' }}
+            />
+          </div>
+        </>
+      )}
+    </div>
+  );
+};
+
 const BatchExecution: React.FC = () => {
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
   const [scriptFiles, setScriptFiles] = useState<ScriptFile[]>([]);
@@ -1247,6 +1368,9 @@ const BatchExecution: React.FC = () => {
       setScriptFiles([]);
 
       message.success(`开始执行批量脚本 (任务ID: ${taskId.substring(0, 8)}...)`);
+
+      // 立即刷新历史记录，让新任务出现在历史列表中
+      loadHistoryRecords();
     } catch (error: any) {
       message.error('开始执行失败: ' + (error.message || '未知错误'));
     } finally {
@@ -2084,47 +2208,7 @@ const BatchExecution: React.FC = () => {
                 width: 1200,
                 style: { top: 20 },
                 content: (
-                  <div style={{ maxHeight: '70vh', overflowY: 'auto' }}>
-                    <Descriptions column={2} bordered>
-                      <Descriptions.Item label="任务ID">{record.taskId}</Descriptions.Item>
-                      <Descriptions.Item label="状态">
-                        <Tag color={record.status === 'COMPLETED' ? 'success' : record.status === 'FAILED' ? 'error' : 'processing'}>
-                          {record.status}
-                        </Tag>
-                      </Descriptions.Item>
-                      <Descriptions.Item label="总脚本数">{record.totalScripts}</Descriptions.Item>
-                      <Descriptions.Item label="已执行">{record.executedScripts}</Descriptions.Item>
-                      <Descriptions.Item label="成功">{record.successScripts}</Descriptions.Item>
-                      <Descriptions.Item label="失败">{record.failedScripts}</Descriptions.Item>
-                      <Descriptions.Item label="创建时间">
-                        {record.createTime ? new Date(record.createTime).toLocaleString('zh-CN') : '-'}
-                      </Descriptions.Item>
-                      <Descriptions.Item label="完成时间">
-                        {record.completeTime ? new Date(record.completeTime).toLocaleString('zh-CN') : '-'}
-                      </Descriptions.Item>
-                    </Descriptions>
-                    {record.errorMessage && (
-                      <>
-                        <Divider />
-                        <Typography.Text type="danger">错误信息：{record.errorMessage}</Typography.Text>
-                      </>
-                    )}
-                    {record.results && record.results.length > 0 && (
-                      <>
-                        <Divider />
-                        <div style={{ overflowX: 'auto' }}>
-                          <Table
-                            dataSource={record.results}
-                            columns={resultColumns}
-                            rowKey={(r) => `${r.fileId}-${r.scriptIndex}`}
-                            pagination={{ pageSize: 10 }}
-                            size="small"
-                            scroll={{ x: 'max-content' }}
-                          />
-                        </div>
-                      </>
-                    )}
-                  </div>
+                  <BatchExecutionDetailModal record={record} resultColumns={resultColumns} />
                 ),
               });
             }}
@@ -2672,6 +2756,7 @@ const BatchExecution: React.FC = () => {
                 columns={historyColumns}
                 rowKey="id"
                 loading={historyLoading}
+                scroll={{ x: 1550 }}
                 pagination={{
                   current: historyPagination.current,
                   pageSize: historyPagination.pageSize,
