@@ -12,6 +12,7 @@ import BatchExecution from './BatchExecution';
 import Settings from './Settings';
 import StatisticsQuery from './StatisticsQuery';
 import RedisManager from './RedisManager';
+import KafkaManager from './KafkaManager';
 import RouteCacheContainer from './RouteCacheContainer';
 import { useAuth } from '../contexts/AuthContext';
 
@@ -101,6 +102,14 @@ const AllRoutes: React.FC = () => {
         <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']} active={currentPath === '/redis'}>
           <Layout>
             <RedisManager />
+          </Layout>
+        </ProtectedRoute>
+      </RouteCacheContainer>
+
+      <RouteCacheContainer cacheKey="/kafka" isActive={currentPath === '/kafka'}>
+        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE']} active={currentPath === '/kafka'}>
+          <Layout>
+            <KafkaManager />
           </Layout>
         </ProtectedRoute>
       </RouteCacheContainer>

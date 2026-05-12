@@ -73,10 +73,12 @@ const QueryHistoryComponent: React.FC = () => {
   const loadConnections = async () => {
     try {
       const result = await api.get('/connection');
-      // 排除Redis类型的连接
+      // @AI-Begin f9K3s 20260512 @@Qoder
+      // 排除 Redis / Kafka（仅 SQL 执行记录）
       const filteredConnections = (result.data || []).filter(
-        (conn: ConnectionConfig) => conn.databaseType !== 'redis'
+        (conn: ConnectionConfig) => conn.databaseType !== 'redis' && conn.databaseType !== 'kafka'
       );
+      // @AI-End f9K3s 20260512 @@Qoder
       setConnections(filteredConnections);
     } catch (error: any) {
       message.error('加载连接列表失败: ' + error.message);

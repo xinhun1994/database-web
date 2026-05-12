@@ -161,10 +161,12 @@ const QueryEditor: React.FC = () => {
   const loadConnections = async () => {
     try {
       const result = await api.get('/connection');
-      // 排除Redis类型的连接
+      // @AI-Begin x2H8p 20260512 @@Qoder
+      // 排除 Redis / Kafka（非 JDBC SQL 数据源）
       const filteredConnections = (result.data || []).filter(
-        (conn: ConnectionConfig) => conn.databaseType !== 'redis'
+        (conn: ConnectionConfig) => conn.databaseType !== 'redis' && conn.databaseType !== 'kafka'
       );
+      // @AI-End x2H8p 20260512 @@Qoder
       setConnections(filteredConnections);
     } catch (error: any) {
       message.error('加载连接列表失败: ' + error.message);

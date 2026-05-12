@@ -90,10 +90,12 @@ const StatisticsQuery: React.FC = () => {
         // connectionsRes 和 groupsRes 是 Result 包装：{ code, message, data: [...] }
         const connectionsData = connectionsRes as any;
         const groupsData = groupsRes as any;
-        // 排除Redis类型的连接
+        // @AI-Begin d4P7q 20260512 @@Qoder
+        // 排除 Redis / Kafka（统计 SQL 仅 JDBC）
         const filteredConnections = ((connectionsData?.data || []) as ConnectionConfig[]).filter(
-          (conn) => conn.databaseType !== 'redis'
+          (conn) => conn.databaseType !== 'redis' && conn.databaseType !== 'kafka'
         );
+        // @AI-End d4P7q 20260512 @@Qoder
         setConnections(filteredConnections);
         // groupsRes 是 Result 对象：{ code, message, data: [...] }，需取 .data 得到数组
         const groupsList = ((groupsRes as any)?.data || []) as ConnectionGroupDetail[];
