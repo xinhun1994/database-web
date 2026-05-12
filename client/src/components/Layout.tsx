@@ -66,6 +66,11 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
       label: <Link to="/redis">Redis管理</Link>,
     },
     ...(hasRole('ADMIN') || hasRole('EXECUTE') ? [{
+      key: '/kafka',
+      icon: <DatabaseOutlined />,
+      label: <Link to="/kafka">Kafka管理</Link>,
+    }] : []),
+    ...(hasRole('ADMIN') || hasRole('EXECUTE') ? [{
       key: '/batch-execution',
       icon: <FileTextOutlined />,
       label: <Link to="/batch-execution">批量执行</Link>,

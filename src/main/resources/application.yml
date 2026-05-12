@@ -60,6 +60,35 @@ spring:
         max-active: 8
         max-idle: 8
         min-idle: 0
+  kafka:
+    bootstrap-servers: localhost:9092
+    consumer:
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      max-poll-records: 500
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+    admin:
+      retries: 3
+
+# Kafka Management Settings
+kafka:
+  search:
+    max-sync-offset-span: 10000
+    max-sync-time-span-hours: 24
+    default-page-size: 20
+    max-page-size: 200
+  async-search:
+    cache-ttl-minutes: 10
+    task-check-interval-ms: 1000
+  connection:
+    admin-client-timeout-ms: 10000
+    consumer-timeout-ms: 30000
+    producer-timeout-ms: 10000
 
 # 前后端敏感信息传输加密（SQL、密码等）
 app:

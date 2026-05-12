@@ -1,7 +1,7 @@
 export interface ConnectionConfig {
   id?: number;
   name: string;
-  databaseType: 'oracle' | 'mysql' | 'dm' | 'gaussdb' | 'redis';
+  databaseType: 'oracle' | 'mysql' | 'dm' | 'gaussdb' | 'redis' | 'kafka';
   host: string;
   port: number;
   database: string;
@@ -431,6 +431,8 @@ export interface StatisticsQueryRecord {
 export interface SystemSettingsDTO {
   sqlExecutionConnectionTimeout: number;
   sqlQueryConnectionTimeout: number;
+  kafkaLagWarningThreshold?: number;
+  kafkaLagCriticalThreshold?: number;
 }
 
 // 统计查询相关类型定义

@@ -40,5 +40,18 @@ public class Result<T> implements Serializable {
         result.setMessage(message);
         return result;
     }
+
+    // @AI-Begin h4J2m 20260512 @@Qoder
+    /**
+     * 异步任务已接受（HTTP 202）
+     */
+    public static <T> Result<T> accepted(T data) {
+        Result<T> result = new Result<>();
+        result.setCode(202);
+        result.setMessage("任务已接受，正在异步处理");
+        result.setData(data);
+        return result;
+    }
+    // @AI-End h4J2m 20260512 @@Qoder
 }
 

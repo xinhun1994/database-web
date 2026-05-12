@@ -14,6 +14,9 @@ hs_err_pid*
 .idea/
 *.iml
 .vscode/
+# @AI-Begin k3mZ9 20260512 @@Qoder
+.claude/
+# @AI-End k3mZ9 20260512 @@Qoder
 # H2 database files
 data/
 *.mv.db

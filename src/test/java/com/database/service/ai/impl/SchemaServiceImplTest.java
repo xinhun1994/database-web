@@ -38,6 +38,12 @@ class SchemaServiceImplTest {
         ReflectionTestUtils.setField(schemaService, "schemaCacheEnabled", true);
         ReflectionTestUtils.setField(schemaService, "schemaCacheMaxSize", 50L);
         ReflectionTestUtils.setField(schemaService, "schemaCacheTtlSeconds", 300L);
+        // @AI-Begin c5H2n 20260512 @@Qoder
+        // 与 application 默认值一致；未注入时 int 默认为 0 会导致 buildSchemaPrompt 不遍历任何表
+        ReflectionTestUtils.setField(schemaService, "maxTables", 20);
+        ReflectionTestUtils.setField(schemaService, "maxColumnsPerTable", 30);
+        ReflectionTestUtils.setField(schemaService, "maxPromptLength", 8000);
+        // @AI-End c5H2n 20260512 @@Qoder
         schemaService.initCaches();
     }
     

@@ -3,6 +3,7 @@ package com.database.util;
 import com.database.dto.ConnectionDTO;
 import com.database.dto.ConnectionTestResult;
 import com.database.enums.DatabaseType;
+import com.database.kafka.KafkaClientPropertiesFactory;
 import com.database.service.SystemSettingsService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,8 +32,12 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.Properties;
 import javax.annotation.PostConstruct;
 import javax.annotation.PreDestroy;
+
+import org.apache.kafka.clients.admin.AdminClient;
+import org.apache.kafka.clients.admin.DescribeClusterOptions;
 
 @Component
 @Slf4j
@@ -970,7 +975,48 @@ public class ConnectionManager {
             log.debug("显式加载JDBC驱动失败（忽略，继续由DriverManager处理）: dbType={}, err={}", dbType, t.getMessage());
         }
     }
-    
+
+    // @AI-Begin m3q8w 20260512 @@Qoder
+    /**
+     * 构建 Kafka 客户端公共配置（Admin / Consumer / Producer 共用）。
+     */
+    public Properties buildBasePropertiesFromDto(ConnectionDTO dto, Integer saslUserIndex) {
+        return KafkaClientPropertiesFactory.buildClientProperties(dto, saslUserIndex);
+    }
+
+    /**
+     * 测试 Kafka 集群连通性（DescribeCluster）。
+     */
+    public ConnectionTestResult testKafkaConnection(ConnectionDTO dto) {
+        AdminClient admin = null;
+        try {
+            Properties props = KafkaClientPropertiesFactory.buildClientProperties(dto, null);
+            admin = AdminClient.create(props);
+            admin.describeCluster(new DescribeClusterOptions().timeoutMs(10000))
+                .clusterId()
+                .get(12, TimeUnit.SECONDS);
+            return ConnectionTestResult.success();
+        } catch (Exception e) {
+            log.error("Kafka 连接测试失败", e);
+            String errorMessage = e.getMessage();
+            if (errorMessage == null || errorMessage.trim().isEmpty()) {
+                errorMessage = "无法连接到 Kafka 集群: " + e.getClass().getSimpleName();
+            } else {
+                errorMessage = "无法连接到 Kafka 集群: " + errorMessage;
+            }
+            return ConnectionTestResult.error(errorMessage);
+        } finally {
+            if (admin != null) {
+                try {
+                    admin.close();
+                } catch (Exception closeEx) {
+                    log.debug("关闭 AdminClient 时异常（忽略）: {}", closeEx.getMessage());
+                }
+            }
+        }
+    }
+    // @AI-End m3q8w 20260512 @@Qoder
+
     /**
      * 初始化连接清理任务
      * 定期清理失效的连接，防止连接泄漏
