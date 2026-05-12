@@ -37,6 +37,9 @@ public class IndexController {
         "/batch-execution",
         "/ai-chat",
         "/redis",
+        // @AI-Begin k8mN2 20260512 @@Qoder
+        "/kafka",
+        // @AI-End p4qR7 20260512 @@Qoder
         "/settings",
         "/statistics-query"
     })
