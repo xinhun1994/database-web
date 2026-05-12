@@ -43,6 +43,8 @@ const Settings: React.FC = () => {
       form.setFieldsValue({
         sqlExecutionConnectionTimeout: executionTimeout === 0 ? 60000 : executionTimeout,
         sqlQueryConnectionTimeout: queryTimeout === 0 ? 60000 : queryTimeout,
+        kafkaLagWarningThreshold: settings.kafkaLagWarningThreshold ?? 1000,
+        kafkaLagCriticalThreshold: settings.kafkaLagCriticalThreshold ?? 10000,
       });
     } catch (error: any) {
       message.error('加载设置失败: ' + error.message);
@@ -58,6 +60,8 @@ const Settings: React.FC = () => {
       const settings: SystemSettingsDTO = {
         sqlExecutionConnectionTimeout: executionNeverTimeout ? 0 : values.sqlExecutionConnectionTimeout,
         sqlQueryConnectionTimeout: queryNeverTimeout ? 0 : values.sqlQueryConnectionTimeout,
+        kafkaLagWarningThreshold: values.kafkaLagWarningThreshold,
+        kafkaLagCriticalThreshold: values.kafkaLagCriticalThreshold,
       };
       setSaving(true);
       await api.put('/settings', settings);
@@ -184,6 +188,26 @@ const Settings: React.FC = () => {
               )}
             </Space>
           </Form.Item>
+
+          {/* @AI-Begin p2L8m 20260512 @@Qoder */}
+          <Divider orientation="left">Kafka 消费 Lag 阈值</Divider>
+          <Form.Item
+            label="告警阈值（含）"
+            name="kafkaLagWarningThreshold"
+            rules={[{ required: true, message: '请输入告警阈值' }, { type: 'number', min: 0 }]}
+            tooltip="Lag 小于等于该值时为 NORMAL"
+          >
+            <InputNumber style={{ width: '100%' }} min={0} step={100} addonAfter="条消息" />
+          </Form.Item>
+          <Form.Item
+            label="严重阈值（含）"
+            name="kafkaLagCriticalThreshold"
+            rules={[{ required: true, message: '请输入严重阈值' }, { type: 'number', min: 0 }]}
+            tooltip="Lag 大于告警阈值且小于等于该值时为 WARNING，大于该值为 CRITICAL"
+          >
+            <InputNumber style={{ width: '100%' }} min={0} step={1000} addonAfter="条消息" />
+          </Form.Item>
+          {/* @AI-End p2L8m 20260512 @@Qoder */}
 
           <Divider />
 

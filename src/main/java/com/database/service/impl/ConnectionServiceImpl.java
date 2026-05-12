@@ -4,6 +4,8 @@ import com.database.dto.ConnectionDTO;
 import com.database.dto.ConnectionTestResult;
 import com.database.enums.DatabaseType;
 import com.database.model.ConnectionConfig;
+import com.database.kafka.KafkaClientPropertiesFactory;
+import com.database.kafka.KafkaConnectionManager;
 import com.database.repository.ConnectionConfigRepository;
 import com.database.service.ConnectionService;
 import com.database.util.ConnectionManager;
@@ -25,6 +27,7 @@ public class ConnectionServiceImpl implements ConnectionService {
     
     private final ConnectionConfigRepository repository;
     private final ConnectionManager connectionManager;
+    private final KafkaConnectionManager kafkaConnectionManager;
     private final ObjectMapper objectMapper = new ObjectMapper();
     
     @Override
@@ -43,6 +46,7 @@ public class ConnectionServiceImpl implements ConnectionService {
         ConnectionConfig config = repository.findById(id)
                 .orElseThrow(() -> new RuntimeException("连接配置不存在"));
         convertDtoToEntity(dto, config);
+        kafkaConnectionManager.evict(id);
         return repository.save(config);
     }
     
@@ -51,6 +55,7 @@ public class ConnectionServiceImpl implements ConnectionService {
     public void delete(Long id) {
         repository.deleteById(id);
         connectionManager.closeConnection(id);
+        kafkaConnectionManager.evict(id);
     }
     
     @Override
@@ -70,6 +75,8 @@ public class ConnectionServiceImpl implements ConnectionService {
             DatabaseType dbType = DatabaseType.fromCode(dto.getDatabaseType());
             if (dbType == DatabaseType.REDIS) {
                 return connectionManager.testRedisConnection(dto);
+            } else if (dbType == DatabaseType.KAFKA) {
+                return connectionManager.testKafkaConnection(dto);
             } else {
                 return connectionManager.testJdbcConnection(dto, dbType);
             }
@@ -82,19 +89,28 @@ public class ConnectionServiceImpl implements ConnectionService {
             return ConnectionTestResult.error(errorMessage);
         }
     }
-    
+
     private void validateConnectionDTO(ConnectionDTO dto) {
         DatabaseType dbType = DatabaseType.fromCode(dto.getDatabaseType());
-        if (dbType != DatabaseType.REDIS) {
-            if (dto.getDatabase() == null || dto.getDatabase().trim().isEmpty()) {
-                throw new RuntimeException("数据库名不能为空");
+        if (dbType == DatabaseType.REDIS || dbType == DatabaseType.KAFKA) {
+            if (dto.getHost() == null || dto.getHost().trim().isEmpty()) {
+                throw new RuntimeException("主机地址不能为空");
             }
-            if (dto.getUsername() == null || dto.getUsername().trim().isEmpty()) {
-                throw new RuntimeException("用户名不能为空");
+            // @AI-Begin w3N9k 20260512 @@Qoder
+            if (dbType == DatabaseType.KAFKA) {
+                KafkaClientPropertiesFactory.validateKafkaDynamicParams(dto.getDynamicParams());
             }
-            if (dto.getPassword() == null || dto.getPassword().trim().isEmpty()) {
-                throw new RuntimeException("密码不能为空");
-            }
+            // @AI-End w3N9k 20260512 @@Qoder
+            return;
+        }
+        if (dto.getDatabase() == null || dto.getDatabase().trim().isEmpty()) {
+            throw new RuntimeException("数据库名不能为空");
+        }
+        if (dto.getUsername() == null || dto.getUsername().trim().isEmpty()) {
+            throw new RuntimeException("用户名不能为空");
+        }
+        if (dto.getPassword() == null || dto.getPassword().trim().isEmpty()) {
+            throw new RuntimeException("密码不能为空");
         }
     }
     
@@ -102,7 +118,13 @@ public class ConnectionServiceImpl implements ConnectionService {
         config.setName(dto.getName());
         config.setDatabaseType(dto.getDatabaseType());
         config.setHost(dto.getHost());
-        config.setPort(dto.getPort());
+        DatabaseType dbType = DatabaseType.fromCode(dto.getDatabaseType());
+        if (dbType == DatabaseType.KAFKA) {
+            int port = dto.getPort() != null ? dto.getPort() : 9092;
+            config.setPort(port);
+        } else {
+            config.setPort(dto.getPort());
+        }
         config.setDatabase(dto.getDatabase() != null ? dto.getDatabase() : "");
         config.setUsername(dto.getUsername() != null ? dto.getUsername() : "");
         config.setPassword(dto.getPassword() != null ? dto.getPassword() : "");
@@ -125,6 +147,7 @@ public class ConnectionServiceImpl implements ConnectionService {
     /**
      * 将实体转换为DTO（用于查询时）
      */
+    @Override
     public ConnectionDTO convertEntityToDto(ConnectionConfig config) {
         ConnectionDTO dto = new ConnectionDTO();
         dto.setId(config.getId());

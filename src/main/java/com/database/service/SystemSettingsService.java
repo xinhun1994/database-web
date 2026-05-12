@@ -22,5 +22,11 @@ public interface SystemSettingsService {
      * 获取SQL查询连接超时时间（毫秒）
      */
     Long getSqlQueryConnectionTimeout();
+
+    // @AI-Begin b2N7k 20260512 @@Qoder
+    long getKafkaLagWarningThreshold();
+
+    long getKafkaLagCriticalThreshold();
+    // @AI-End b2N7k 20260512 @@Qoder
 }
 

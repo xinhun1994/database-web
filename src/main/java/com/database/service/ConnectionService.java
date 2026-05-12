@@ -18,5 +18,10 @@ public interface ConnectionService {
     List<ConnectionConfig> findAll();
     
     ConnectionTestResult testConnection(ConnectionDTO dto);
+
+    /**
+     * 将持久化实体转为 DTO（含 dynamicParams 解析）
+     */
+    ConnectionDTO convertEntityToDto(ConnectionConfig config);
 }
 

@@ -32,7 +32,7 @@ const ConnectionManager: React.FC = () => {
   const [modalVisible, setModalVisible] = useState(false);
   const [editingId, setEditingId] = useState<number | undefined>();
   const [form] = Form.useForm();
-  const [databaseType, setDatabaseType] = useState<'oracle' | 'mysql' | 'dm' | 'gaussdb' | 'redis' | undefined>();
+  const [databaseType, setDatabaseType] = useState<'oracle' | 'mysql' | 'dm' | 'gaussdb' | 'redis' | 'kafka' | undefined>();
   const [redisClusterMode, setRedisClusterMode] = useState<boolean>(false);
 
   // 分组管理相关状态
@@ -187,7 +187,7 @@ const ConnectionManager: React.FC = () => {
     setModalVisible(true);
   };
 
-  const handleDatabaseTypeChange = (value: 'oracle' | 'mysql' | 'dm' | 'gaussdb' | 'redis') => {
+  const handleDatabaseTypeChange = (value: 'oracle' | 'mysql' | 'dm' | 'gaussdb' | 'redis' | 'kafka') => {
     setDatabaseType(value);
     setRedisClusterMode(false);
     // 切换数据库类型时，重置相关字段
@@ -201,6 +201,17 @@ const ConnectionManager: React.FC = () => {
         redisClusterNodes: undefined,
         host: undefined,
         port: undefined,
+      });
+    } else if (value === 'kafka') {
+      form.setFieldsValue({
+        autoCommit: true,
+        redisClusterMode: false,
+        redisClusterNodes: undefined,
+        database: '',
+        username: '',
+        password: '',
+        schema: undefined,
+        port: form.getFieldValue('port') || 9092,
       });
     } else {
       form.setFieldsValue({
@@ -263,6 +274,7 @@ const ConnectionManager: React.FC = () => {
           dm: '达梦 (DM)',
           gaussdb: 'GaussDB（华为高斯）',
           redis: 'Redis',
+          kafka: 'Kafka',
         };
         const dbTypeName = dbTypeMap[record.databaseType] || record.databaseType;
         
@@ -371,6 +383,14 @@ const ConnectionManager: React.FC = () => {
         // 移除临时字段
         delete values.redisClusterMode;
         delete values.redisClusterNodes;
+      }
+
+      if (values.databaseType === 'kafka') {
+        values.database = values.database || '';
+        values.username = values.username || '';
+        values.password = values.password || '';
+        values.schema = undefined;
+        values.autoCommit = undefined;
       }
       
       // 处理动态参数：将数组格式转换为对象格式
@@ -903,6 +923,7 @@ const ConnectionManager: React.FC = () => {
               <Select.Option value="dm">达梦 (DM)</Select.Option>
                 <Select.Option value="gaussdb">GaussDB (华为高斯)</Select.Option>
               <Select.Option value="redis">Redis</Select.Option>
+              <Select.Option value="kafka">Kafka</Select.Option>
             </Select>
           </Form.Item>
           <Form.Item
@@ -916,6 +937,9 @@ const ConnectionManager: React.FC = () => {
                     return Promise.resolve();
                   }
                   if (!value || value.trim() === '') {
+                    if (databaseType === 'kafka') {
+                      return Promise.reject(new Error('请输入 Broker 地址（可多 host:port 逗号分隔）'));
+                    }
                     return Promise.reject(new Error('请输入主机地址'));
                   }
                   return Promise.resolve();
@@ -928,6 +952,8 @@ const ConnectionManager: React.FC = () => {
               placeholder={
                 databaseType === 'gaussdb'
                   ? '例如: 3.151.15.139:8000,3.151.15.17:8000'
+                  : databaseType === 'kafka'
+                  ? '例如: broker1:9092,broker2:9092 或 localhost'
                   : '例如: localhost 或 192.168.1.100'
               }
             />
@@ -938,8 +964,10 @@ const ConnectionManager: React.FC = () => {
             rules={[
               {
                 validator: (_: any, value: number) => {
-                  // 如果是Redis集群模式，port不是必填
                   if (databaseType === 'redis' && redisClusterMode) {
+                    return Promise.resolve();
+                  }
+                  if (databaseType === 'kafka') {
                     return Promise.resolve();
                   }
                   if (!value) {
@@ -960,11 +988,12 @@ const ConnectionManager: React.FC = () => {
                 databaseType === 'mysql' ? '3306' :
                 databaseType === 'dm' ? '5236' :
                 databaseType === 'gaussdb' ? '8000' :
-                databaseType === 'redis' ? '6379' : '请输入端口'
+                databaseType === 'redis' ? '6379' :
+                databaseType === 'kafka' ? '9092' : '请输入端口'
               }
             />
           </Form.Item>
-          {databaseType !== 'redis' && (
+          {databaseType !== 'redis' && databaseType !== 'kafka' && (
             <>
               <Form.Item
                 name="database"
@@ -992,9 +1021,9 @@ const ConnectionManager: React.FC = () => {
           <Form.Item
             name="password"
             label="密码"
-            rules={databaseType === 'redis' ? [] : [{ required: true, message: '请输入密码' }]}
+            rules={databaseType === 'redis' || databaseType === 'kafka' ? [] : [{ required: true, message: '请输入密码' }]}
           >
-            <Input.Password placeholder={databaseType === 'redis' ? '密码（可选）' : '请输入密码'} />
+            <Input.Password placeholder={databaseType === 'redis' || databaseType === 'kafka' ? '密码（可选）' : '请输入密码'} />
           </Form.Item>
           {databaseType === 'redis' && (
             <>
@@ -1068,7 +1097,7 @@ const ConnectionManager: React.FC = () => {
               <Input placeholder={databaseType === 'gaussdb' ? '例如: fdmp_sc' : '例如: SCOTT'} />
             </Form.Item>
           )}
-          {databaseType !== 'redis' && (
+          {databaseType !== 'redis' && databaseType !== 'kafka' && (
             <Form.Item
               name="autoCommit"
               label="自动提交"

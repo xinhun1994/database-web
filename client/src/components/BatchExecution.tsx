@@ -299,10 +299,12 @@ const BatchExecution: React.FC = () => {
     const loadConnections = async () => {
       try {
         const result = await api.get('/connection');
-        // 排除Redis类型的连接
+        // @AI-Begin k5J9m 20260512 @@Qoder
+        // 排除 Redis / Kafka（批量 SQL 仅支持 JDBC 库）
         const filteredConnections = (result.data || []).filter(
-          (conn: ConnectionConfig) => conn.databaseType !== 'redis'
+          (conn: ConnectionConfig) => conn.databaseType !== 'redis' && conn.databaseType !== 'kafka'
         );
+        // @AI-End k5J9m 20260512 @@Qoder
         setConnections(filteredConnections);
       } catch (error: any) {
         message.error('加载连接列表失败: ' + (error.message || '未知错误'));
