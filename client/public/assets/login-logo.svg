@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 72 72" fill="none">
+  <rect width="72" height="72" rx="18" fill="#1677ff"/>
+  <rect x="8" y="8" width="56" height="56" rx="14" fill="#ffffff" fill-opacity="0.12"/>
+  <!-- database cylinder -->
+  <ellipse cx="36" cy="24" rx="18" ry="6" fill="#ffffff"/>
+  <path d="M18 24v20c0 3.3 8.1 6 18 6s18-2.7 18-6V24" stroke="#ffffff" stroke-width="2.5" fill="none"/>
+  <ellipse cx="36" cy="44" rx="18" ry="6" fill="#ffffff" fill-opacity="0.85"/>
+  <!-- connection arc -->
+  <path d="M48 30c8 4 12 10 12 16" stroke="#91caff" stroke-width="2" stroke-linecap="round" fill="none"/>
+  <circle cx="60" cy="48" r="4" fill="#91caff"/>
+</svg>
