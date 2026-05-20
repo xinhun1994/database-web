@@ -388,24 +388,6 @@ public class BatchExecutionController {
     }
     
     /**
-     * 执行出错时用户决策：继续或停止（仅边解析边执行且 promptOnError 时有效）
-     */
-    @PostMapping("/error-decision/{taskId}")
-    @RequireRole({"ADMIN", "EXECUTE"})
-    public Result<Void> submitErrorDecision(
-            @PathVariable String taskId,
-            @RequestBody ErrorDecisionRequest request) {
-        try {
-            batchExecutionServiceImpl.submitErrorDecision(taskId, 
-                Boolean.TRUE.equals(request.getContinue()));
-            return Result.success(null);
-        } catch (Exception e) {
-            log.error("提交错误决策失败: taskId={}", taskId, e);
-            return Result.error("操作失败: " + e.getMessage());
-        }
-    }
-    
-    /**
      * 中断执行
      */
     @PostMapping("/cancel/{taskId}")
@@ -655,16 +637,6 @@ public class BatchExecutionController {
         
         public String getTaskId() { return taskId; }
         public void setTaskId(String taskId) { this.taskId = taskId; }
-    }
-    
-    /**
-     * 错误决策请求（继续/停止）
-     */
-    public static class ErrorDecisionRequest {
-        private Boolean continue_;  // continue 为 Java 关键字，用 continue_ 或 getContinue()
-        
-        public Boolean getContinue() { return continue_; }
-        public void setContinue(Boolean c) { this.continue_ = c; }
     }
     
     /**
