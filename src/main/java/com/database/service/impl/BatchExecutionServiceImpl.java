@@ -1112,7 +1112,6 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         ExecutionTask task = new ExecutionTask(taskId, executionItems, taskConnectionIds);
         task.setStreamingWorks(streamingWorks);
         task.setContinueOnError(Boolean.TRUE.equals(request.getContinueOnError()));
-        task.setPromptOnError(Boolean.TRUE.equals(request.getPromptOnError()) && !streamingWorks.isEmpty());
         task.setThreadCount(request.getThreadCount() != null ? request.getThreadCount() : 1);
         taskStorage.put(taskId, task);
         
@@ -1140,18 +1139,6 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             task.cancel();
             log.info("取消执行任务: taskId={}", taskId);
         }
-    }
-    
-    /**
-     * 提交用户对执行错误的决策（继续或停止）
-     */
-    public void submitErrorDecision(String taskId, boolean continueExecution) {
-        ExecutionTask task = taskStorage.get(taskId);
-        if (task == null) {
-            throw new RuntimeException("任务不存在: " + taskId);
-        }
-        task.submitErrorDecision(continueExecution);
-        log.info("用户错误决策: taskId={}, continue={}", taskId, continueExecution);
     }
     
     @Override
@@ -1599,11 +1586,6 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
                     CompletableFuture<Void> pf = CompletableFuture.runAsync(() -> {
                         // 流式并发：1个解析线程 + N个消费者并行执行（每个消费者独立连接）
                         // 注意：并发执行会改变“严格顺序执行”的语义；默认每条SQL独立提交，以最大化吞吐并降低锁持有时间。
-                        // promptOnError（等待用户决策）在并发模式下不支持，避免多个线程同时阻塞等待造成死锁/挂起。
-                        if (task.getPromptOnError()) {
-                            log.warn("并发流式执行不支持 promptOnError，将按 continueOnError 策略处理: taskId={}, connectionId={}",
-                                task.getTaskId(), connectionId);
-                        }
                         try {
                             executeStreamingFileInParallel(task, streamingWork, config, dbType, threadCount);
                         } catch (Exception e) {
@@ -2007,7 +1989,7 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
      * 语义与约束：
      * - 并发执行将不保证 SQL 的严格顺序；若脚本存在强顺序依赖（如先建表后插入），请使用顺序模式或预解析分区模式。
      * - 默认使用 autoCommit=true，让每条 SQL 独立提交（提升吞吐、减少锁/事务持有时间）。
-     * - promptOnError 在并发模式下不支持；出错时按 continueOnError 决定是否取消任务。
+     * - 出错时按 continueOnError 决定是否取消任务。
      */
     private void executeStreamingFileInParallel(ExecutionTask task,
                                                StreamingFileWork work,
@@ -2519,7 +2501,7 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
      * 执行状态
      */
     public enum ExecutionStatus {
-        PENDING, RUNNING, SUCCESS, FAILED, CANCELLED, COMPLETED, EXECUTED_ROLLED_BACK, AWAITING_DECISION
+        PENDING, RUNNING, SUCCESS, FAILED, CANCELLED, COMPLETED, EXECUTED_ROLLED_BACK
     }
     
     /**
@@ -2603,15 +2585,10 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         private final AtomicInteger failedCount = new AtomicInteger(0);
         private final AtomicBoolean cancelled = new AtomicBoolean(false);
         private final AtomicBoolean continueOnError = new AtomicBoolean(false);
-        private final AtomicBoolean promptOnError = new AtomicBoolean(false);
-        private final Object errorDecisionLock = new Object();
-        private volatile boolean errorDecisionContinue = false;
-        private volatile boolean errorDecisionReceived = false;
         private int threadCount = 1; // 并发执行线程数
         
         private ExecutionStatus status = ExecutionStatus.PENDING;
         private String errorMessage;
-        private BatchExecutionResponse.PendingErrorDecision pendingErrorDecision;
         
         public ExecutionTask(String taskId, List<ScriptExecutionItem> executionItems, 
                            List<Long> connectionIds) {
@@ -2638,35 +2615,6 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         
         public List<StreamingFileWork> getStreamingWorks() {
             return streamingWorks;
-        }
-        
-        public void setPromptOnError(boolean v) { promptOnError.set(v); }
-        public boolean getPromptOnError() { return promptOnError.get(); }
-        
-        /** 出错时暂停，等待用户决策。返回 true=继续执行，false=停止 */
-        public boolean waitForErrorDecision(BatchExecutionResponse.PendingErrorDecision info) throws InterruptedException {
-            pendingErrorDecision = info;
-            status = ExecutionStatus.AWAITING_DECISION;
-            synchronized (errorDecisionLock) {
-                errorDecisionReceived = false;
-                while (!errorDecisionReceived) {
-                    errorDecisionLock.wait();
-                }
-            }
-            return errorDecisionContinue;
-        }
-        
-        public void submitErrorDecision(boolean continueExec) {
-            synchronized (errorDecisionLock) {
-                errorDecisionContinue = continueExec;
-                errorDecisionReceived = true;
-                pendingErrorDecision = null;
-                errorDecisionLock.notifyAll();
-            }
-        }
-        
-        public BatchExecutionResponse.PendingErrorDecision getPendingErrorDecision() {
-            return pendingErrorDecision;
         }
         
         public void cancel() {
@@ -2698,7 +2646,6 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
                 (executedCount.get() * 100 / totalScripts);
             response.setProgress(progress);
             response.setErrorMessage(errorMessage);
-            response.setPendingErrorDecision(pendingErrorDecision);
             
             // 转换执行结果
             List<BatchExecutionResponse.ScriptExecutionResult> results = new ArrayList<>();
