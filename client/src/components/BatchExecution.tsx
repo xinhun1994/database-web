@@ -279,7 +279,7 @@ const BatchExecution: React.FC = () => {
   const historyRecordsRef = useRef(historyRecords);
   const notifiedTerminalTasksRef = useRef<Set<string>>(new Set());
 
-  const RUNNING_STATUSES = ['RUNNING', 'AWAITING_DECISION'];
+  const RUNNING_STATUSES = ['RUNNING'];
   const TERMINAL_STATUSES = ['COMPLETED', 'FAILED', 'CANCELLED'];
 
   useEffect(() => {
@@ -337,16 +337,6 @@ const BatchExecution: React.FC = () => {
   // 并发执行线程数（仅在不解析SQL模式下有效）
   const [threadCount, setThreadCount] = useState<number>(1);
   
-  // 执行出错时等待用户决策的弹窗（仅开关关闭的边解析边执行模式）
-  const [errorDecisionModalVisible, setErrorDecisionModalVisible] = useState(false);
-  const [pendingErrorDecision, setPendingErrorDecision] = useState<{
-    fileName?: string;
-    scriptIndex?: number;
-    sql?: string;
-    errorMessage?: string;
-  } | null>(null);
-  const errorDecisionSubmittingRef = useRef(false);
-
   // 加载连接列表
   useEffect(() => {
     const loadConnections = async () => {
@@ -450,15 +440,6 @@ const BatchExecution: React.FC = () => {
             return newMap;
           });
 
-          if (
-            data.status === 'AWAITING_DECISION' &&
-            data.pendingErrorDecision &&
-            !errorDecisionSubmittingRef.current
-          ) {
-            setPendingErrorDecision(data.pendingErrorDecision);
-            setErrorDecisionModalVisible(true);
-          }
-
           if (TERMINAL_STATUSES.includes(data.status) && !notifiedTerminalTasksRef.current.has(taskId)) {
             notifiedTerminalTasksRef.current.add(taskId);
             localStorage.removeItem(BATCH_EXEC_STORAGE_KEY);
@@ -498,7 +479,7 @@ const BatchExecution: React.FC = () => {
     if (!activeTaskId) {
       // 如果没有选中的任务，优先显示运行中的任务
       const running = Array.from(executionStatuses.entries()).find(
-        ([, status]) => status.status === 'RUNNING' || status.status === 'AWAITING_DECISION'
+        ([, status]) => status.status === 'RUNNING'
       );
       if (running) {
         return running[1];
@@ -1372,7 +1353,6 @@ const BatchExecution: React.FC = () => {
           scriptFiles.flatMap(f => f.connectionIds || [])
         )),
         continueOnError: false,
-        promptOnError: !parseSqlOnUpload, // 开关关闭时，出错提示用户选择是否继续
         threadCount: parseSqlOnUpload ? 1 : threadCount, // 仅在不解析SQL模式下启用并发
       };
 
@@ -1460,22 +1440,6 @@ const BatchExecution: React.FC = () => {
       message.success('已发送中断请求');
     } catch (error: any) {
       message.error('中断执行失败: ' + (error.message || '未知错误'));
-    }
-  };
-
-  // 执行出错时用户决策：继续或停止
-  const handleErrorDecision = async (continueExec: boolean) => {
-    if (!activeTaskId || errorDecisionSubmittingRef.current) return;
-    errorDecisionSubmittingRef.current = true;
-    setErrorDecisionModalVisible(false);
-    setPendingErrorDecision(null);
-    try {
-      await api.post(`/batch-execution/error-decision/${activeTaskId}`, { continue: continueExec });
-      message.info(continueExec ? '已继续执行' : '已停止执行');
-    } catch (error: any) {
-      message.error('操作失败: ' + (error.message || '未知错误'));
-    } finally {
-      errorDecisionSubmittingRef.current = false;
     }
   };
 
@@ -2219,14 +2183,12 @@ const BatchExecution: React.FC = () => {
           COMPLETED: 'success',
           FAILED: 'error',
           CANCELLED: 'warning',
-          AWAITING_DECISION: 'warning',
         };
         const textMap: Record<string, string> = {
           RUNNING: '运行中',
           COMPLETED: '已完成',
           FAILED: '失败',
           CANCELLED: '已取消',
-          AWAITING_DECISION: '等待决策',
         };
         return <Tag color={colorMap[status] || 'default'}>{textMap[status] || status}</Tag>;
       },
@@ -2307,7 +2269,7 @@ const BatchExecution: React.FC = () => {
       fixed: 'right' as const,
       render: (_: any, record: BatchExecutionRecord) => (
         <Space>
-          {(record.status === 'RUNNING' || record.status === 'AWAITING_DECISION') && (
+          {record.status === 'RUNNING' && (
             <Popconfirm
               title="确定要中断执行吗？"
               onConfirm={() => handleCancelExecution(record.taskId)}
@@ -2538,7 +2500,6 @@ const BatchExecution: React.FC = () => {
                     style={{ width: '100%' }}
                   >
                     <Select.Option value="RUNNING">运行中</Select.Option>
-                    <Select.Option value="AWAITING_DECISION">等待决策</Select.Option>
                     <Select.Option value="COMPLETED">已完成</Select.Option>
                     <Select.Option value="FAILED">失败</Select.Option>
                     <Select.Option value="CANCELLED">已取消</Select.Option>
@@ -2697,50 +2658,6 @@ const BatchExecution: React.FC = () => {
         />
         {uploadProgress.size === 0 && (
           <Empty description="暂无上传任务" />
-        )}
-      </Modal>
-
-      {/* SQL执行出错 - 是否继续执行（仅边解析边执行模式） */}
-      <Modal
-        title="SQL执行出错"
-        open={errorDecisionModalVisible}
-        onCancel={() => {}}
-        footer={[
-          <Button
-            key="continue"
-            type="primary"
-            onClick={() => handleErrorDecision(true)}
-          >
-            继续执行
-          </Button>,
-          <Button
-            key="stop"
-            danger
-            onClick={() => handleErrorDecision(false)}
-          >
-            停止执行
-          </Button>,
-        ]}
-        width={600}
-        maskClosable={false}
-        closable={false}
-      >
-        {pendingErrorDecision && (
-          <Space direction="vertical" style={{ width: '100%' }} size="middle">
-            <Typography.Text type="danger">
-              执行出错，是否继续执行后续SQL？
-            </Typography.Text>
-            <Descriptions column={1} size="small" bordered>
-              <Descriptions.Item label="文件">{pendingErrorDecision.fileName}</Descriptions.Item>
-              <Descriptions.Item label="语句索引">{pendingErrorDecision.scriptIndex}</Descriptions.Item>
-              <Descriptions.Item label="错误信息">{pendingErrorDecision.errorMessage}</Descriptions.Item>
-              <Descriptions.Item label="SQL">
-                <pre style={{ margin: 0, whiteSpace: 'pre-wrap', maxHeight: 120, overflow: 'auto' }}>
-                  {pendingErrorDecision.sql || '-'}
-                </pre>
-              </Descriptions.Item>
-            </Descriptions>
-          </Space>
         )}
       </Modal>
 
