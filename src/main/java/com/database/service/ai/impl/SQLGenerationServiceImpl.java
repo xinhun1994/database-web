@@ -6,13 +6,14 @@ import com.database.exception.AiServiceException;
 import com.database.model.ConnectionConfig;
 import com.database.repository.ConnectionConfigRepository;
 import com.database.service.ai.LLMProvider;
+import com.database.service.ai.LLMProviderResolver;
 import com.database.service.ai.SQLGenerationService;
 import com.database.service.ai.SchemaService;
+import com.database.service.ai.AIResponseCacheService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
@@ -25,12 +26,10 @@ import java.util.*;
 @Slf4j
 public class SQLGenerationServiceImpl implements SQLGenerationService {
 
-    private final List<LLMProvider> llmProviders;
+    private final LLMProviderResolver llmProviderResolver;
     private final SchemaService schemaService;
     private final ConnectionConfigRepository connectionConfigRepository;
-
-    @Value("${ai.default-provider:doubao}")
-    private String defaultProvider;
+    private final AIResponseCacheService aiResponseCacheService;
 
     @Override
     public SQLGenerationResponse generateSQL(SQLGenerationRequest request) {
@@ -41,12 +40,18 @@ public class SQLGenerationServiceImpl implements SQLGenerationService {
             throw AiServiceException.badRequest("需求描述不能为空");
         }
 
+        Optional<SQLGenerationResponse> cached = aiResponseCacheService.get(
+                "SQL_GENERATION", request, SQLGenerationResponse.class);
+        if (cached.isPresent()) {
+            return cached.get();
+        }
+
         long connectionId = request.getConnectionId();
         ConnectionConfig config = connectionConfigRepository.findById(connectionId)
                 .orElseThrow(() -> AiServiceException.notFound("连接配置不存在"));
         DatabaseType dbType = DatabaseType.fromCode(config.getDatabaseType());
 
-        LLMProvider provider = getLLMProvider();
+        LLMProvider provider = llmProviderResolver.getAvailableProvider();
         if (provider == null) {
             throw AiServiceException.providerUnavailable("未找到可用的LLM Provider");
         }
@@ -67,7 +72,9 @@ public class SQLGenerationServiceImpl implements SQLGenerationService {
         ));
 
         LLMResponse response = provider.chat(llmRequest);
-        return parseResponse(response != null ? response.getContent() : null);
+        SQLGenerationResponse parsed = parseResponse(response != null ? response.getContent() : null);
+        aiResponseCacheService.put("SQL_GENERATION", request, parsed);
+        return parsed;
     }
 
     private String buildPrompt(SQLGenerationRequest request, DatabaseType dbType, String schemaPrompt, String defaultSchema) {
@@ -205,17 +212,6 @@ public class SQLGenerationServiceImpl implements SQLGenerationService {
             return primaryList;
         }
         return fallback != null ? fallback : Collections.emptyList();
-    }
-
-    private LLMProvider getLLMProvider() {
-        return llmProviders.stream()
-                .filter(provider -> provider.getName().equalsIgnoreCase(defaultProvider))
-                .filter(LLMProvider::isAvailable)
-                .findFirst()
-                .orElseGet(() -> llmProviders.stream()
-                        .filter(LLMProvider::isAvailable)
-                        .findFirst()
-                        .orElse(null));
     }
 }
 

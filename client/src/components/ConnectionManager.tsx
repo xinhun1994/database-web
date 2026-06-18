@@ -606,7 +606,7 @@ const ConnectionManager: React.FC = () => {
         await api.put(`/connection-group/${editingGroupId}`, values);
         message.success('更新成功');
       } else {
-        await api.post('/connection-group/groups', values);
+        await api.post('/connection-group', values);
         message.success('创建成功');
       }
       setGroupModalVisible(false);

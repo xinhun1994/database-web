@@ -39,7 +39,7 @@ public class EncryptedPayloadFilter extends org.springframework.web.filter.OnceP
             Pattern.compile("^/api/connection(/test)?$"),
             Pattern.compile("^/api/connection/\\d+$"),
             Pattern.compile("^/api/query/(execute|update|export|update-record)$"),
-            Pattern.compile("^/api/ai/sql/(audit|optimize|generate|autocomplete)$"),
+            Pattern.compile("^/api/ai/sql/(audit|optimize|generate|autocomplete|error-fix)$"),
             Pattern.compile("^/api/ai/query/analyze$"),
             Pattern.compile("^/api/ai/chat"),
             Pattern.compile("^/api/ai/database/insights"),

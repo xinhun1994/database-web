@@ -1,13 +1,14 @@
 package com.database.service.ai.impl;
 
 import com.database.dto.ai.*;
+import com.database.config.AIConfig;
 import com.database.service.ai.DatabaseInsightsService;
 import com.database.service.ai.LLMProvider;
+import com.database.service.ai.LLMProviderResolver;
 import com.database.service.ai.SchemaService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
@@ -22,10 +23,8 @@ import java.util.function.Consumer;
 public class DatabaseInsightsServiceImpl implements DatabaseInsightsService {
     
     private final SchemaService schemaService;
-    private final List<LLMProvider> llmProviders;
-    
-    @Value("${ai.default-provider:doubao}")
-    private String defaultProvider;
+    private final LLMProviderResolver llmProviderResolver;
+    private final AIConfig aiConfig;
     
     @Override
     public DatabaseInsightsResponse generateInsights(DatabaseInsightsRequest request) {
@@ -50,14 +49,20 @@ public class DatabaseInsightsServiceImpl implements DatabaseInsightsService {
     
     private Map<String, List<Map<String, Object>>> loadTableStructures(DatabaseInsightsRequest request, List<Map<String, Object>> tables) {
         Map<String, List<Map<String, Object>>> tableColumns = new HashMap<>();
+        int maxTables = Math.max(1, aiConfig.getInsightsMaxTablesWithoutSelection());
+        boolean hasTargetTables = request.getTargetTables() != null && !request.getTargetTables().isEmpty();
+        int processed = 0;
+
         for (Map<String, Object> table : tables) {
             String tableName = (String) table.get("tableName");
             if (StringUtils.isBlank(tableName)) {
                 continue;
             }
-            if (request.getTargetTables() != null && !request.getTargetTables().isEmpty()
-                    && !request.getTargetTables().contains(tableName)) {
+            if (hasTargetTables && !request.getTargetTables().contains(tableName)) {
                 continue;
+            }
+            if (!hasTargetTables && processed >= maxTables) {
+                break;
             }
             try {
                 Map<String, Object> structure = schemaService.getTableStructure(request.getConnectionId(), tableName);
@@ -68,6 +73,7 @@ public class DatabaseInsightsServiceImpl implements DatabaseInsightsService {
                 List<Map<String, Object>> columns = (List<Map<String, Object>>) structure.get("columns");
                 if (columns != null) {
                     tableColumns.put(tableName, columns);
+                    processed++;
                 }
             } catch (Exception e) {
                 log.warn("获取表结构失败: {}", e.getMessage());
@@ -245,7 +251,7 @@ public class DatabaseInsightsServiceImpl implements DatabaseInsightsService {
             DatabaseInsightsResponse.DataQualityReport dataQualityReport
     ) {
         try {
-            LLMProvider provider = getLLMProvider();
+            LLMProvider provider = llmProviderResolver.getAvailableProvider();
             if (provider == null) {
                 return Collections.emptyList();
             }
@@ -377,7 +383,7 @@ public class DatabaseInsightsServiceImpl implements DatabaseInsightsService {
             Consumer<List<String>> onComplete,
             Consumer<Exception> onError) {
         try {
-            LLMProvider provider = getLLMProvider();
+            LLMProvider provider = llmProviderResolver.getAvailableProvider();
             if (provider == null) {
                 onComplete.accept(Collections.emptyList());
                 return;
@@ -438,14 +444,6 @@ public class DatabaseInsightsServiceImpl implements DatabaseInsightsService {
             log.warn("AI洞察生成失败: {}", e.getMessage());
             onComplete.accept(Collections.emptyList());
         }
-    }
-    
-    private LLMProvider getLLMProvider() {
-        return llmProviders.stream()
-                .filter(provider -> provider.getName().equalsIgnoreCase(defaultProvider))
-                .filter(LLMProvider::isAvailable)
-                .findFirst()
-                .orElse(null);
     }
 }
 

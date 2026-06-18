@@ -1,5 +1,7 @@
 package com.database.controller;
 
+import com.database.annotation.AIEndpoint;
+import com.database.annotation.RequireRole;
 import com.database.common.Result;
 import com.database.config.AIConfig;
 import com.database.dto.ai.SQLOptimizationRequest;
@@ -18,15 +20,14 @@ import javax.validation.Valid;
 @RequestMapping("/api/ai/sql")
 @RequiredArgsConstructor
 @Slf4j
+@RequireRole({"ADMIN", "EXECUTE"})
 public class SQLOptimizationController {
     
     private final SQLOptimizationService sqlOptimizationService;
     private final AIConfig aiConfig;
     
-    /**
-     * SQL优化建议
-     */
     @PostMapping("/optimize")
+    @AIEndpoint("SQL_OPTIMIZATION")
     public Result<SQLOptimizationResponse> optimizeSQL(@Valid @RequestBody SQLOptimizationRequest request) {
         if (!aiConfig.isSqlOptimizationEnabled()) {
             log.warn("SQL优化功能已禁用，拒绝请求");

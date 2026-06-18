@@ -130,19 +130,19 @@ package.bat
 mvn clean package -DskipTests
 ```
 
-打包完成后，可执行JAR文件位于：`target/database-web-1.0.2.jar`
+打包完成后，可执行JAR文件位于：`target/database-web-1.0.5.jar`
 
 **运行JAR文件**
 
 ```bash
 # 直接运行
-java -jar target/database-web-1.0.2.jar
+java -jar target/database-web-1.0.5.jar
 
 # 指定端口运行
-java -jar target/database-web-1.0.2.jar --server.port=8080
+java -jar target/database-web-1.0.5.jar --server.port=8080
 
 # 指定配置文件运行
-java -jar target/database-web-1.0.2.jar --spring.config.location=application.yml
+java -jar target/database-web-1.0.5.jar --spring.config.location=application.yml
 ```
 
 项目启动后，访问地址：
@@ -410,7 +410,7 @@ AI 功能详细设计可参考 `doc/AI功能设计文档.md`，核心能力包�
 
 3. **运行应用**
    ```bash
-   java -jar target/database-web-1.0.2.jar
+   java -jar target/database-web-1.0.5.jar
    ```
 
 4. **使用systemd管理（Linux）**
@@ -424,7 +424,7 @@ AI 功能详细设计可参考 `doc/AI功能设计文档.md`，核心能力包�
    Type=simple
    User=your-user
    WorkingDirectory=/path/to/database-web
-   ExecStart=/usr/bin/java -jar /path/to/database-web/target/database-web-1.0.2.jar
+   ExecStart=/usr/bin/java -jar /path/to/database-web/target/database-web-1.0.5.jar
    Restart=always
 
    [Install]

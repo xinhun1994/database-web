@@ -1,5 +1,7 @@
 package com.database.controller;
 
+import com.database.annotation.AIEndpoint;
+import com.database.annotation.RequireRole;
 import com.database.common.Result;
 import com.database.config.AIConfig;
 import com.database.dto.ai.ChatRequest;
@@ -29,6 +31,7 @@ import com.database.dto.ai.ChatPollResponse;
 @RequestMapping("/api/ai")
 @RequiredArgsConstructor
 @Slf4j
+@RequireRole({"ADMIN", "EXECUTE", "QUERY"})
 public class ChatController {
     
     private final ChatService chatService;
@@ -51,6 +54,7 @@ public class ChatController {
      * 内部使用流式处理收集数据后返回，避免大数据响应时的超时问题
      */
     @PostMapping("/chat")
+    @AIEndpoint("CHAT")
     public Result<ChatResponse> chat(@Valid @RequestBody ChatRequest request, HttpServletRequest httpRequest) {
         if (!aiConfig.isChatEnabled()) {
             log.warn("AI对话功能已禁用，拒绝请求");
@@ -134,6 +138,7 @@ public class ChatController {
      * 使用Server-Sent Events (SSE)实时推送AI响应
      */
     @PostMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @AIEndpoint("CHAT")
     public SseEmitter chatStream(@Valid @RequestBody ChatRequest request, HttpServletRequest httpRequest) {
         if (!aiConfig.isChatEnabled()) {
             log.warn("AI对话功能已禁用，拒绝流式请求");
@@ -266,6 +271,7 @@ public class ChatController {
      * 返回任务ID，前端使用此ID进行轮询
      */
     @PostMapping("/chat/poll/start")
+    @AIEndpoint("CHAT")
     public Result<Map<String, String>> startChatPoll(@Valid @RequestBody ChatRequest request, HttpServletRequest httpRequest) {
         if (!aiConfig.isChatEnabled()) {
             log.warn("AI对话功能已禁用，拒绝请求");

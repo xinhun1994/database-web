@@ -1,5 +1,7 @@
 package com.database.controller;
 
+import com.database.annotation.AIEndpoint;
+import com.database.annotation.RequireRole;
 import com.database.common.Result;
 import com.database.config.AIConfig;
 import com.database.dto.ai.SQLErrorFixRequest;
@@ -18,19 +20,18 @@ import javax.validation.Valid;
 @RequestMapping("/api/ai/sql")
 @RequiredArgsConstructor
 @Slf4j
+@RequireRole({"ADMIN", "EXECUTE", "QUERY"})
 public class SQLErrorFixController {
 
     private final SQLErrorFixService sqlErrorFixService;
     private final AIConfig aiConfig;
 
-    /**
-     * 分析SQL错误并提供修复方案
-     */
     @PostMapping("/error-fix")
+    @AIEndpoint("SQL_ERROR_FIX")
     public Result<SQLErrorFixResponse> fixSQLError(@Valid @RequestBody SQLErrorFixRequest request) {
-        if (!aiConfig.isEnabled()) {
-            log.warn("AI功能已禁用，拒绝请求");
-            return Result.error("AI功能已禁用，请联系管理员");
+        if (!aiConfig.isErrorFixEnabled()) {
+            log.warn("SQL错误修复功能已禁用，拒绝请求");
+            return Result.error("AI SQL错误修复已禁用，请联系管理员");
         }
 
         log.info("收到SQL错误修复请求: connectionId={}, sql={}", request.getConnectionId(), request.getSql());

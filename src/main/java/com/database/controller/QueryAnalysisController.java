@@ -1,5 +1,7 @@
 package com.database.controller;
 
+import com.database.annotation.AIEndpoint;
+import com.database.annotation.RequireRole;
 import com.database.common.Result;
 import com.database.config.AIConfig;
 import com.database.dto.ai.QueryAnalysisRequest;
@@ -18,15 +20,14 @@ import javax.validation.Valid;
 @RequestMapping("/api/ai/query")
 @RequiredArgsConstructor
 @Slf4j
+@RequireRole({"ADMIN", "EXECUTE", "QUERY"})
 public class QueryAnalysisController {
     
     private final QueryAnalysisService queryAnalysisService;
     private final AIConfig aiConfig;
     
-    /**
-     * 查询结果分析
-     */
     @PostMapping("/analyze")
+    @AIEndpoint("QUERY_ANALYSIS")
     public Result<QueryAnalysisResponse> analyzeQueryResult(@Valid @RequestBody QueryAnalysisRequest request) {
         if (!aiConfig.isQueryAnalysisEnabled()) {
             log.warn("查询结果分析功能已禁用，拒绝请求");

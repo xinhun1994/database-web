@@ -5,13 +5,13 @@ import com.database.enums.DatabaseType;
 import com.database.model.ConnectionConfig;
 import com.database.repository.ConnectionConfigRepository;
 import com.database.service.ai.LLMProvider;
+import com.database.service.ai.LLMProviderResolver;
 import com.database.service.ai.SQLAuditService;
 import com.database.service.ai.SchemaService;
 import com.database.exception.AiServiceException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
@@ -31,12 +31,9 @@ public class SQLAuditServiceImpl implements SQLAuditService {
     private static final List<String> DANGEROUS_KEYWORDS = Arrays.asList("drop ", "truncate ", "alter ", "grant ", "revoke ");
     private static final List<String> SENSITIVE_COLUMNS = Arrays.asList("password", "passwd", "ssn", "credit", "card", "id_number", "phone", "email");
     
-    private final List<LLMProvider> llmProviders;
+    private final LLMProviderResolver llmProviderResolver;
     private final SchemaService schemaService;
     private final ConnectionConfigRepository connectionConfigRepository;
-    
-    @Value("${ai.default-provider:doubao}")
-    private String defaultProvider;
     
     @Override
     public SQLAuditResponse audit(SQLAuditRequest request) {
@@ -175,7 +172,7 @@ public class SQLAuditServiceImpl implements SQLAuditService {
     
     private List<SQLAuditIssue> analyzeWithAI(String sql, SQLAuditRequest request, DatabaseType dbType) {
         try {
-            LLMProvider provider = getLLMProvider();
+            LLMProvider provider = llmProviderResolver.getAvailableProvider();
             if (provider == null) {
                 log.warn("未找到可用的LLM Provider，跳过AI审计");
                 return Collections.emptyList();
@@ -296,14 +293,6 @@ public class SQLAuditServiceImpl implements SQLAuditService {
                 riskLevel,
                 issues.size()
         );
-    }
-    
-    private LLMProvider getLLMProvider() {
-        return llmProviders.stream()
-                .filter(provider -> provider.getName().equalsIgnoreCase(defaultProvider))
-                .filter(LLMProvider::isAvailable)
-                .findFirst()
-                .orElse(null);
     }
 }
 

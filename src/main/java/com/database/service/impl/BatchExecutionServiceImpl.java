@@ -50,6 +50,16 @@ import javax.annotation.PreDestroy;
 public class BatchExecutionServiceImpl implements BatchExecutionService {
 
     private static final long MAX_PARSE_FILE_SIZE = 5 * 1024 * 1024; // 5MB，超过此大小不解析SQL
+    /** 上传响应中允许返回的最大内容长度，避免大文件在前后端重复驻留内存 */
+    public static final long MAX_CONTENT_RETURN_SIZE = 512 * 1024; // 512KB
+    /** 预估 SQL 条数超过此值时跳过预解析，改为执行时流式解析 */
+    private static final int MAX_PREPARSE_SQL_ESTIMATE = 5000;
+    /** 流式执行模式下内存中保留的最大执行结果条数（含失败项） */
+    private static final int MAX_EXECUTION_RESULTS_IN_MEMORY = 500;
+    /** 持久化到数据库的执行结果 JSON 最大字节数 */
+    private static final int MAX_RESULTS_JSON_SIZE = 1024 * 1024;
+    /** 结果列表中单条 SQL 文本最大保留长度 */
+    private static final int MAX_SQL_PREVIEW_LENGTH = 500;
 
     private final ConnectionConfigRepository connectionRepository;
     private final ConnectionManager connectionManager;
@@ -303,6 +313,99 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         fileStorage.put(fileId, new ScriptFile(fileId, fileName, content, null));
         log.info("上传SQL文件（跳过解析）: fileId={}, fileName={}, size={}", fileId, fileName, content.length());
     }
+
+    /**
+     * 是否应跳过上传阶段的 SQL 预解析（改为执行时流式解析）
+     */
+    private boolean shouldSkipPreParse(long fileSize, String content) {
+        if (fileSize > MAX_PARSE_FILE_SIZE) {
+            return true;
+        }
+        if (fileSize > 512 * 1024 && estimateSqlStatementCount(content) > MAX_PREPARSE_SQL_ESTIMATE) {
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * 快速估算 SQL 条数（分号计数，仅作启发式判断）
+     */
+    private int estimateSqlStatementCount(String content) {
+        if (content == null || content.isEmpty()) {
+            return 0;
+        }
+        int count = 0;
+        for (int i = 0; i < content.length(); i++) {
+            if (content.charAt(i) == ';') {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * 获取文件内容预览（供前端查看，限制长度避免 OOM）
+     */
+    public String getFileContentPreview(String fileId, int maxLength) {
+        ScriptFile file = fileStorage.get(fileId);
+        if (file == null) {
+            throw new RuntimeException("文件不存在: " + fileId);
+        }
+        String content = file.getContent();
+        int limit = Math.max(1024, Math.min(maxLength, 256 * 1024));
+        if (content.length() <= limit) {
+            return content;
+        }
+        return content.substring(0, limit) + "\n\n-- ... 文件过大，仅显示前 " + limit + " 字符 ...";
+    }
+
+    /**
+     * 流式/大批量执行时，仅保留有限数量的执行结果，避免内存膨胀
+     */
+    private void trackExecutionResult(ExecutionTask task, ScriptExecutionItem item) {
+        if (!task.isStreamingMode()) {
+            task.addExecutionItem(item);
+            return;
+        }
+        boolean failed = item.getStatus() == ExecutionStatus.FAILED;
+        if (failed || task.getExecutionItems().size() < MAX_EXECUTION_RESULTS_IN_MEMORY) {
+            if (item.getSql() != null && item.getSql().length() > MAX_SQL_PREVIEW_LENGTH) {
+                item.setSql(truncateSql(item.getSql()));
+            }
+            task.addExecutionItem(item);
+        }
+    }
+
+    private String truncateSql(String sql) {
+        if (sql == null || sql.length() <= MAX_SQL_PREVIEW_LENGTH) {
+            return sql;
+        }
+        return sql.substring(0, MAX_SQL_PREVIEW_LENGTH) + "...";
+    }
+
+    private List<BatchExecutionResponse.ScriptExecutionResult> buildResultsForPersistence(
+            ExecutionTask task) {
+        List<BatchExecutionResponse.ScriptExecutionResult> results = new ArrayList<>();
+        for (ScriptExecutionItem item : task.getExecutionItems()) {
+            BatchExecutionResponse.ScriptExecutionResult result =
+                new BatchExecutionResponse.ScriptExecutionResult();
+            result.setFileId(item.getFileId());
+            result.setFileName(item.getFileName());
+            result.setScriptIndex(item.getScriptIndex());
+            result.setSql(truncateSql(item.getSql()));
+            result.setStatus(item.getStatus().name());
+            result.setExecutionTime(item.getExecutionTime());
+            result.setErrorMessage(item.getErrorMessage());
+            result.setAffectedRows(item.getAffectedRows());
+            result.setConnectionId(item.getConnectionId());
+            results.add(result);
+        }
+        if (task.isStreamingMode() && task.getExecutedCount().get() > results.size()) {
+            log.info("流式执行结果已截断: taskId={}, saved={}, totalExecuted={}",
+                task.getTaskId(), results.size(), task.getExecutedCount().get());
+        }
+        return results;
+    }
     
     /**
      * 上传SQL文件（使用指定的fileId，用于异步解析）
@@ -351,9 +454,10 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         String fileId = UUID.randomUUID().toString();
         long fileSize = content.length();
         
-        // 检查文件大小，超过5MB不解析
-        if (fileSize > MAX_PARSE_FILE_SIZE) {
-            log.info("文件超过5MB，不解析SQL: fileName={}, fileSize={}", fileName, fileSize);
+        // 检查文件大小或预估 SQL 条数，超过阈值不预解析
+        if (shouldSkipPreParse(fileSize, content)) {
+            log.info("跳过上传播预解析: fileName={}, fileSize={}, estimatedSql={}",
+                fileName, fileSize, estimateSqlStatementCount(content));
             fileStorage.put(fileId, new ScriptFile(fileId, fileName, content, null));
             return fileId;
         }
@@ -435,12 +539,12 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             byte[] fileData = info.mergeChunks();
             String content = new String(fileData, StandardCharsets.UTF_8);
 
-            // 检查文件大小（使用原始文件大小），超过5MB不解析
-            boolean shouldParse = info.getFileSize() <= MAX_PARSE_FILE_SIZE;
+            // 检查文件大小，超过阈值不解析
+            boolean shouldParse = !shouldSkipPreParse(info.getFileSize(), content);
 
             if (!shouldParse) {
                 // 不解析：直接存储文件内容
-                log.info("文件超过5MB，不解析SQL: fileName={}, fileSize={}", info.getFileName(), info.getFileSize());
+                log.info("分片上传完成，跳过预解析: fileName={}, fileSize={}", info.getFileName(), info.getFileSize());
 
                 fileStorage.put(fileId, new ScriptFile(fileId, info.getFileName(), content, null));
 
@@ -970,15 +1074,19 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         info.setFileId(file.getFileId());
         info.setFileName(file.getFileName());
         info.setFileSize((long) file.getContent().length());
-        info.setContent(file.getContent());
+        if (file.getContent().length() <= MAX_CONTENT_RETURN_SIZE) {
+            info.setContent(file.getContent());
+        }
         info.setSqlCount(file.getParsedStatements() != null ? file.getParsedStatements().size() : null);
         
         if (file.getParsedStatements() != null) {
             List<SqlStatementInfo> sqlInfos = new ArrayList<>();
-            for (ParsedSqlStatement stmt : file.getParsedStatements()) {
+            int maxShow = Math.min(100, file.getParsedStatements().size());
+            for (int i = 0; i < maxShow; i++) {
+                ParsedSqlStatement stmt = file.getParsedStatements().get(i);
                 SqlStatementInfo sqlInfo = new SqlStatementInfo();
                 sqlInfo.setIndex(stmt.getIndex());
-                sqlInfo.setSql(stmt.getSql());
+                sqlInfo.setSql(truncateSql(stmt.getSql()));
                 sqlInfo.setIsBlockStatement(stmt.isBlockStatement());
                 sqlInfo.setSqlLength(stmt.getSql().length());
                 sqlInfos.add(sqlInfo);
@@ -1056,11 +1164,16 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             }
             
             List<ParsedSqlStatement> statements = file.getParsedStatements();
-            String content = fileInfo.getContent() != null ? fileInfo.getContent() : file.getContent();
             
-            if (fileInfo.getContent() != null && !fileInfo.getContent().equals(file.getContent())) {
+            if (fileInfo.getContent() != null && !fileInfo.getContent().isEmpty()
+                    && !fileInfo.getContent().equals(file.getContent())) {
                 log.info("检测到文件内容已修改，重新解析: fileId={}", fileInfo.getFileId());
-                statements = sqlScriptParser.parseScript(content);
+                String editedContent = fileInfo.getContent();
+                statements = shouldSkipPreParse(editedContent.length(), editedContent)
+                    ? null
+                    : sqlScriptParser.parseScript(editedContent);
+                fileStorage.put(fileInfo.getFileId(),
+                    new ScriptFile(fileInfo.getFileId(), fileInfo.getFileName(), editedContent, statements));
             } else if (statements != null) {
                 // 已有解析结果，使用
             } else {
@@ -1094,7 +1207,7 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             } else {
                 for (Long connectionId : targetConnectionIds) {
                     streamingWorks.add(new StreamingFileWork(connectionId, fileInfo.getFileId(),
-                        fileInfo.getFileName(), content, order));
+                        fileInfo.getFileName(), order));
                 }
             }
         }
@@ -1111,25 +1224,88 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         }
         ExecutionTask task = new ExecutionTask(taskId, executionItems, taskConnectionIds);
         task.setStreamingWorks(streamingWorks);
+        task.setStreamingMode(!streamingWorks.isEmpty());
         task.setContinueOnError(Boolean.TRUE.equals(request.getContinueOnError()));
         task.setThreadCount(request.getThreadCount() != null ? request.getThreadCount() : 1);
-        taskStorage.put(taskId, task);
-        
-        executorService.submit(() -> executeTask(task));
+        launchExecutionTask(task);
         
         log.info("开始批量执行: taskId={}, 预解析项={}, 流式(边解析边执行)数={}", 
             taskId, executionItems.size(), streamingWorks.size());
         return taskId;
     }
+
+    /** 启动执行任务：写入 RUNNING 记录后立即异步执行 */
+    private void launchExecutionTask(ExecutionTask task) {
+        task.setStatus(ExecutionStatus.RUNNING);
+        taskStorage.put(task.getTaskId(), task);
+        saveExecutionRecord(task);
+        executorService.submit(() -> executeTask(task));
+    }
     
     @Override
     public BatchExecutionResponse getExecutionProgress(String taskId) {
         ExecutionTask task = taskStorage.get(taskId);
-        if (task == null) {
-            throw new RuntimeException("任务不存在: " + taskId);
+        if (task != null) {
+            return task.toResponse();
         }
-        
-        return task.toResponse();
+        // 内存任务已结束或被清理时，从数据库读取最新进度
+        return recordRepository.findByTaskId(taskId)
+            .map(this::buildProgressFromRecord)
+            .orElseThrow(() -> new RuntimeException("任务不存在: " + taskId));
+    }
+
+    private BatchExecutionResponse buildProgressFromRecord(BatchExecutionRecord record) {
+        BatchExecutionResponse response = new BatchExecutionResponse();
+        response.setTaskId(record.getTaskId());
+        response.setStatus(record.getStatus());
+        response.setTotalScripts(record.getTotalScripts() != null ? record.getTotalScripts() : 0);
+        response.setExecutedScripts(record.getExecutedScripts() != null ? record.getExecutedScripts() : 0);
+        response.setSuccessScripts(record.getSuccessScripts() != null ? record.getSuccessScripts() : 0);
+        response.setFailedScripts(record.getFailedScripts() != null ? record.getFailedScripts() : 0);
+        response.setProgress(record.getProgress() != null ? record.getProgress() : 0);
+        response.setErrorMessage(record.getErrorMessage());
+        response.setResults(Collections.emptyList());
+        return response;
+    }
+
+    /** 节流更新数据库中的执行进度（供列表轮询展示已执行数量） */
+    private void notifyExecutionProgress(ExecutionTask task) {
+        if (task.getStatus() != ExecutionStatus.RUNNING) {
+            return;
+        }
+        int executed = task.getExecutedCount().get();
+        if (executed <= 0) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        long last = task.getLastProgressSaveMs().get();
+        if (executed % 10 != 0 && now - last < 2000) {
+            return;
+        }
+        task.getLastProgressSaveMs().set(now);
+        updateExecutionProgressSnapshot(task);
+    }
+
+    private void updateExecutionProgressSnapshot(ExecutionTask task) {
+        try {
+            recordRepository.findByTaskId(task.getTaskId()).ifPresent(record -> {
+                record.setStatus(ExecutionStatus.RUNNING.name());
+                int totalScripts = task.getExecutionItems().size();
+                if (totalScripts == 0 && !task.getStreamingWorks().isEmpty()) {
+                    totalScripts = Math.max(task.getExecutedCount().get(), 1);
+                }
+                record.setTotalScripts(totalScripts);
+                record.setExecutedScripts(task.getExecutedCount().get());
+                record.setSuccessScripts(task.getSuccessCount().get());
+                record.setFailedScripts(task.getFailedCount().get());
+                if (totalScripts > 0) {
+                    record.setProgress((int) (record.getExecutedScripts() * 100.0 / totalScripts));
+                }
+                recordRepository.save(record);
+            });
+        } catch (Exception e) {
+            log.warn("更新执行进度快照失败: taskId={}", task.getTaskId(), e);
+        }
     }
     
     @Override
@@ -1189,10 +1365,7 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         // 创建新任务
         String newTaskId = UUID.randomUUID().toString();
         ExecutionTask newTask = new ExecutionTask(newTaskId, newItems, originalTask.getConnectionIds());
-        taskStorage.put(newTaskId, newTask);
-        
-        // 异步执行
-        executorService.submit(() -> executeTask(newTask));
+        launchExecutionTask(newTask);
         
         log.info("重新执行任务: originalTaskId={}, newTaskId={}, remainingScripts={}", 
             taskId, newTaskId, newItems.size());
@@ -1272,10 +1445,7 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         // 创建新任务
         String newTaskId = UUID.randomUUID().toString();
         ExecutionTask newTask = new ExecutionTask(newTaskId, itemsToRetry, connectionIds);
-        taskStorage.put(newTaskId, newTask);
-
-        // 异步执行
-        executorService.submit(() -> executeTask(newTask));
+        launchExecutionTask(newTask);
 
         log.info("从历史记录重新执行: originalTaskId={}, newTaskId={}, retryCount={}, onlyFailed={}",
             taskId, newTaskId, itemsToRetry.size(), onlyFailed);
@@ -1624,7 +1794,8 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
      */
     private void saveExecutionRecord(ExecutionTask task) {
         try {
-            BatchExecutionRecord record = new BatchExecutionRecord();
+            BatchExecutionRecord record = recordRepository.findByTaskId(task.getTaskId())
+                .orElseGet(BatchExecutionRecord::new);
             record.setTaskId(task.getTaskId());
             record.setStatus(task.getStatus().name());
             
@@ -1648,10 +1819,19 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             
             record.setErrorMessage(task.getErrorMessage());
 
-            // 保存执行结果详情（JSON格式）
+            // 保存执行结果详情（JSON格式，大任务截断）
             try {
-                BatchExecutionResponse response = task.toResponse();
-                String resultsJson = objectMapper.writeValueAsString(response.getResults());
+                List<BatchExecutionResponse.ScriptExecutionResult> results =
+                    buildResultsForPersistence(task);
+                String resultsJson = objectMapper.writeValueAsString(results);
+                if (resultsJson.length() > MAX_RESULTS_JSON_SIZE) {
+                    log.warn("执行结果 JSON 过大，仅保留失败项: taskId={}, size={}",
+                        task.getTaskId(), resultsJson.length());
+                    List<BatchExecutionResponse.ScriptExecutionResult> failedOnly = results.stream()
+                        .filter(r -> "FAILED".equals(r.getStatus()))
+                        .collect(Collectors.toList());
+                    resultsJson = objectMapper.writeValueAsString(failedOnly);
+                }
                 record.setResults(resultsJson);
             } catch (Exception e) {
                 log.warn("序列化执行结果失败", e);
@@ -1681,27 +1861,32 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         }
     }
     
-    /** 流式文件工作项（边解析边执行） */
+    /** 流式文件工作项（边解析边执行，仅引用 fileId，内容从 fileStorage 读取） */
     static class StreamingFileWork {
         final Long connectionId;
         final String fileId;
         final String fileName;
-        final String content;
         final int order;
         
-        StreamingFileWork(Long connectionId, String fileId, String fileName, String content, int order) {
+        StreamingFileWork(Long connectionId, String fileId, String fileName, int order) {
             this.connectionId = connectionId;
             this.fileId = fileId;
             this.fileName = fileName;
-            this.content = content;
             this.order = order;
         }
         
         Long getConnectionId() { return connectionId; }
         String getFileId() { return fileId; }
         String getFileName() { return fileName; }
-        String getContent() { return content; }
         int getOrder() { return order; }
+    }
+
+    private String resolveStreamingContent(StreamingFileWork work) {
+        ScriptFile file = fileStorage.get(work.getFileId());
+        if (file == null) {
+            throw new RuntimeException("文件不存在: " + work.getFileId());
+        }
+        return file.getContent();
     }
     
     /**
@@ -1919,9 +2104,10 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         final int BATCH_BUFFER_SIZE = 500;
 
         List<ScriptExecutionItem> buffer = new ArrayList<>(BATCH_BUFFER_SIZE);
+        final String scriptContent = resolveStreamingContent(work);
 
         // 使用 forEachStatement 解析 SQL，同时收集到缓冲区
-        sqlScriptParser.forEachStatement(work.getContent(), stmt -> {
+        sqlScriptParser.forEachStatement(scriptContent, stmt -> {
             if (task.isCancelled()) throw new RuntimeException("任务已取消");
 
             ScriptExecutionItem item = new ScriptExecutionItem();
@@ -1932,7 +2118,6 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             item.setConnectionId(work.getConnectionId());
             item.setOrder(work.getOrder());
             item.setIsBlockStatement(stmt.isBlockStatement());
-            task.addExecutionItem(item);
             buffer.add(item);
 
             // 缓冲区满时批量执行
@@ -1961,6 +2146,9 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         try {
             // 使用批量执行
             executeScriptItemsBatch(task, conn, buffer, dbType, config);
+            for (ScriptExecutionItem item : buffer) {
+                trackExecutionResult(task, item);
+            }
         } catch (Exception e) {
             // 批量执行失败，回退到逐条执行并按 continueOnError 策略处理
             log.warn("批量执行失败，回退到逐条执行: {}", e.getMessage());
@@ -1968,9 +2156,13 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
                 if (task.isCancelled()) break;
                 try {
                     executeScriptItemSingle(task, conn, item, dbType, config);
+                    trackExecutionResult(task, item);
                 } catch (Exception ex) {
                     task.getExecutedCount().incrementAndGet();
                     task.getFailedCount().incrementAndGet();
+                    item.setStatus(ExecutionStatus.FAILED);
+                    item.setErrorMessage(ex.getMessage());
+                    trackExecutionResult(task, item);
                     if (!task.getContinueOnError()) {
                         throw new RuntimeException(ex);
                     }
@@ -2005,11 +2197,12 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         final BlockingQueue<ParsedSqlStatement> queue = new LinkedBlockingQueue<>(queueCapacity);
         final ParsedSqlStatement POISON = new ParsedSqlStatement(-1, "__POISON__", false);
         final AtomicInteger producerIndex = new AtomicInteger(0);
+        final String scriptContent = resolveStreamingContent(work);
 
         // 生产者只负责解析，放到解析线程池，避免占用执行线程
         CompletableFuture<Void> producer = CompletableFuture.runAsync(() -> {
             try {
-                sqlScriptParser.forEachStatement(work.getContent(), stmt -> {
+                sqlScriptParser.forEachStatement(scriptContent, stmt -> {
                     if (task.isCancelled()) {
                         throw new RuntimeException("任务已取消");
                     }
@@ -2070,14 +2263,17 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
                         item.setConnectionId(work.getConnectionId());
                         item.setOrder(work.getOrder());
                         item.setIsBlockStatement(stmt.isBlockStatement());
-                        task.addExecutionItem(item);
 
                         try {
                             executeScriptItem(task, conn, item, dbType, config);
+                            trackExecutionResult(task, item);
                         } catch (Exception e) {
                             // executeScriptItem 仅在成功时递增 executed/success；失败需要在这里递增计数
                             task.getExecutedCount().incrementAndGet();
                             task.getFailedCount().incrementAndGet();
+                            item.setStatus(ExecutionStatus.FAILED);
+                            item.setErrorMessage(e.getMessage());
+                            trackExecutionResult(task, item);
                             if (!task.getContinueOnError()) {
                                 task.cancel();
                                 break;
@@ -2288,6 +2484,8 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
                 stmt.clearBatch();
             }
 
+            notifyExecutionProgress(task);
+
         } catch (Exception e) {
             log.error("批量执行失败: {}", e.getMessage(), e);
             throw e;
@@ -2363,6 +2561,7 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             item.setErrorMessage(null);
             task.getExecutedCount().incrementAndGet();
             task.getSuccessCount().incrementAndGet();
+            notifyExecutionProgress(task);
 
         } catch (SQLTimeoutException e) {
             long executionTime = System.currentTimeMillis() - startTime;
@@ -2586,6 +2785,8 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         private final AtomicBoolean cancelled = new AtomicBoolean(false);
         private final AtomicBoolean continueOnError = new AtomicBoolean(false);
         private int threadCount = 1; // 并发执行线程数
+        private boolean streamingMode = false;
+        private final AtomicLong lastProgressSaveMs = new AtomicLong(0);
         
         private ExecutionStatus status = ExecutionStatus.PENDING;
         private String errorMessage;
@@ -2612,6 +2813,18 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         public void setStreamingWorks(List<StreamingFileWork> works) {
             this.streamingWorks = works != null ? works : new ArrayList<>();
         }
+
+        public void setStreamingMode(boolean streamingMode) {
+            this.streamingMode = streamingMode;
+        }
+
+        public boolean isStreamingMode() {
+            return streamingMode;
+        }
+
+        public AtomicLong getLastProgressSaveMs() {
+            return lastProgressSaveMs;
+        }
         
         public List<StreamingFileWork> getStreamingWorks() {
             return streamingWorks;
@@ -2630,11 +2843,10 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             response.setTaskId(taskId);
             response.setStatus(status.name());
             
-            // 总脚本数：预解析的executionItems + 流式执行标记（不准确但至少显示正在执行）
-            // 注意：流式执行模式下executionItems可能为空，但实际在执行中
+            // 总脚本数：预解析的executionItems + 流式执行标记
             int totalScripts = executionItems.size();
-            if (totalScripts == 0 && !streamingWorks.isEmpty()) {
-                // 流式执行模式：无法预知总脚本数，使用已执行数作为参考
+            if (streamingMode || (totalScripts == 0 && !streamingWorks.isEmpty())) {
+                // 流式执行模式：无法预知总脚本数，以已执行数为参考
                 totalScripts = Math.max(executedCount.get(), 1);
             }
             response.setTotalScripts(totalScripts);
@@ -2642,8 +2854,11 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             response.setSuccessScripts(successCount.get());
             response.setFailedScripts(failedCount.get());
             
-            int progress = totalScripts == 0 ? 100 : 
-                (executedCount.get() * 100 / totalScripts);
+            int progress = totalScripts == 0 ? 100 :
+                Math.min(99, executedCount.get() * 100 / totalScripts);
+            if (!streamingMode && executedCount.get() >= totalScripts && totalScripts > 0) {
+                progress = 100;
+            }
             response.setProgress(progress);
             response.setErrorMessage(errorMessage);
             
@@ -2655,7 +2870,11 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
                 result.setFileId(item.getFileId());
                 result.setFileName(item.getFileName());
                 result.setScriptIndex(item.getScriptIndex());
-                result.setSql(item.getSql());
+                String sql = item.getSql();
+                if (sql != null && sql.length() > MAX_SQL_PREVIEW_LENGTH) {
+                    sql = sql.substring(0, MAX_SQL_PREVIEW_LENGTH) + "...";
+                }
+                result.setSql(sql);
                 result.setStatus(item.getStatus().name());
                 result.setExecutionTime(item.getExecutionTime());
                 result.setErrorMessage(item.getErrorMessage());

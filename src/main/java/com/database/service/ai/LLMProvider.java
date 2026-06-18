@@ -3,7 +3,10 @@ package com.database.service.ai;
 import com.database.dto.ai.LLMConfig;
 import com.database.dto.ai.LLMRequest;
 import com.database.dto.ai.LLMResponse;
+import com.database.dto.AIModelOptionDTO;
+import com.database.model.ai.AIModelProviderRuntimeConfig;
 
+import java.util.List;
 import java.util.function.Consumer;
 
 /**
@@ -38,5 +41,10 @@ public interface LLMProvider {
      * 获取Provider配置
      */
     LLMConfig getConfig();
+
+    /**
+     * 从 Provider API 查询可用模型列表
+     */
+    List<AIModelOptionDTO> listModels(AIModelProviderRuntimeConfig config);
 }
 

@@ -1,5 +1,6 @@
 package com.database.config;
 
+import com.database.service.AIModelConfigService;
 import lombok.Getter;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
@@ -9,77 +10,81 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * AI功能配置类
+ * AI功能配置类（总开关、Provider、功能开关均来自系统设置页，yml 为默认值）
  */
 @Configuration
 @Getter
 public class AIConfig {
-    
-    /**
-     * AI功能总开关
-     * 当设置为false时，所有AI功能将被禁用
-     */
-    @Value("${ai.enabled:true}")
-    private boolean enabled;
 
-    @Value("${ai.default-provider:doubao}")
-    private String defaultProvider;
+    private final AIModelConfigService aiModelConfigService;
 
-    @Value("${ai.features.sql-generation:true}")
-    private boolean sqlGenerationFeatureEnabled;
+    public AIConfig(AIModelConfigService aiModelConfigService) {
+        this.aiModelConfigService = aiModelConfigService;
+    }
+
+    @Value("${ai.insights.max-tables-without-selection:10}")
+    private int insightsMaxTablesWithoutSelection;
+
+    @Value("${ai.limits.enable-rate-limiting:false}")
+    private boolean rateLimitingEnabled;
+
+    @Value("${ai.limits.max-requests-per-minute:60}")
+    private int maxRequestsPerMinute;
+
+    @Value("${ai.limits.max-requests-per-day:1000}")
+    private int maxRequestsPerDay;
+
+    @Value("${ai.cache.enabled:true}")
+    private boolean cacheEnabled;
+
+    @Value("${ai.cache.ttl:3600}")
+    private int cacheTtlSeconds;
+
+    @Value("${ai.cache.max-size:1000}")
+    private int cacheMaxSize;
     
-    @Value("${ai.features.sql-optimization:true}")
-    private boolean sqlOptimizationFeatureEnabled;
-    
-    @Value("${ai.features.query-analysis:true}")
-    private boolean queryAnalysisFeatureEnabled;
-    
-    @Value("${ai.features.chat:true}")
-    private boolean chatFeatureEnabled;
-    
-    @Value("${ai.features.sql-audit:true}")
-    private boolean sqlAuditFeatureEnabled;
-    
-    @Value("${ai.features.autocomplete:true}")
-    private boolean autocompleteFeatureEnabled;
-    
-    @Value("${ai.features.insights:true}")
-    private boolean insightsFeatureEnabled;
-    
-    /**
-     * 检查AI功能是否启用
-     * @return true表示启用，false表示禁用
-     */
     public boolean isEnabled() {
-        return enabled;
+        return aiModelConfigService.isEnabled();
+    }
+
+    public String getDefaultProvider() {
+        return aiModelConfigService.getDefaultProvider();
     }
     
     public boolean isSqlGenerationEnabled() {
-        return enabled && sqlGenerationFeatureEnabled;
+        return aiModelConfigService.isSqlGenerationEnabled();
     }
     
     public boolean isSqlOptimizationEnabled() {
-        return enabled && sqlOptimizationFeatureEnabled;
+        return aiModelConfigService.isSqlOptimizationEnabled();
     }
     
     public boolean isQueryAnalysisEnabled() {
-        return enabled && queryAnalysisFeatureEnabled;
+        return aiModelConfigService.isQueryAnalysisEnabled();
     }
     
     public boolean isChatEnabled() {
-        return enabled && chatFeatureEnabled;
+        return aiModelConfigService.isChatEnabled();
     }
     
     public boolean isSqlAuditEnabled() {
-        return enabled && sqlAuditFeatureEnabled;
+        return aiModelConfigService.isSqlAuditEnabled();
+    }
+
+    public boolean isErrorFixEnabled() {
+        return aiModelConfigService.isErrorFixEnabled();
     }
     
     public boolean isAutocompleteEnabled() {
-        return enabled && autocompleteFeatureEnabled;
+        return aiModelConfigService.isAutocompleteEnabled();
     }
     
     public boolean isInsightsEnabled() {
-        return enabled && insightsFeatureEnabled;
+        return aiModelConfigService.isInsightsEnabled();
+    }
+
+    public boolean isAuditEnforceOnExecute() {
+        return aiModelConfigService.isAuditEnforceOnExecute();
     }
     
     public Map<String, Boolean> getFeatureStatuses() {
@@ -89,10 +94,19 @@ public class AIConfig {
         statuses.put("queryAnalysis", isQueryAnalysisEnabled());
         statuses.put("chat", isChatEnabled());
         statuses.put("sqlAudit", isSqlAuditEnabled());
+        statuses.put("errorFix", isErrorFixEnabled());
         statuses.put("autocomplete", isAutocompleteEnabled());
         statuses.put("insights", isInsightsEnabled());
         return Collections.unmodifiableMap(statuses);
     }
+
+    public Map<String, Object> getExtendedStatus() {
+        Map<String, Object> status = new HashMap<>();
+        status.put("enabled", isEnabled());
+        status.put("features", getFeatureStatuses());
+        status.put("defaultProvider", getDefaultProvider());
+        status.put("auditEnforceOnExecute", isAuditEnforceOnExecute());
+        status.put("insightsMaxTablesWithoutSelection", insightsMaxTablesWithoutSelection);
+        return status;
+    }
 }
-
-

@@ -1,5 +1,7 @@
 package com.database.controller;
 
+import com.database.annotation.AIEndpoint;
+import com.database.annotation.RequireRole;
 import com.database.common.Result;
 import com.database.config.AIConfig;
 import com.database.dto.ai.SQLGenerationRequest;
@@ -18,15 +20,14 @@ import javax.validation.Valid;
 @RequestMapping("/api/ai/sql")
 @RequiredArgsConstructor
 @Slf4j
+@RequireRole({"ADMIN", "EXECUTE", "QUERY"})
 public class SQLGenerationController {
 
     private final SQLGenerationService sqlGenerationService;
     private final AIConfig aiConfig;
 
-    /**
-     * 自然语言生成SQL
-     */
     @PostMapping("/generate")
+    @AIEndpoint("SQL_GENERATION")
     public Result<SQLGenerationResponse> generate(@Valid @RequestBody SQLGenerationRequest request) {
         if (!aiConfig.isSqlGenerationEnabled()) {
             log.warn("SQL生成功能已禁用，拒绝请求");

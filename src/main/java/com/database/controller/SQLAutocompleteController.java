@@ -1,5 +1,7 @@
 package com.database.controller;
 
+import com.database.annotation.AIEndpoint;
+import com.database.annotation.RequireRole;
 import com.database.common.Result;
 import com.database.config.AIConfig;
 import com.database.dto.ai.SQLAutocompleteRequest;
@@ -18,12 +20,14 @@ import javax.validation.Valid;
 @RequestMapping("/api/ai/sql")
 @RequiredArgsConstructor
 @Slf4j
+@RequireRole({"ADMIN", "EXECUTE", "QUERY"})
 public class SQLAutocompleteController {
     
     private final SQLAutocompleteService sqlAutocompleteService;
     private final AIConfig aiConfig;
     
     @PostMapping("/autocomplete")
+    @AIEndpoint("SQL_AUTOCOMPLETE")
     public Result<SQLAutocompleteResponse> autocomplete(@Valid @RequestBody SQLAutocompleteRequest request) {
         if (!aiConfig.isAutocompleteEnabled()) {
             log.warn("SQL智能补全功能已禁用，拒绝请求");

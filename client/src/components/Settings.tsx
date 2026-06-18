@@ -10,12 +10,22 @@ import {
   Divider,
   Alert,
   Switch,
+  Menu,
 } from 'antd';
-import { SaveOutlined, ReloadOutlined } from '@ant-design/icons';
+import {
+  SaveOutlined,
+  ReloadOutlined,
+  SettingOutlined,
+  RobotOutlined,
+  QuestionCircleOutlined,
+} from '@ant-design/icons';
 import api from '../utils/api';
 import { SystemSettingsDTO } from '../types';
+import AIModelSettingsPanel from './AIModelSettingsPanel';
 
-const { Title, Text } = Typography;
+const { Title } = Typography;
+
+type SettingsSection = 'general' | 'ai' | 'help';
 
 const Settings: React.FC = () => {
   const [form] = Form.useForm();
@@ -23,6 +33,7 @@ const Settings: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [executionNeverTimeout, setExecutionNeverTimeout] = useState(false);
   const [queryNeverTimeout, setQueryNeverTimeout] = useState(false);
+  const [activeSection, setActiveSection] = useState<SettingsSection>('general');
 
   useEffect(() => {
     loadSettings();
@@ -82,10 +93,8 @@ const Settings: React.FC = () => {
     loadSettings();
   };
 
-  return (
-    <div style={{ padding: '24px', maxWidth: '800px', margin: '0 auto' }}>
-      <Title level={2}>系统设置</Title>
-      
+  const renderGeneralSection = () => (
+    <>
       <Alert
         message="连接超时设置说明"
         description={
@@ -232,29 +241,64 @@ const Settings: React.FC = () => {
           </Form.Item>
         </Form>
       </Card>
+    </>
+  );
 
-      <Card title="设置说明" style={{ marginTop: '24px' }}>
-        <div style={{ lineHeight: '1.8' }}>
-          <Title level={4}>超时时间建议值</Title>
-          <ul>
-            <li><strong>本地网络环境</strong>：30000-60000毫秒（30-60秒）</li>
-            <li><strong>跨网络环境</strong>：60000-120000毫秒（60-120秒）</li>
-            <li><strong>网络延迟较高环境</strong>：120000-180000毫秒（120-180秒）</li>
-            <li><strong>网络极不稳定环境</strong>：永不超时（0值）</li>
-          </ul>
-          
-          <Divider />
-          
-          <Title level={4}>注意事项</Title>
-          <ul>
-            <li>超时时间设置过短可能导致连接失败，特别是在网络延迟较高的环境下</li>
-            <li>超时时间设置过长可能导致等待时间过长，影响用户体验</li>
-            <li><strong>永不超时</strong>选项适用于网络环境极不稳定的情况，但可能导致连接长时间挂起</li>
-            <li>修改设置后，新的连接将使用新的超时时间，已建立的连接不受影响</li>
-            <li>建议根据实际网络环境调整超时时间</li>
-          </ul>
+  const renderHelpSection = () => (
+    <Card title="设置说明">
+      <div style={{ lineHeight: '1.8' }}>
+        <Title level={4}>超时时间建议值</Title>
+        <ul>
+          <li><strong>本地网络环境</strong>：30000-60000毫秒（30-60秒）</li>
+          <li><strong>跨网络环境</strong>：60000-120000毫秒（60-120秒）</li>
+          <li><strong>网络延迟较高环境</strong>：120000-180000毫秒（120-180秒）</li>
+          <li><strong>网络极不稳定环境</strong>：永不超时（0值）</li>
+        </ul>
+
+        <Divider />
+
+        <Title level={4}>注意事项</Title>
+        <ul>
+          <li>超时时间设置过短可能导致连接失败，特别是在网络延迟较高的环境下</li>
+          <li>超时时间设置过长可能导致等待时间过长，影响用户体验</li>
+          <li><strong>永不超时</strong>选项适用于网络环境极不稳定的情况，但可能导致连接长时间挂起</li>
+          <li>修改设置后，新的连接将使用新的超时时间，已建立的连接不受影响</li>
+          <li>建议根据实际网络环境调整超时时间</li>
+        </ul>
+      </div>
+    </Card>
+  );
+
+  const menuItems = [
+    { key: 'general', icon: <SettingOutlined />, label: '常规设置' },
+    { key: 'ai', icon: <RobotOutlined />, label: 'AI 大模型配置' },
+    { key: 'help', icon: <QuestionCircleOutlined />, label: '设置说明' },
+  ];
+
+  return (
+    <div style={{ padding: '24px', maxWidth: '1200px', margin: '0 auto' }}>
+      <Title level={2}>系统设置</Title>
+
+      <div style={{ display: 'flex', gap: '24px', alignItems: 'flex-start' }}>
+        <Card
+          bodyStyle={{ padding: 0 }}
+          style={{ width: 220, flexShrink: 0 }}
+        >
+          <Menu
+            mode="inline"
+            selectedKeys={[activeSection]}
+            onClick={({ key }) => setActiveSection(key as SettingsSection)}
+            items={menuItems}
+            style={{ borderInlineEnd: 'none' }}
+          />
+        </Card>
+
+        <div style={{ flex: 1, minWidth: 0 }}>
+          {activeSection === 'general' && renderGeneralSection()}
+          {activeSection === 'ai' && <AIModelSettingsPanel />}
+          {activeSection === 'help' && renderHelpSection()}
         </div>
-      </Card>
+      </div>
     </div>
   );
 };

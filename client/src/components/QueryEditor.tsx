@@ -23,6 +23,7 @@ import {
   Spin,
   Dropdown,
   Menu,
+  Drawer,
 } from 'antd';
 import type { SortOrder } from 'antd/es/table/interface';
 import {
@@ -38,6 +39,7 @@ import {
   BulbOutlined,
   RobotOutlined,
   CopyOutlined,
+  CommentOutlined,
 } from '@ant-design/icons';
 import api from '../utils/api';
 import { formatDateTimeForDisplay } from '../utils/dateFormat';
@@ -61,6 +63,7 @@ import {
 } from '../types';
 import EditableTable from './EditableTable';
 import SqlEditor from './SqlEditor';
+import AIChatPanel from './AIChatPanel';
 import { useAuth } from '../contexts/AuthContext';
 import { useAIConfig } from '../contexts/AIConfigContext';
 
@@ -68,12 +71,14 @@ const { TextArea } = Input;
 
 const QueryEditor: React.FC = () => {
   const { hasAnyRole, user } = useAuth();
-  const { aiEnabled, features } = useAIConfig();
+  const { aiEnabled, features, auditEnforceOnExecute, insightsMaxTablesWithoutSelection } = useAIConfig();
   const sqlGenerationAvailable = aiEnabled && features.sqlGeneration;
   const sqlOptimizationAvailable = aiEnabled && features.sqlOptimization;
   const sqlAuditAvailable = aiEnabled && features.sqlAudit;
   const queryAnalysisAvailable = aiEnabled && features.queryAnalysis;
   const insightsAvailable = aiEnabled && features.insights;
+  const errorFixAvailable = aiEnabled && features.errorFix;
+  const chatAvailable = aiEnabled && features.chat;
   const canExecuteUpdate = hasAnyRole(['ADMIN', 'EXECUTE']);
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
   const [selectedConnectionId, setSelectedConnectionId] = useState<number | undefined>();
@@ -140,6 +145,11 @@ const QueryEditor: React.FC = () => {
   const [errorFixResult, setErrorFixResult] = useState<SQLErrorFixResponse | null>(null);
   const [errorFixError, setErrorFixError] = useState<string | null>(null);
   const [errorFixPayload, setErrorFixPayload] = useState<SQLErrorFixRequest | null>(null);
+  const [copilotDrawerVisible, setCopilotDrawerVisible] = useState(false);
+  const [insightsSetupVisible, setInsightsSetupVisible] = useState(false);
+  const [insightsTargetTables, setInsightsTargetTables] = useState<string[]>([]);
+  const [availableInsightTables, setAvailableInsightTables] = useState<string[]>([]);
+  const [insightsSetupLoading, setInsightsSetupLoading] = useState(false);
   
   const { Text } = Typography;
   const { Panel } = Collapse;
@@ -618,6 +628,28 @@ const QueryEditor: React.FC = () => {
     return tables.length > 0 ? tables[0] : null;
   };
 
+  const fetchTablePrimaryKeys = async (connectionId: number, tableName: string): Promise<string[]> => {
+    const tableParts = tableName.split('.');
+    const schema = tableParts.length > 1 ? tableParts[0] : undefined;
+    const actualTableName = tableParts.length > 1 ? tableParts[1] : tableParts[0];
+
+    const params: Record<string, string> = { tableName: actualTableName };
+    if (schema) {
+      params.schema = schema;
+    }
+
+    try {
+      const structureResult = await api.get(`/object/${connectionId}/table-structure`, { params });
+      return structureResult.data?.primaryKeys || [];
+    } catch (error) {
+      console.warn('获取主键信息失败', error);
+      return [];
+    }
+  };
+
+  const findRecordKey = (columnName: string, recordKeys: string[]): string | undefined =>
+    recordKeys.find((key) => key.toLowerCase() === columnName.toLowerCase());
+
   const executeQuery = async () => {
     if (!selectedConnectionId) {
       message.warning('请先选择连接');
@@ -664,6 +696,11 @@ const QueryEditor: React.FC = () => {
       message.error(
         `"执行查询"按钮只能执行 SELECT 查询，检测到以下非查询语句：\n${nonSelectStatements.join('\n')}\n请使用"执行更新"按钮执行这些语句。`
       );
+      return;
+    }
+
+    const auditPassed = await ensureAuditPassed(sqlStatements);
+    if (!auditPassed) {
       return;
     }
 
@@ -762,6 +799,11 @@ const QueryEditor: React.FC = () => {
       message.error(
         `检测到文件引用格式，请输入实际的SQL语句：\n${fileReferences.join('\n')}\n如需执行SQL文件，请使用"批量执行SQL脚本"功能。`
       );
+      return;
+    }
+
+    const auditPassed = await ensureAuditPassed(sqlStatements);
+    if (!auditPassed) {
       return;
     }
 
@@ -917,27 +959,10 @@ const QueryEditor: React.FC = () => {
       const sqlForExport = currentResult?.sql || sql;
       
       let primaryKeys: string[] = [];
-      
+
       // 对于UPDATE，尝试获取主键信息
       if (exportFormat === 'UPDATE' && selectedConnectionId && values.tableName) {
-        try {
-          // 解析表名（可能包含schema）
-          const tableParts = values.tableName.split('.');
-          const schema = tableParts.length > 1 ? tableParts[0] : undefined;
-          const actualTableName = tableParts.length > 1 ? tableParts[1] : tableParts[0];
-          
-          const params: any = { tableName: actualTableName };
-          if (schema) {
-            params.schema = schema;
-          }
-          
-          const structureResult = await api.get(`/object/${selectedConnectionId}/table-structure`, { params });
-          if (structureResult.data?.primaryKeys) {
-            primaryKeys = structureResult.data.primaryKeys;
-          }
-        } catch (error) {
-          console.warn('获取主键信息失败，将使用所有列作为WHERE条件', error);
-        }
+        primaryKeys = await fetchTablePrimaryKeys(selectedConnectionId, values.tableName);
       }
 
       setExportModalVisible(false);
@@ -1084,11 +1109,8 @@ const QueryEditor: React.FC = () => {
     if (!selectedConnectionId || !editingRecord) return;
     try {
       const values = await form.validateFields();
-      // 这里需要根据实际情况构建更新条件
-      // 简化处理：假设第一个字段是主键
-      // 排除"RN"字段
-      const keys = Object.keys(editingRecord).filter((key) => key.toUpperCase() !== 'RN');
-      if (keys.length === 0) {
+      const recordKeys = Object.keys(editingRecord).filter((key) => key.toUpperCase() !== 'RN');
+      if (recordKeys.length === 0) {
         message.warning('无法确定更新条件');
         return;
       }
@@ -1102,20 +1124,39 @@ const QueryEditor: React.FC = () => {
         return;
       }
 
+      const primaryKeys = (await fetchTablePrimaryKeys(selectedConnectionId, tableName)).filter(
+        (key) => key.toUpperCase() !== 'RN'
+      );
+
       const where: Record<string, any> = {};
       const data: Record<string, any> = {};
+      const pkRecordKeys = new Set<string>();
 
-      // 假设第一个字段是主键，用于where条件
-      where[keys[0]] = editingRecord[keys[0]];
+      if (primaryKeys.length > 0) {
+        for (const pk of primaryKeys) {
+          const recordKey = findRecordKey(pk, recordKeys);
+          if (!recordKey) {
+            message.error(`查询结果中缺少主键列「${pk}」，无法准确定位记录。请确保 SQL 包含所有主键字段。`);
+            return;
+          }
+          pkRecordKeys.add(recordKey.toLowerCase());
+          where[recordKey] = editingRecord[recordKey];
+        }
+      } else {
+        message.error('无法获取表主键信息，无法进行保存');
+        return;
+      }
 
-      // 其他字段用于更新，只包含有变化的字段
-      for (const key of keys.slice(1)) {
+      // 只更新非主键且有变化的字段
+      for (const key of recordKeys) {
+        if (pkRecordKeys.has(key.toLowerCase())) {
+          continue;
+        }
         if (values[key] !== undefined && values[key] !== editingRecord[key]) {
           data[key] = values[key];
         }
       }
 
-      // 检查是否有需要更新的字段
       if (Object.keys(data).length === 0) {
         message.warning('没有字段需要更新');
         return;
@@ -1321,13 +1362,43 @@ const QueryEditor: React.FC = () => {
     try {
       const result = await api.post('/ai/sql/audit', payload);
       setAuditResult(result.data);
+      return result.data as SQLAuditResponse;
     } catch (error: any) {
       const errorMessage = error?.message || 'SQL审计失败';
       setAuditError(errorMessage);
       message.error('SQL审计失败: ' + errorMessage);
+      return null;
     } finally {
       setAuditLoading(false);
     }
+  };
+
+  const ensureAuditPassed = async (statements: string[]): Promise<boolean> => {
+    if (!auditEnforceOnExecute || !sqlAuditAvailable || !selectedConnectionId) {
+      return true;
+    }
+
+    for (const statement of statements) {
+      try {
+        const result = await api.post('/ai/sql/audit', {
+          connectionId: selectedConnectionId,
+          sql: statement,
+          userId: user?.id,
+          userRole: user?.role,
+        });
+        const audit = result.data as SQLAuditResponse;
+        if (audit && audit.allowed === false) {
+          message.error(
+            `SQL 审计阻断执行：${audit.reason || '检测到高风险操作'}\n语句：${statement.substring(0, 120)}`
+          );
+          return false;
+        }
+      } catch (error: any) {
+        message.error('强制审计失败，已阻断执行: ' + (error?.message || '未知错误'));
+        return false;
+      }
+    }
+    return true;
   };
 
   const executeAnalysis = async (payload: QueryAnalysisRequest) => {
@@ -1896,11 +1967,44 @@ const QueryEditor: React.FC = () => {
       return;
     }
 
+    setInsightsSetupLoading(true);
+    setInsightsSetupVisible(true);
+    try {
+      const sqlTables = extractTableNames(sql);
+      const result = await api.get(`/object/${selectedConnectionId}/tables`);
+      const tableNames = (result.data || [])
+        .map((item: { tableName?: string; name?: string }) => item.tableName || item.name)
+        .filter(Boolean) as string[];
+      setAvailableInsightTables(tableNames);
+      const defaultSelection =
+        sqlTables.length > 0
+          ? sqlTables.filter((name) => tableNames.includes(name))
+          : tableNames.slice(0, insightsMaxTablesWithoutSelection);
+      setInsightsTargetTables(defaultSelection);
+    } catch (error: any) {
+      message.error('加载表列表失败: ' + (error?.message || '未知错误'));
+      setInsightsSetupVisible(false);
+    } finally {
+      setInsightsSetupLoading(false);
+    }
+  };
+
+  const handleConfirmInsights = async () => {
+    if (!selectedConnectionId) {
+      return;
+    }
+    if (insightsTargetTables.length === 0) {
+      message.warning('请至少选择一个目标表');
+      return;
+    }
+
+    setInsightsSetupVisible(false);
     setInsightsModalVisible(true);
-    
+
     const payload: DatabaseInsightsRequest = {
       connectionId: selectedConnectionId,
       analysisTypes: ['RELATIONSHIPS', 'PATTERNS', 'BUSINESS_RULES', 'DATA_QUALITY'],
+      targetTables: insightsTargetTables,
     };
     setLastInsightsPayload(payload);
     await executeInsights(payload);
@@ -1908,6 +2012,10 @@ const QueryEditor: React.FC = () => {
 
   // SQL错误分析与修复
   const executeErrorFix = async (payload: SQLErrorFixRequest) => {
+    if (!errorFixAvailable) {
+      message.warning('SQL错误修复功能已禁用');
+      return;
+    }
     setErrorFixLoading(true);
     setErrorFixError(null);
     setErrorFixResult(null);
@@ -2266,11 +2374,19 @@ const QueryEditor: React.FC = () => {
             <Button
               icon={<BulbOutlined />}
               onClick={handleGenerateInsights}
-              loading={insightsLoading}
+              loading={insightsLoading || insightsSetupLoading}
               disabled={!insightsAvailable || !selectedConnectionId}
-              title={!insightsAvailable ? '数据库洞察功能已禁用' : '生成数据库洞察'}
+              title={!insightsAvailable ? '数据库洞察功能已禁用' : '选择目标表并生成洞察'}
             >
               数据洞察
+            </Button>
+            <Button
+              icon={<CommentOutlined />}
+              onClick={() => setCopilotDrawerVisible(true)}
+              disabled={!chatAvailable || !selectedConnectionId}
+              title={!chatAvailable ? 'AI对话功能已禁用' : '打开 AI Copilot 助手'}
+            >
+              AI助手
             </Button>
           </Space>
         </Space>
@@ -3936,6 +4052,44 @@ const QueryEditor: React.FC = () => {
           )}
         </Spin>
       </Modal>
+
+      <Modal
+        title="选择洞察目标表"
+        open={insightsSetupVisible}
+        onCancel={() => setInsightsSetupVisible(false)}
+        onOk={handleConfirmInsights}
+        okText="开始分析"
+        confirmLoading={insightsSetupLoading}
+        width={640}
+      >
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message={`建议选择相关表进行分析；未选择时将默认最多分析 ${insightsMaxTablesWithoutSelection} 张表。`}
+        />
+        <Select
+          mode="multiple"
+          style={{ width: '100%' }}
+          placeholder="选择要分析的数据库表"
+          value={insightsTargetTables}
+          onChange={setInsightsTargetTables}
+          options={availableInsightTables.map((table) => ({ label: table, value: table }))}
+          showSearch
+          optionFilterProp="label"
+        />
+      </Modal>
+
+      <Drawer
+        title="AI Copilot 助手"
+        placement="right"
+        width={480}
+        open={copilotDrawerVisible}
+        onClose={() => setCopilotDrawerVisible(false)}
+        destroyOnClose
+      >
+        <AIChatPanel initialConnectionId={selectedConnectionId} embedded />
+      </Drawer>
     </div>
   );
 };

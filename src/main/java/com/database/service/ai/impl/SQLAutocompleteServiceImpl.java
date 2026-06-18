@@ -5,13 +5,13 @@ import com.database.enums.DatabaseType;
 import com.database.model.ConnectionConfig;
 import com.database.repository.ConnectionConfigRepository;
 import com.database.service.ai.LLMProvider;
+import com.database.service.ai.LLMProviderResolver;
 import com.database.service.ai.SQLAutocompleteService;
 import com.database.service.ai.SchemaService;
 import com.database.exception.AiServiceException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
@@ -25,12 +25,9 @@ import java.util.stream.Collectors;
 @Slf4j
 public class SQLAutocompleteServiceImpl implements SQLAutocompleteService {
     
-    private final List<LLMProvider> llmProviders;
+    private final LLMProviderResolver llmProviderResolver;
     private final SchemaService schemaService;
     private final ConnectionConfigRepository connectionConfigRepository;
-    
-    @Value("${ai.default-provider:doubao}")
-    private String defaultProvider;
     
     @Override
     public SQLAutocompleteResponse getSuggestions(SQLAutocompleteRequest request) {
@@ -128,7 +125,7 @@ public class SQLAutocompleteServiceImpl implements SQLAutocompleteService {
     
     private List<CompletionSuggestion> buildAISuggestions(SQLAutocompleteRequest request, DatabaseType dbType) {
         try {
-            LLMProvider provider = getLLMProvider();
+            LLMProvider provider = llmProviderResolver.getAvailableProvider();
             if (provider == null) {
                 log.debug("LLM Provider不可用，跳过AI补全");
                 return Collections.emptyList();
@@ -230,14 +227,6 @@ public class SQLAutocompleteServiceImpl implements SQLAutocompleteService {
                         ),
                         map -> map.values().stream().limit(30).collect(Collectors.toList())
                 ));
-    }
-    
-    private LLMProvider getLLMProvider() {
-        return llmProviders.stream()
-                .filter(provider -> provider.getName().equalsIgnoreCase(defaultProvider))
-                .filter(LLMProvider::isAvailable)
-                .findFirst()
-                .orElse(null);
     }
 }
 
