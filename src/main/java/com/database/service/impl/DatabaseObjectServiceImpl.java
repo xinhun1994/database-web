@@ -557,8 +557,12 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
             
             // 对于Oracle/DM数据库，表名通常是大写的，需要转换
             String actualTableName = tableName;
+            String actualSchemaPattern = schemaPattern;
             if (dbType == DatabaseType.ORACLE || dbType == DatabaseType.DM) {
                 actualTableName = tableName.toUpperCase();
+                if (actualSchemaPattern != null) {
+                    actualSchemaPattern = actualSchemaPattern.toUpperCase();
+                }
                 if (!actualTableName.equals(tableName)) {
                     log.info("Oracle/DM数据库，将表名转换为大写: {} -> {}", tableName, actualTableName);
                 }
@@ -566,8 +570,8 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
             
             // 首先尝试使用 DatabaseMetaData 获取字段
             log.debug("尝试使用 DatabaseMetaData.getColumns: catalog={}, schemaPattern={}, tableName={}", 
-                catalog, schemaPattern, actualTableName);
-            try (ResultSet rs = metaData.getColumns(catalog, schemaPattern, actualTableName, "%")) {
+                catalog, actualSchemaPattern, actualTableName);
+            try (ResultSet rs = metaData.getColumns(catalog, actualSchemaPattern, actualTableName, "%")) {
                 int count = 0;
                 while (rs.next()) {
                     Map<String, Object> column = new HashMap<>();
@@ -591,7 +595,7 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
             if (columns.isEmpty()) {
                 log.warn("DatabaseMetaData 未返回字段，尝试使用 SQL 直接查询: tableName={}, schema={}, dbType={}", 
                     actualTableName, schemaPattern, dbType);
-                columns = getColumnsBySql(conn, dbType, schemaPattern, actualTableName);
+                columns = getColumnsBySql(conn, dbType, actualSchemaPattern, actualTableName);
             }
             
             if (columns.isEmpty()) {
@@ -609,8 +613,8 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                 
                 Map<String, String> commentsMap = new HashMap<>();
                 try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                    ps.setString(1, schemaPattern);
-                    ps.setString(2, tableName);
+                    ps.setString(1, actualSchemaPattern);
+                    ps.setString(2, actualTableName);
                     try (ResultSet rs = ps.executeQuery()) {
                         while (rs.next()) {
                             String columnName = rs.getString("COLUMN_NAME");
@@ -630,8 +634,8 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                     String charUsedSql = "SELECT COLUMN_NAME, CHAR_USED FROM ALL_TAB_COLUMNS " +
                                         "WHERE OWNER = ? AND TABLE_NAME = ?";
                     try (PreparedStatement ps = conn.prepareStatement(charUsedSql)) {
-                        ps.setString(1, schemaPattern);
-                        ps.setString(2, tableName);
+                        ps.setString(1, actualSchemaPattern);
+                        ps.setString(2, actualTableName);
                         try (ResultSet rs = ps.executeQuery()) {
                             while (rs.next()) {
                                 String columnName = rs.getString("COLUMN_NAME");
@@ -738,16 +742,23 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
             
             // 获取主键
             List<String> primaryKeys = new ArrayList<>();
-            try (ResultSet rs = metaData.getPrimaryKeys(catalog, schemaPattern, tableName)) {
+            try (ResultSet rs = metaData.getPrimaryKeys(catalog, actualSchemaPattern, actualTableName)) {
                 while (rs.next()) {
                     primaryKeys.add(rs.getString("COLUMN_NAME"));
+                }
+            }
+            if (primaryKeys.isEmpty() && (dbType == DatabaseType.ORACLE || dbType == DatabaseType.DM)) {
+                primaryKeys = getPrimaryKeysBySql(conn, dbType, actualSchemaPattern, actualTableName);
+                if (!primaryKeys.isEmpty()) {
+                    log.info("通过 SQL 查询获取主键: schema={}, table={}, keys={}",
+                        actualSchemaPattern, actualTableName, primaryKeys);
                 }
             }
             structure.put("primaryKeys", primaryKeys);
             
             // 获取索引
             List<Map<String, Object>> indexes = new ArrayList<>();
-            try (ResultSet rs = metaData.getIndexInfo(catalog, schemaPattern, tableName, false, true)) {
+            try (ResultSet rs = metaData.getIndexInfo(catalog, actualSchemaPattern, actualTableName, false, true)) {
                 Map<String, Map<String, Object>> indexMap = new LinkedHashMap<>();
                 while (rs.next()) {
                     String indexName = rs.getString("INDEX_NAME");
@@ -839,8 +850,8 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                 
                 if (sql != null) {
                     try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                        ps.setString(1, schemaPattern);
-                        ps.setString(2, tableName);
+                        ps.setString(1, dbType == DatabaseType.MYSQL ? schemaPattern : actualSchemaPattern);
+                        ps.setString(2, dbType == DatabaseType.MYSQL ? tableName : actualTableName);
                         try (ResultSet rs = ps.executeQuery()) {
                             while (rs.next()) {
                                 Map<String, Object> constraint = new HashMap<>();
@@ -875,8 +886,8 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                 
                 if (sql != null) {
                     try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                        ps.setString(1, schemaPattern);
-                        ps.setString(2, tableName);
+                        ps.setString(1, dbType == DatabaseType.MYSQL ? schemaPattern : actualSchemaPattern);
+                        ps.setString(2, dbType == DatabaseType.MYSQL ? tableName : actualTableName);
                         try (ResultSet rs = ps.executeQuery()) {
                             while (rs.next()) {
                                 Map<String, Object> trigger = new HashMap<>();
@@ -1769,6 +1780,41 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
         return typeName;
     }
     
+    /**
+     * 通过 SQL 查询主键（Oracle/DM 等 DatabaseMetaData.getPrimaryKeys 可能返回空时的备选方案）
+     */
+    private List<String> getPrimaryKeysBySql(Connection conn, DatabaseType dbType,
+            String schema, String tableName) throws SQLException {
+        List<String> primaryKeys = new ArrayList<>();
+        if (schema == null || tableName == null) {
+            return primaryKeys;
+        }
+
+        String sql;
+        if (dbType == DatabaseType.ORACLE || dbType == DatabaseType.DM) {
+            sql = "SELECT cols.COLUMN_NAME " +
+                  "FROM ALL_CONSTRAINTS cons " +
+                  "INNER JOIN ALL_CONS_COLUMNS cols " +
+                  "ON cons.OWNER = cols.OWNER AND cons.CONSTRAINT_NAME = cols.CONSTRAINT_NAME " +
+                  "WHERE cons.CONSTRAINT_TYPE = 'P' " +
+                  "AND cons.OWNER = ? AND cons.TABLE_NAME = ? " +
+                  "ORDER BY cols.POSITION";
+        } else {
+            return primaryKeys;
+        }
+
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, schema);
+            ps.setString(2, tableName);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    primaryKeys.add(rs.getString("COLUMN_NAME"));
+                }
+            }
+        }
+        return primaryKeys;
+    }
+
     /**
      * 通过SQL直接查询字段信息（作为DatabaseMetaData的备选方案）
      */

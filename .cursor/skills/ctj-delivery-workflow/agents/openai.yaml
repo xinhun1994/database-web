@@ -1,0 +1,6 @@
+interface:
+  display_name: "部门交付流程"
+  short_description: "检查安装与项目接入，并统一任务分型、阶段路由和阶段闭环"
+  # @AI-Begin P6rD2 20260611 Codex
+  default_prompt: "使用 $ctj-delivery-workflow：验收类任务直接只读检查；交付类任务先判断是否为任务恢复入口，再判定真实任务类型，必要时恢复上下文和分析影响面；阶段结束输出固定字段并包含 DevOps 工作项；进入 ce-work 前必须核对有效 taskID/bugID；工作项建立后，后续下一步提示词必须继承同一个实际 #taskID 或 #bugID；提交阶段自动用当前工作项生成 scrum -e，-h/-s 必须由用户确认。"
+  # @AI-End P6rD2 20260611 Codex

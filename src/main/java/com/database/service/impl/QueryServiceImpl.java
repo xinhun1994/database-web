@@ -1,17 +1,25 @@
 package com.database.service.impl;
 
 import com.database.common.PageResult;
+import com.database.dto.GuardResult;
 import com.database.dto.QueryDTO;
 import com.database.dto.UpdateDTO;
 import com.database.enums.DatabaseType;
+import com.database.exception.ConfirmRequiredException;
 import com.database.model.ConnectionConfig;
 import com.database.model.QueryHistory;
+import com.database.model.SlowQueryLog;
 import com.database.repository.ConnectionConfigRepository;
+import com.database.repository.SlowQueryLogRepository;
+import com.database.service.MaskingService;
 import com.database.service.QueryHistoryService;
 import com.database.service.QueryService;
+import com.database.service.SqlGuardService;
+import com.database.service.SystemSettingsService;
 import com.database.util.ConnectionManager;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
@@ -27,6 +35,16 @@ public class QueryServiceImpl implements QueryService {
     private final ConnectionConfigRepository repository;
     private final ConnectionManager connectionManager;
     private final QueryHistoryService historyService;
+    // @AI-Begin Qi3Hk 20260625 Claude
+    private final SqlGuardService sqlGuardService;
+    // @AI-End Qi3Hk 20260625 Claude
+    // @AI-Begin Qm9Mk 20260625 Claude
+    private final MaskingService maskingService;
+    // @AI-End Qm9Mk 20260625 Claude
+    // @AI-Begin Qs1Sq 20260625 Claude
+    private final SlowQueryLogRepository slowQueryLogRepository;
+    private final SystemSettingsService systemSettingsService;
+    // @AI-End Qs1Sq 20260625 Claude
     
     @Override
     public PageResult<Map<String, Object>> executeQuery(QueryDTO dto) {
@@ -91,7 +109,16 @@ public class QueryServiceImpl implements QueryService {
                 history.setAffectedRows(result.getTotal().intValue());
             }
             historyService.save(history);
-            
+
+            // @AI-Begin Qk2Mk 20260625 Claude
+            // 结果组装的单一出口处统一脱敏，避免明文随结果返回
+            maskingService.mask(result.getRecords(), getCurrentRole());
+            // @AI-End Qk2Mk 20260625 Claude
+
+            // @AI-Begin Qs2Sq 20260625 Claude
+            recordSlowQuery(config, originalSql, sqlType, executionTime);
+            // @AI-End Qs2Sq 20260625 Claude
+
             return result;
         } catch (Exception e) {
             long executionTime = System.currentTimeMillis() - startTime;
@@ -120,10 +147,22 @@ public class QueryServiceImpl implements QueryService {
         }
         ConnectionConfig config = repository.findById(connectionId)
                 .orElseThrow(() -> new RuntimeException("连接配置不存在"));
-        
+
         DatabaseType dbType = DatabaseType.fromCode(config.getDatabaseType());
-        
+
         String originalSql = dto.getSql().trim();
+
+        // @AI-Begin Qg6Hk 20260625 Claude
+        // 写操作执行前安全预检：READ_ONLY 直接拦截，命中危险规则且未确认则要求二次确认
+        GuardResult guard = sqlGuardService.inspect(originalSql, config);
+        if (guard.isBlocked()) {
+            throw new AccessDeniedException("该连接为只读，禁止执行写操作: " + guard.getHitRules());
+        }
+        if (guard.isNeedConfirm() && !Boolean.TRUE.equals(dto.getConfirmed())) {
+            throw new ConfirmRequiredException(guard);
+        }
+        // @AI-End Qg6Hk 20260625 Claude
+
         String sqlType = detectSqlType(originalSql);
         long startTime = System.currentTimeMillis();
         QueryHistory history = new QueryHistory();
@@ -182,7 +221,11 @@ public class QueryServiceImpl implements QueryService {
             history.setAffectedRows(affectedRows);
             history.setExecutionTimeMs(executionTime);
             historyService.save(history);
-            
+
+            // @AI-Begin Qs3Sq 20260625 Claude
+            recordSlowQuery(config, originalSql, sqlType, executionTime);
+            // @AI-End Qs3Sq 20260625 Claude
+
             return affectedRows;
         } catch (Exception e) {
             long executionTime = System.currentTimeMillis() - startTime;
@@ -204,6 +247,19 @@ public class QueryServiceImpl implements QueryService {
         }
     }
     
+    // @AI-Begin Qm8In 20260625 Claude
+    @Override
+    public GuardResult inspect(QueryDTO dto) {
+        Long connectionId = dto.getConnectionId();
+        if (connectionId == null) {
+            throw new RuntimeException("connectionId不能为空");
+        }
+        ConnectionConfig config = repository.findById(connectionId)
+                .orElseThrow(() -> new RuntimeException("连接配置不存在"));
+        return sqlGuardService.inspect(dto.getSql() == null ? "" : dto.getSql().trim(), config);
+    }
+    // @AI-End Qm8In 20260625 Claude
+
     @Override
     public void updateRecord(UpdateDTO dto) {
         Long connectionId = dto.getConnectionId();
@@ -996,5 +1052,51 @@ public class QueryServiceImpl implements QueryService {
         }
         return null;
     }
+
+    // @AI-Begin Qs4Sq 20260625 Claude
+    /**
+     * 执行耗时超过阈值时记录慢查询；记录失败不影响主流程。
+     */
+    private void recordSlowQuery(ConnectionConfig config, String sql, String sqlType, long executionTime) {
+        try {
+            long threshold = systemSettingsService.getLong("slow_query_threshold_ms", 2000L);
+            if (executionTime < threshold) {
+                return;
+            }
+            SlowQueryLog slow = new SlowQueryLog();
+            slow.setConnectionId(config.getId());
+            slow.setConnectionName(config.getName());
+            slow.setSql(sql);
+            slow.setSqlType(sqlType);
+            slow.setExecutionTimeMs(executionTime);
+            slow.setUsername(getCurrentUsername());
+            slowQueryLogRepository.save(slow);
+        } catch (Exception e) {
+            log.warn("记录慢查询失败（已忽略）: {}", e.getMessage());
+        }
+    }
+    // @AI-End Qs4Sq 20260625 Claude
+
+    // @AI-Begin Qr3Mk 20260625 Claude
+    /**
+     * 获取当前用户角色（取 ROLE_ 前缀的权限并去前缀）。
+     */
+    private String getCurrentRole() {
+        try {
+            Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+            if (authentication != null && authentication.getAuthorities() != null) {
+                return authentication.getAuthorities().stream()
+                        .map(a -> a.getAuthority())
+                        .filter(a -> a != null && a.startsWith("ROLE_"))
+                        .map(a -> a.substring("ROLE_".length()))
+                        .findFirst()
+                        .orElse(null);
+            }
+        } catch (Exception e) {
+            log.warn("获取当前用户角色失败", e);
+        }
+        return null;
+    }
+    // @AI-End Qr3Mk 20260625 Claude
 }
 

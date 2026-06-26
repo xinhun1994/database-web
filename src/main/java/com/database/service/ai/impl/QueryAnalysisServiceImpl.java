@@ -2,6 +2,7 @@ package com.database.service.ai.impl;
 
 import com.database.dto.ai.*;
 import com.database.service.ai.LLMProvider;
+import com.database.service.ai.LLMProviderResolver;
 import com.database.service.ai.QueryAnalysisService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -19,10 +20,7 @@ import java.util.stream.Collectors;
 @Slf4j
 public class QueryAnalysisServiceImpl implements QueryAnalysisService {
     
-    private final List<LLMProvider> llmProviders;
-    
-    @Value("${ai.default-provider:doubao}")
-    private String defaultProvider;
+    private final LLMProviderResolver llmProviderResolver;
     
     @Value("${ai.query-analysis.max-sample-rows:1000}")
     private Integer maxSampleRows;
@@ -406,7 +404,7 @@ public class QueryAnalysisServiceImpl implements QueryAnalysisService {
      */
     private List<String> generateInsights(String sql, QueryAnalysisRequest.ResultData resultData, QueryAnalysisResponse response) {
         try {
-            LLMProvider provider = getLLMProvider();
+            LLMProvider provider = llmProviderResolver.getAvailableProvider();
             if (provider == null || !provider.isAvailable()) {
                 log.warn("LLM Provider不可用，跳过AI洞察生成");
                 return Collections.emptyList();
@@ -480,16 +478,6 @@ public class QueryAnalysisServiceImpl implements QueryAnalysisService {
             log.error("生成数据洞察失败", e);
             return Collections.emptyList();
         }
-    }
-    
-    /**
-     * 获取LLM Provider
-     */
-    private LLMProvider getLLMProvider() {
-        return llmProviders.stream()
-            .filter(p -> p.getName().equals(defaultProvider) && p.isAvailable())
-            .findFirst()
-            .orElse(null);
     }
 }
 

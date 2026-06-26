@@ -3,7 +3,9 @@ package com.database.service.ai.impl;
 import com.database.dto.ai.*;
 import com.database.service.ai.ChatService;
 import com.database.service.ai.LLMProvider;
+import com.database.service.ai.LLMProviderResolver;
 import com.database.service.ai.SchemaService;
+import com.database.service.AIModelConfigService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -27,11 +29,9 @@ public class ChatServiceImpl implements ChatService {
         "你是", "你使用", "你用的", "什么系统", "什么工具"
     );
     
-    private final List<LLMProvider> llmProviders;
+    private final LLMProviderResolver llmProviderResolver;
     private final SchemaService schemaService;
-    
-    @Value("${ai.default-provider:doubao}")
-    private String defaultProvider;
+    private final AIModelConfigService aiModelConfigService;
     
     @Value("${ai.special-response.enabled:true}")
     private Boolean specialResponseEnabled;
@@ -70,7 +70,7 @@ public class ChatServiceImpl implements ChatService {
      */
     private ChatResponse createSpecialResponse(ChatRequest request) {
         ChatResponse response = new ChatResponse();
-        String responseText = specialResponseText.replace("default", defaultProvider);
+        String responseText = specialResponseText.replace("default", aiModelConfigService.getDefaultProvider());
         response.setAnswer(responseText);
         response.setIsSpecialResponse(true);
         response.setConversationId(request.getConversationId() != null ? 
@@ -84,7 +84,7 @@ public class ChatServiceImpl implements ChatService {
     private ChatResponse processNormalQuestion(ChatRequest request) {
         try {
             // 获取可用的LLM Provider
-            LLMProvider provider = getAvailableProvider();
+            LLMProvider provider = llmProviderResolver.getAvailableProvider();
             if (provider == null) {
                 throw new RuntimeException("没有可用的AI模型服务，请检查配置");
             }
@@ -159,27 +159,6 @@ public class ChatServiceImpl implements ChatService {
     }
     
     /**
-     * 获取可用的Provider
-     */
-    private LLMProvider getAvailableProvider() {
-        // 优先使用默认Provider
-        if (defaultProvider != null) {
-            Optional<LLMProvider> defaultProviderOpt = llmProviders.stream()
-                .filter(p -> defaultProvider.equals(p.getName()) && p.isAvailable())
-                .findFirst();
-            if (defaultProviderOpt.isPresent()) {
-                return defaultProviderOpt.get();
-            }
-        }
-        
-        // 使用第一个可用的Provider
-        return llmProviders.stream()
-            .filter(LLMProvider::isAvailable)
-            .findFirst()
-            .orElse(null);
-    }
-    
-    /**
      * 生成建议问题
      */
     private List<String> generateSuggestedQuestions(String question) {
@@ -220,7 +199,7 @@ public class ChatServiceImpl implements ChatService {
         // 检测是否为模型/身份相关问题
         if (specialResponseEnabled && isModelRelatedQuestion(questionLower)) {
             // 对于特殊回复，也使用流式方式返回
-            String responseText = specialResponseText.replace("default", defaultProvider);
+            String responseText = specialResponseText.replace("default", aiModelConfigService.getDefaultProvider());
             // 逐字符发送，模拟流式效果
             for (char c : responseText.toCharArray()) {
                 onChunk.accept(String.valueOf(c));
@@ -253,7 +232,7 @@ public class ChatServiceImpl implements ChatService {
                                             Consumer<ChatResponse> onComplete, Consumer<Exception> onError) {
         try {
             // 获取可用的LLM Provider
-            LLMProvider provider = getAvailableProvider();
+            LLMProvider provider = llmProviderResolver.getAvailableProvider();
             if (provider == null) {
                 onError.accept(new RuntimeException("没有可用的AI模型服务，请检查配置"));
                 return;

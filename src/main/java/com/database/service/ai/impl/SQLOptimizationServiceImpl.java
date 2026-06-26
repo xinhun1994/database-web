@@ -5,14 +5,15 @@ import com.database.enums.DatabaseType;
 import com.database.model.ConnectionConfig;
 import com.database.repository.ConnectionConfigRepository;
 import com.database.service.ai.LLMProvider;
+import com.database.service.ai.LLMProviderResolver;
 import com.database.service.ai.SchemaService;
 import com.database.service.ai.SQLOptimizationService;
+import com.database.service.ai.AIResponseCacheService;
 import com.database.util.ConnectionManager;
 import com.database.util.ExecutionPlanUtil;
 import com.database.exception.AiServiceException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.sql.Connection;
@@ -26,20 +27,24 @@ import java.util.*;
 @Slf4j
 public class SQLOptimizationServiceImpl implements SQLOptimizationService {
     
-    private final List<LLMProvider> llmProviders;
+    private final LLMProviderResolver llmProviderResolver;
     private final SchemaService schemaService;
     private final ConnectionManager connectionManager;
     private final ConnectionConfigRepository connectionConfigRepository;
     private final ExecutionPlanUtil executionPlanUtil;
-    
-    @Value("${ai.default-provider:doubao}")
-    private String defaultProvider;
+    private final AIResponseCacheService aiResponseCacheService;
     
     @Override
     public SQLOptimizationResponse optimizeSQL(SQLOptimizationRequest request) {
         String sql = request.getSql();
         if (sql == null || sql.trim().isEmpty()) {
             throw AiServiceException.badRequest("SQL语句不能为空");
+        }
+
+        Optional<SQLOptimizationResponse> cached = aiResponseCacheService.get(
+                "SQL_OPTIMIZATION", request, SQLOptimizationResponse.class);
+        if (cached.isPresent()) {
+            return cached.get();
         }
         
         // 获取连接配置
@@ -101,6 +106,7 @@ public class SQLOptimizationServiceImpl implements SQLOptimizationService {
         }
         // @AI-End vQ8k2 20260428 Qoder
         
+        aiResponseCacheService.put("SQL_OPTIMIZATION", request, response);
         return response;
     }
     
@@ -169,7 +175,7 @@ public class SQLOptimizationServiceImpl implements SQLOptimizationService {
      */
     private List<OptimizationSuggestion> analyzeByAI(String sql, String executionPlan, Long connectionId, DatabaseType dbType) {
         try {
-            LLMProvider provider = getLLMProvider();
+            LLMProvider provider = llmProviderResolver.getAvailableProvider();
             if (provider == null || !provider.isAvailable()) {
                 log.warn("LLM Provider不可用，跳过AI分析");
                 return Collections.emptyList();
@@ -314,7 +320,7 @@ public class SQLOptimizationServiceImpl implements SQLOptimizationService {
         }
 
         try {
-            LLMProvider provider = getLLMProvider();
+            LLMProvider provider = llmProviderResolver.getAvailableProvider();
             if (provider == null || !provider.isAvailable()) {
                 log.warn("LLM Provider不可用，跳过AI生成优化SQL");
                 return null;
@@ -402,16 +408,6 @@ public class SQLOptimizationServiceImpl implements SQLOptimizationService {
             .orElse(null);
     }
     // @AI-End pR3mN 20260428 Qoder
-    
-    /**
-     * 获取LLM Provider
-     */
-    private LLMProvider getLLMProvider() {
-        return llmProviders.stream()
-            .filter(p -> p.getName().equals(defaultProvider) && p.isAvailable())
-            .findFirst()
-            .orElse(null);
-    }
     
     /**
      * 转换ConnectionConfig为DTO

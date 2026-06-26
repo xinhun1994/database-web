@@ -120,7 +120,7 @@ const SENSITIVE_PATH_PATTERNS = [
   /^\/api\/connection(\/test)?$/,
   /^\/api\/connection\/\d+$/,
   /^\/api\/query\/(execute|update|export|update-record)$/,
-  /^\/api\/ai\/sql\/(audit|optimize|generate|autocomplete)$/,
+  /^\/api\/ai\/sql\/(audit|optimize|generate|autocomplete|error-fix)$/,
   /^\/api\/ai\/query\/analyze$/,
   /^\/api\/ai\/chat/,
   /^\/api\/ai\/database\/insights/,

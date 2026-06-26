@@ -1,7 +1,7 @@
 export interface ConnectionConfig {
   id?: number;
   name: string;
-  databaseType: 'oracle' | 'mysql' | 'dm' | 'gaussdb' | 'redis';
+  databaseType: 'oracle' | 'mysql' | 'dm' | 'gaussdb' | 'redis' | 'kafka';
   host: string;
   port: number;
   database: string;
@@ -9,6 +9,10 @@ export interface ConnectionConfig {
   password: string;
   schema?: string;
   autoCommit?: boolean;
+  // @AI-Begin Ts8Ev 20260625 Claude
+  env?: 'DEV' | 'TEST' | 'STAGING' | 'PROD';
+  writeProtection?: 'NONE' | 'CONFIRM' | 'READ_ONLY';
+  // @AI-End Ts8Ev 20260625 Claude
   dynamicParams?: Record<string, string> | string; // 可以是对象或JSON字符串
 }
 
@@ -431,6 +435,53 @@ export interface StatisticsQueryRecord {
 export interface SystemSettingsDTO {
   sqlExecutionConnectionTimeout: number;
   sqlQueryConnectionTimeout: number;
+  kafkaLagWarningThreshold?: number;
+  kafkaLagCriticalThreshold?: number;
+}
+
+export interface AIModelOptionDTO {
+  id: string;
+  name?: string;
+}
+
+export interface AIModelListModelsRequestDTO {
+  provider: string;
+  apiKey?: string;
+  baseUrl?: string;
+}
+
+export interface AIModelProviderConfigDTO {
+  apiKey?: string;
+  apiKeyConfigured?: boolean;
+  baseUrl?: string;
+  model?: string;
+  temperature?: number;
+  maxTokens?: number;
+  connectTimeout?: number;
+  readTimeout?: number;
+  writeTimeout?: number;
+  retryCount?: number;
+  enableThinking?: boolean;
+}
+
+export interface AIFeatureFlagsDTO {
+  sqlGeneration: boolean;
+  sqlOptimization: boolean;
+  queryAnalysis: boolean;
+  chat: boolean;
+  sqlAudit: boolean;
+  errorFix: boolean;
+  autocomplete: boolean;
+  insights: boolean;
+  auditEnforceOnExecute: boolean;
+}
+
+export interface AIModelSettingsDTO {
+  enabled: boolean;
+  defaultProvider: string;
+  deepseek: AIModelProviderConfigDTO;
+  doubao: AIModelProviderConfigDTO;
+  features: AIFeatureFlagsDTO;
 }
 
 // 统计查询相关类型定义

@@ -1,5 +1,6 @@
 package com.database.controller;
 
+import com.database.annotation.Audited;
 import com.database.annotation.RequireRole;
 import com.database.common.PageResult;
 import com.database.common.Result;
@@ -77,7 +78,7 @@ public class BatchExecutionController {
                 response.setFileId(fileId);
                 response.setFileName(fileName);
                 response.setFileSize(file.getSize());
-                response.setContent(content);
+                attachContentIfSmall(response, content);
                 response.setSqlCount(null); // 未解析
                 response.setUploadTime(uploadTime);
                 response.setWarning(parseWarning);
@@ -103,7 +104,7 @@ public class BatchExecutionController {
             response.setFileId(fileId);
             response.setFileName(fileName);
             response.setFileSize(file.getSize());
-            response.setContent(content);
+            attachContentIfSmall(response, content);
             response.setSqlCount(parseInfo.getSqlCount());
             response.setUploadTime(System.currentTimeMillis() - startParseTime);
             response.setWarning(parseWarning);
@@ -177,13 +178,13 @@ public class BatchExecutionController {
             UploadResponse response = new UploadResponse();
             response.setFileId(fileId);
             response.setFileName(fileInfo.getFileName());
-            response.setFileSize((long) fileInfo.getContent().length());
-            response.setContent(fileInfo.getContent());
+            response.setFileSize(fileInfo.getFileSize());
+            attachContentIfSmall(response, fileInfo.getContent());
             response.setSqlCount(fileInfo.getSqlCount());
 
             // 如果文件未解析（超过5MB），添加警告信息
             if (fileInfo.getSqlCount() == null) {
-                response.setWarning("文件超过5MB，执行时再解析SQL");
+                response.setWarning("文件较大，执行时再流式解析SQL");
             }
 
             // 添加SQL语句详情
@@ -258,7 +259,7 @@ public class BatchExecutionController {
                         response.setFileId(fileId);
                         response.setFileName(fileName);
                         response.setFileSize(file.getSize());
-                        response.setContent(content);
+                        attachContentIfSmall(response, content);
                         response.setSqlCount(shouldParse ? parseInfo.getSqlCount() : null);
                         response.setUploadTime(uploadTime);
                         response.setWarning(parseWarning);
@@ -325,6 +326,9 @@ public class BatchExecutionController {
      */
     @PostMapping("/start")
     @RequireRole({"ADMIN", "EXECUTE"})
+    // @AI-Begin Rq3Xx 20260626 Claude
+    @Audited(action = "BATCH_SQL")
+    // @AI-End Rq3Xx 20260626 Claude
     public Result<StartExecutionResponse> startExecution(@Valid @RequestBody BatchExecutionRequest request) {
         try {
             String taskId = batchExecutionService.startBatchExecution(request);
@@ -384,24 +388,6 @@ public class BatchExecutionController {
         } catch (Exception e) {
             log.error("获取解析进度失败", e);
             return Result.error("获取解析进度失败: " + e.getMessage());
-        }
-    }
-    
-    /**
-     * 执行出错时用户决策：继续或停止（仅边解析边执行且 promptOnError 时有效）
-     */
-    @PostMapping("/error-decision/{taskId}")
-    @RequireRole({"ADMIN", "EXECUTE"})
-    public Result<Void> submitErrorDecision(
-            @PathVariable String taskId,
-            @RequestBody ErrorDecisionRequest request) {
-        try {
-            batchExecutionServiceImpl.submitErrorDecision(taskId, 
-                Boolean.TRUE.equals(request.getContinue()));
-            return Result.success(null);
-        } catch (Exception e) {
-            log.error("提交错误决策失败: taskId={}", taskId, e);
-            return Result.error("操作失败: " + e.getMessage());
         }
     }
     
@@ -588,6 +574,50 @@ public class BatchExecutionController {
     }
     
     /**
+     * 获取已上传文件的 content 预览（大文件仅返回前 N 字符，避免前后端 OOM）
+     */
+    @GetMapping("/file/{fileId}/preview")
+    @RequireRole({"ADMIN", "EXECUTE"})
+    public Result<FilePreviewResponse> getFilePreview(
+            @PathVariable String fileId,
+            @RequestParam(value = "maxLength", defaultValue = "65536") Integer maxLength) {
+        try {
+            String preview = batchExecutionServiceImpl.getFileContentPreview(fileId, maxLength);
+            FilePreviewResponse response = new FilePreviewResponse();
+            response.setFileId(fileId);
+            response.setContent(preview);
+            response.setTruncated(preview.contains("文件过大"));
+            return Result.success(response);
+        } catch (Exception e) {
+            log.error("获取文件预览失败: fileId={}", fileId, e);
+            return Result.error("获取文件内容失败: " + e.getMessage());
+        }
+    }
+
+    /** 大文件不在上传响应中返回全文，避免内存重复占用 */
+    private void attachContentIfSmall(UploadResponse response, String content) {
+        if (content != null && content.length() <= BatchExecutionServiceImpl.MAX_CONTENT_RETURN_SIZE) {
+            response.setContent(content);
+        }
+    }
+    
+    /**
+     * 文件内容预览响应
+     */
+    public static class FilePreviewResponse {
+        private String fileId;
+        private String content;
+        private Boolean truncated;
+
+        public String getFileId() { return fileId; }
+        public void setFileId(String fileId) { this.fileId = fileId; }
+        public String getContent() { return content; }
+        public void setContent(String content) { this.content = content; }
+        public Boolean getTruncated() { return truncated; }
+        public void setTruncated(Boolean truncated) { this.truncated = truncated; }
+    }
+
+    /**
      * 上传响应
      */
     public static class UploadResponse {
@@ -655,16 +685,6 @@ public class BatchExecutionController {
         
         public String getTaskId() { return taskId; }
         public void setTaskId(String taskId) { this.taskId = taskId; }
-    }
-    
-    /**
-     * 错误决策请求（继续/停止）
-     */
-    public static class ErrorDecisionRequest {
-        private Boolean continue_;  // continue 为 Java 关键字，用 continue_ 或 getContinue()
-        
-        public Boolean getContinue() { return continue_; }
-        public void setContinue(Boolean c) { this.continue_ = c; }
     }
     
     /**

@@ -30,7 +30,15 @@ public class ConnectionDTO {
     private String schema;
     
     private Boolean autoCommit = true;
-    
+
+    // @AI-Begin Dt6Ev 20260625 Claude
+    /** 环境：DEV/TEST/STAGING/PROD，默认 DEV */
+    private String env = "DEV";
+
+    /** 写保护模式：NONE/CONFIRM/READ_ONLY，默认 NONE */
+    private String writeProtection = "NONE";
+    // @AI-End Dt6Ev 20260625 Claude
+
     /**
      * 动态参数配置（Map格式）
      * 格式：{"param1": "value1", "param2": "value2"}

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Java 静态架构规范"
+  short_description: "Java架构review、红线扫描、优先级与守护测试"
+  default_prompt: "使用 $ctj-java-arch-spec 对 Java 工程进行生产级静态架构审查，输出扫描结论、优先级、红线项、治理项、阻断判断和验证证据。"

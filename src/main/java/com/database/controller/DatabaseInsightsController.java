@@ -1,5 +1,7 @@
 package com.database.controller;
 
+import com.database.annotation.AIEndpoint;
+import com.database.annotation.RequireRole;
 import com.database.common.Result;
 import com.database.config.AIConfig;
 import com.database.dto.ai.DatabaseInsightsRequest;
@@ -24,12 +26,14 @@ import java.util.Map;
 @RequestMapping("/api/ai/database")
 @RequiredArgsConstructor
 @Slf4j
+@RequireRole({"ADMIN", "EXECUTE"})
 public class DatabaseInsightsController {
     
     private final DatabaseInsightsService databaseInsightsService;
     private final AIConfig aiConfig;
     
     @PostMapping("/insights")
+    @AIEndpoint("DATABASE_INSIGHTS")
     public Result<DatabaseInsightsResponse> insights(@Valid @RequestBody DatabaseInsightsRequest request) {
         if (!aiConfig.isInsightsEnabled()) {
             log.warn("数据库洞察功能已禁用，拒绝请求");
@@ -46,6 +50,7 @@ public class DatabaseInsightsController {
      * 使用Server-Sent Events (SSE)实时推送洞察生成进度和结果
      */
     @PostMapping(value = "/insights/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @AIEndpoint("DATABASE_INSIGHTS")
     public SseEmitter insightsStream(@Valid @RequestBody DatabaseInsightsRequest request, HttpServletRequest httpRequest) {
         if (!aiConfig.isInsightsEnabled()) {
             log.warn("数据库洞察功能已禁用，拒绝流式请求");

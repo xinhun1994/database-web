@@ -1,4 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+// @AI-Begin ET006 20260626 Claude
+import { useNavigate } from 'react-router-dom';
+// @AI-End ET006 20260626 Claude
 import {
   Card,
   Select,
@@ -23,9 +26,13 @@ import {
   Spin,
   Dropdown,
   Menu,
+  Drawer,
 } from 'antd';
 import type { SortOrder } from 'antd/es/table/interface';
 import {
+  // @AI-Begin pR3mX 20260626 Claude
+  HistoryOutlined,
+  // @AI-End pR3mX 20260626 Claude
   PlayCircleOutlined,
   SaveOutlined,
   RollbackOutlined,
@@ -38,6 +45,7 @@ import {
   BulbOutlined,
   RobotOutlined,
   CopyOutlined,
+  CommentOutlined,
 } from '@ant-design/icons';
 import api from '../utils/api';
 import { formatDateTimeForDisplay } from '../utils/dateFormat';
@@ -61,19 +69,38 @@ import {
 } from '../types';
 import EditableTable from './EditableTable';
 import SqlEditor from './SqlEditor';
+import AIChatPanel from './AIChatPanel';
 import { useAuth } from '../contexts/AuthContext';
 import { useAIConfig } from '../contexts/AIConfigContext';
+// @AI-Begin Qx1Ev 20260625 Claude
+import { useTransaction } from '../contexts/TransactionContext';
+// @AI-End Qx1Ev 20260625 Claude
+// @AI-Begin hK7nZ 20260626 Claude
+import QueryHistoryComponent from './QueryHistory';
+// @AI-End hK7nZ 20260626 Claude
+// @AI-Begin Zp4Fn 20260626 Claude
+import type { MenuProps } from 'antd';
+import { StarOutlined } from '@ant-design/icons';
+// @AI-End Zp4Fn 20260626 Claude
 
 const { TextArea } = Input;
 
 const QueryEditor: React.FC = () => {
   const { hasAnyRole, user } = useAuth();
-  const { aiEnabled, features } = useAIConfig();
+  const { aiEnabled, features, auditEnforceOnExecute, insightsMaxTablesWithoutSelection } = useAIConfig();
+  // @AI-Begin Qx2Ev 20260625 Claude
+  const { updateTx } = useTransaction();
+  // @AI-Begin ET007 20260626 Claude
+  const navigate = useNavigate();
+  // @AI-End ET007 20260626 Claude
+  // @AI-End Qx2Ev 20260625 Claude
   const sqlGenerationAvailable = aiEnabled && features.sqlGeneration;
   const sqlOptimizationAvailable = aiEnabled && features.sqlOptimization;
   const sqlAuditAvailable = aiEnabled && features.sqlAudit;
   const queryAnalysisAvailable = aiEnabled && features.queryAnalysis;
   const insightsAvailable = aiEnabled && features.insights;
+  const errorFixAvailable = aiEnabled && features.errorFix;
+  const chatAvailable = aiEnabled && features.chat;
   const canExecuteUpdate = hasAnyRole(['ADMIN', 'EXECUTE']);
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
   const [selectedConnectionId, setSelectedConnectionId] = useState<number | undefined>();
@@ -140,6 +167,14 @@ const QueryEditor: React.FC = () => {
   const [errorFixResult, setErrorFixResult] = useState<SQLErrorFixResponse | null>(null);
   const [errorFixError, setErrorFixError] = useState<string | null>(null);
   const [errorFixPayload, setErrorFixPayload] = useState<SQLErrorFixRequest | null>(null);
+  const [copilotDrawerVisible, setCopilotDrawerVisible] = useState(false);
+  const [insightsSetupVisible, setInsightsSetupVisible] = useState(false);
+  // @AI-Begin Yd8Nw 20260626 Claude
+  const [snippets, setSnippets] = useState<Array<{ id: number; name: string; content: string }>>([]);
+  // @AI-End Yd8Nw 20260626 Claude
+  const [insightsTargetTables, setInsightsTargetTables] = useState<string[]>([]);
+  const [availableInsightTables, setAvailableInsightTables] = useState<string[]>([]);
+  const [insightsSetupLoading, setInsightsSetupLoading] = useState(false);
   
   const { Text } = Typography;
   const { Panel } = Collapse;
@@ -156,15 +191,29 @@ const QueryEditor: React.FC = () => {
 
   useEffect(() => {
     loadConnections();
+    // @AI-Begin Qb6Jm 20260626 Claude
+    loadSnippets();
+    // @AI-End Qb6Jm 20260626 Claude
   }, []);
+
+  // @AI-Begin Lv1Ce 20260626 Claude
+  const loadSnippets = async () => {
+    try {
+      const res = await api.get('/sql-snippets');
+      setSnippets(res.data || []);
+    } catch (_) {}
+  };
+  // @AI-End Lv1Ce 20260626 Claude
 
   const loadConnections = async () => {
     try {
       const result = await api.get('/connection');
-      // 排除Redis类型的连接
+      // @AI-Begin x2H8p 20260512 @@Qoder
+      // 排除 Redis / Kafka（非 JDBC SQL 数据源）
       const filteredConnections = (result.data || []).filter(
-        (conn: ConnectionConfig) => conn.databaseType !== 'redis'
+        (conn: ConnectionConfig) => conn.databaseType !== 'redis' && conn.databaseType !== 'kafka'
       );
+      // @AI-End x2H8p 20260512 @@Qoder
       setConnections(filteredConnections);
     } catch (error: any) {
       message.error('加载连接列表失败: ' + error.message);
@@ -459,6 +508,9 @@ const QueryEditor: React.FC = () => {
     try {
       const result = await api.get(`/connection/${selectedConnectionId}`);
       setAutoCommit(result.data?.autoCommit ?? true);
+      // @AI-Begin Qx7Ev 20260625 Claude
+      updateTx({ connectionId: selectedConnectionId, connectionName: result.data?.name, autoCommit: result.data?.autoCommit ?? true, hasUncommitted: false });
+      // @AI-End Qx7Ev 20260625 Claude
     } catch (error: any) {
       message.error('加载连接信息失败: ' + error.message);
     }
@@ -616,6 +668,28 @@ const QueryEditor: React.FC = () => {
     return tables.length > 0 ? tables[0] : null;
   };
 
+  const fetchTablePrimaryKeys = async (connectionId: number, tableName: string): Promise<string[]> => {
+    const tableParts = tableName.split('.');
+    const schema = tableParts.length > 1 ? tableParts[0] : undefined;
+    const actualTableName = tableParts.length > 1 ? tableParts[1] : tableParts[0];
+
+    const params: Record<string, string> = { tableName: actualTableName };
+    if (schema) {
+      params.schema = schema;
+    }
+
+    try {
+      const structureResult = await api.get(`/object/${connectionId}/table-structure`, { params });
+      return structureResult.data?.primaryKeys || [];
+    } catch (error) {
+      console.warn('获取主键信息失败', error);
+      return [];
+    }
+  };
+
+  const findRecordKey = (columnName: string, recordKeys: string[]): string | undefined =>
+    recordKeys.find((key) => key.toLowerCase() === columnName.toLowerCase());
+
   const executeQuery = async () => {
     if (!selectedConnectionId) {
       message.warning('请先选择连接');
@@ -662,6 +736,11 @@ const QueryEditor: React.FC = () => {
       message.error(
         `"执行查询"按钮只能执行 SELECT 查询，检测到以下非查询语句：\n${nonSelectStatements.join('\n')}\n请使用"执行更新"按钮执行这些语句。`
       );
+      return;
+    }
+
+    const auditPassed = await ensureAuditPassed(sqlStatements);
+    if (!auditPassed) {
       return;
     }
 
@@ -763,6 +842,19 @@ const QueryEditor: React.FC = () => {
       return;
     }
 
+    const auditPassed = await ensureAuditPassed(sqlStatements);
+    if (!auditPassed) {
+      return;
+    }
+
+    // @AI-Begin Qp4Ev 20260625 Claude
+    // 危险操作前置预检：只读连接直接拦截，命中危险规则需二次确认
+    const dangerConfirmed = await ensureDangerConfirmed(sqlStatements);
+    if (!dangerConfirmed) {
+      return;
+    }
+    // @AI-End Qp4Ev 20260625 Claude
+
     setLoading(true);
     const results: Array<{ sql: string; result: QueryResult | null; error?: string }> = [];
     let totalAffectedRows = 0;
@@ -783,6 +875,11 @@ const QueryEditor: React.FC = () => {
           if (selectedConnection?.databaseType === 'redis') {
             requestData.databaseIndex = redisDatabase;
           }
+
+          // @AI-Begin Qr5Ev 20260625 Claude
+          // 已通过前置预检（含二次确认），回带确认标记放行后端 guard
+          requestData.confirmed = true;
+          // @AI-End Qr5Ev 20260625 Claude
 
           // 执行更新同样可能是长事务，这里禁用前端超时，让后端决定超时策略。
           const result = await api.post('/query/update', requestData, { timeout: 0 });
@@ -824,6 +921,12 @@ const QueryEditor: React.FC = () => {
       // 显示执行结果摘要
       const successCount = results.filter(r => r.result !== null).length;
       const failCount = results.filter(r => r.error).length;
+      // @AI-Begin Qx6Ev 20260625 Claude
+      // 手动提交模式下成功写入即标记存在未提交事务
+      if (!autoCommit && successCount > 0) {
+        updateTx({ connectionId: selectedConnectionId, connectionName: selectedConnection?.name, autoCommit, hasUncommitted: true });
+      }
+      // @AI-End Qx6Ev 20260625 Claude
       if (failCount === 0) {
         message.success(`所有更新执行成功，总影响行数: ${totalAffectedRows}`);
       } else {
@@ -846,6 +949,9 @@ const QueryEditor: React.FC = () => {
     try {
       await api.post(`/query/${selectedConnectionId}/autocommit?autoCommit=${checked}`);
       setAutoCommit(checked);
+      // @AI-Begin Qx3Ev 20260625 Claude
+      updateTx({ connectionId: selectedConnectionId, connectionName: selectedConnection?.name, autoCommit: checked, hasUncommitted: false });
+      // @AI-End Qx3Ev 20260625 Claude
       message.success(`已${checked ? '开启' : '关闭'}自动提交`);
     } catch (error: any) {
       message.error('设置失败: ' + error.message);
@@ -856,6 +962,9 @@ const QueryEditor: React.FC = () => {
     if (!selectedConnectionId) return;
     try {
       await api.post(`/query/${selectedConnectionId}/commit`);
+      // @AI-Begin Qx4Ev 20260625 Claude
+      updateTx({ hasUncommitted: false });
+      // @AI-End Qx4Ev 20260625 Claude
       message.success('提交成功');
     } catch (error: any) {
       message.error('提交失败: ' + error.message);
@@ -866,6 +975,9 @@ const QueryEditor: React.FC = () => {
     if (!selectedConnectionId) return;
     try {
       await api.post(`/query/${selectedConnectionId}/rollback`);
+      // @AI-Begin Qx5Ev 20260625 Claude
+      updateTx({ hasUncommitted: false });
+      // @AI-End Qx5Ev 20260625 Claude
       message.success('回滚成功');
     } catch (error: any) {
       message.error('回滚失败: ' + error.message);
@@ -915,27 +1027,10 @@ const QueryEditor: React.FC = () => {
       const sqlForExport = currentResult?.sql || sql;
       
       let primaryKeys: string[] = [];
-      
+
       // 对于UPDATE，尝试获取主键信息
       if (exportFormat === 'UPDATE' && selectedConnectionId && values.tableName) {
-        try {
-          // 解析表名（可能包含schema）
-          const tableParts = values.tableName.split('.');
-          const schema = tableParts.length > 1 ? tableParts[0] : undefined;
-          const actualTableName = tableParts.length > 1 ? tableParts[1] : tableParts[0];
-          
-          const params: any = { tableName: actualTableName };
-          if (schema) {
-            params.schema = schema;
-          }
-          
-          const structureResult = await api.get(`/object/${selectedConnectionId}/table-structure`, { params });
-          if (structureResult.data?.primaryKeys) {
-            primaryKeys = structureResult.data.primaryKeys;
-          }
-        } catch (error) {
-          console.warn('获取主键信息失败，将使用所有列作为WHERE条件', error);
-        }
+        primaryKeys = await fetchTablePrimaryKeys(selectedConnectionId, values.tableName);
       }
 
       setExportModalVisible(false);
@@ -951,6 +1046,43 @@ const QueryEditor: React.FC = () => {
 
   const performExport = async (format: string, tableName: string | null, primaryKeys: string[], sqlForExport: string, scope: 'CURRENT_PAGE' | 'ALL' = 'CURRENT_PAGE') => {
     if (!selectedConnectionId) return;
+
+    // @AI-Begin ET008 20260626 Claude
+    // 全量导出走异步任务队列，避免 OOM 和 HTTP 超时
+    if (scope === 'ALL') {
+      setExportLoading(true);
+      try {
+        // @AI-Begin ET018 20260626 Claude
+        await api.post('/export-tasks', {
+          connectionId: selectedConnectionId,
+          sql: sqlForExport,
+          format,
+          tableName: tableName || undefined,
+          primaryKeys: primaryKeys?.length ? primaryKeys : undefined,
+        });
+        // @AI-End ET018 20260626 Claude
+        message.success({
+          content: (
+            <span>
+              导出任务已提交，后台处理中。
+              <a
+                style={{ marginLeft: 8 }}
+                onClick={() => navigate('/export-tasks')}
+              >
+                查看导出任务
+              </a>
+            </span>
+          ),
+          duration: 6,
+        });
+      } catch (err: any) {
+        message.error('提交导出任务失败：' + (err.response?.data?.message || err.message));
+      } finally {
+        setExportLoading(false);
+      }
+      return;
+    }
+    // @AI-End ET008 20260626 Claude
 
     setExportLoading(true);
     // 使用 ref 来保存 hideLoading 函数，以便在进度回调中更新
@@ -1082,11 +1214,8 @@ const QueryEditor: React.FC = () => {
     if (!selectedConnectionId || !editingRecord) return;
     try {
       const values = await form.validateFields();
-      // 这里需要根据实际情况构建更新条件
-      // 简化处理：假设第一个字段是主键
-      // 排除"RN"字段
-      const keys = Object.keys(editingRecord).filter((key) => key.toUpperCase() !== 'RN');
-      if (keys.length === 0) {
+      const recordKeys = Object.keys(editingRecord).filter((key) => key.toUpperCase() !== 'RN');
+      if (recordKeys.length === 0) {
         message.warning('无法确定更新条件');
         return;
       }
@@ -1100,20 +1229,39 @@ const QueryEditor: React.FC = () => {
         return;
       }
 
+      const primaryKeys = (await fetchTablePrimaryKeys(selectedConnectionId, tableName)).filter(
+        (key) => key.toUpperCase() !== 'RN'
+      );
+
       const where: Record<string, any> = {};
       const data: Record<string, any> = {};
+      const pkRecordKeys = new Set<string>();
 
-      // 假设第一个字段是主键，用于where条件
-      where[keys[0]] = editingRecord[keys[0]];
+      if (primaryKeys.length > 0) {
+        for (const pk of primaryKeys) {
+          const recordKey = findRecordKey(pk, recordKeys);
+          if (!recordKey) {
+            message.error(`查询结果中缺少主键列「${pk}」，无法准确定位记录。请确保 SQL 包含所有主键字段。`);
+            return;
+          }
+          pkRecordKeys.add(recordKey.toLowerCase());
+          where[recordKey] = editingRecord[recordKey];
+        }
+      } else {
+        message.error('无法获取表主键信息，无法进行保存');
+        return;
+      }
 
-      // 其他字段用于更新，只包含有变化的字段
-      for (const key of keys.slice(1)) {
+      // 只更新非主键且有变化的字段
+      for (const key of recordKeys) {
+        if (pkRecordKeys.has(key.toLowerCase())) {
+          continue;
+        }
         if (values[key] !== undefined && values[key] !== editingRecord[key]) {
           data[key] = values[key];
         }
       }
 
-      // 检查是否有需要更新的字段
       if (Object.keys(data).length === 0) {
         message.warning('没有字段需要更新');
         return;
@@ -1319,14 +1467,118 @@ const QueryEditor: React.FC = () => {
     try {
       const result = await api.post('/ai/sql/audit', payload);
       setAuditResult(result.data);
+      return result.data as SQLAuditResponse;
     } catch (error: any) {
       const errorMessage = error?.message || 'SQL审计失败';
       setAuditError(errorMessage);
       message.error('SQL审计失败: ' + errorMessage);
+      return null;
     } finally {
       setAuditLoading(false);
     }
   };
+
+  const ensureAuditPassed = async (statements: string[]): Promise<boolean> => {
+    if (!auditEnforceOnExecute || !sqlAuditAvailable || !selectedConnectionId) {
+      return true;
+    }
+
+    for (const statement of statements) {
+      try {
+        const result = await api.post('/ai/sql/audit', {
+          connectionId: selectedConnectionId,
+          sql: statement,
+          userId: user?.id,
+          userRole: user?.role,
+        });
+        const audit = result.data as SQLAuditResponse;
+        if (audit && audit.allowed === false) {
+          message.error(
+            `SQL 审计阻断执行：${audit.reason || '检测到高风险操作'}\n语句：${statement.substring(0, 120)}`
+          );
+          return false;
+        }
+      } catch (error: any) {
+        message.error('强制审计失败，已阻断执行: ' + (error?.message || '未知错误'));
+        return false;
+      }
+    }
+    return true;
+  };
+
+  // @AI-Begin Qd6Ev 20260625 Claude
+  /**
+   * 危险操作前置预检：调用 /query/inspect，只读连接拦截，命中危险规则弹二次确认。
+   * Redis 连接不走静态 SQL 预检。
+   */
+  const ensureDangerConfirmed = async (statements: string[]): Promise<boolean> => {
+    if (!selectedConnectionId || selectedConnection?.databaseType === 'redis') {
+      return true;
+    }
+
+    const flagged: Array<{ sql: string; rules: string[]; rows: number | null }> = [];
+    for (const statement of statements) {
+      try {
+        const result = await api.post('/query/inspect', {
+          connectionId: selectedConnectionId,
+          sql: statement,
+        });
+        const guard = result.data as {
+          blocked?: boolean;
+          needConfirm?: boolean;
+          hitRules?: string[];
+          estimatedRows?: number | null;
+        };
+        if (!guard) {
+          continue;
+        }
+        if (guard.blocked) {
+          message.error(`只读连接禁止写操作（${(guard.hitRules || []).join(', ')}）：${statement.substring(0, 120)}`);
+          return false;
+        }
+        if (guard.needConfirm) {
+          flagged.push({
+            sql: statement,
+            rules: guard.hitRules || [],
+            rows: guard.estimatedRows ?? null,
+          });
+        }
+      } catch (error: any) {
+        // 预检失败不阻断（交由后端 guard 兜底），仅记录
+        console.warn('危险操作预检失败:', error?.message || error);
+      }
+    }
+
+    if (flagged.length === 0) {
+      return true;
+    }
+
+    const summary = flagged
+      .map((f) => {
+        const rulesText = f.rules.length ? f.rules.join('、') : '写操作';
+        const rowsText = f.rows != null ? `，预估影响约 ${f.rows} 行` : '';
+        return `· [${rulesText}${rowsText}] ${f.sql.substring(0, 100)}`;
+      })
+      .join('\n');
+
+    return await new Promise<boolean>((resolve) => {
+      Modal.confirm({
+        title: '危险操作确认',
+        width: 600,
+        content: (
+          <div style={{ whiteSpace: 'pre-wrap', maxHeight: 320, overflow: 'auto' }}>
+            {`以下 ${flagged.length} 条语句命中危险规则，请确认是否继续执行：\n\n${summary}`}
+          </div>
+        ),
+        okText: '确认执行',
+        okButtonProps: { danger: true },
+        cancelText: '取消',
+        onOk: () => resolve(true),
+        onCancel: () => resolve(false),
+      });
+    });
+  };
+  // @AI-End Qd6Ev 20260625 Claude
 
   const executeAnalysis = async (payload: QueryAnalysisRequest) => {
     setAnalysisLoading(true);
@@ -1894,11 +2146,44 @@ const QueryEditor: React.FC = () => {
       return;
     }
 
+    setInsightsSetupLoading(true);
+    setInsightsSetupVisible(true);
+    try {
+      const sqlTables = extractTableNames(sql);
+      const result = await api.get(`/object/${selectedConnectionId}/tables`);
+      const tableNames = (result.data || [])
+        .map((item: { tableName?: string; name?: string }) => item.tableName || item.name)
+        .filter(Boolean) as string[];
+      setAvailableInsightTables(tableNames);
+      const defaultSelection =
+        sqlTables.length > 0
+          ? sqlTables.filter((name) => tableNames.includes(name))
+          : tableNames.slice(0, insightsMaxTablesWithoutSelection);
+      setInsightsTargetTables(defaultSelection);
+    } catch (error: any) {
+      message.error('加载表列表失败: ' + (error?.message || '未知错误'));
+      setInsightsSetupVisible(false);
+    } finally {
+      setInsightsSetupLoading(false);
+    }
+  };
+
+  const handleConfirmInsights = async () => {
+    if (!selectedConnectionId) {
+      return;
+    }
+    if (insightsTargetTables.length === 0) {
+      message.warning('请至少选择一个目标表');
+      return;
+    }
+
+    setInsightsSetupVisible(false);
     setInsightsModalVisible(true);
-    
+
     const payload: DatabaseInsightsRequest = {
       connectionId: selectedConnectionId,
       analysisTypes: ['RELATIONSHIPS', 'PATTERNS', 'BUSINESS_RULES', 'DATA_QUALITY'],
+      targetTables: insightsTargetTables,
     };
     setLastInsightsPayload(payload);
     await executeInsights(payload);
@@ -1906,6 +2191,10 @@ const QueryEditor: React.FC = () => {
 
   // SQL错误分析与修复
   const executeErrorFix = async (payload: SQLErrorFixRequest) => {
+    if (!errorFixAvailable) {
+      message.warning('SQL错误修复功能已禁用');
+      return;
+    }
     setErrorFixLoading(true);
     setErrorFixError(null);
     setErrorFixResult(null);
@@ -2139,7 +2428,8 @@ const QueryEditor: React.FC = () => {
     });
   };
 
-  return (
+  // @AI-Begin wN2qV 20260626 Claude
+  const sqlExecuteContent = (
     <div>
       <Card style={{ marginBottom: 16 }}>
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
@@ -2203,6 +2493,16 @@ const QueryEditor: React.FC = () => {
               </>
             )}
           </Space>
+          {/* @AI-Begin PD001 20260626 Claude */}
+          {selectedConnection?.env === 'PROD' && (
+            <Alert
+              type="error"
+              showIcon
+              banner
+              message={`⚠️ 生产环境连接：${selectedConnection.name}，请谨慎操作，误操作将直接影响线上数据！`}
+            />
+          )}
+          {/* @AI-End PD001 20260626 Claude */}
           <SqlEditor
             value={sql}
             onChange={setSql}
@@ -2264,12 +2564,40 @@ const QueryEditor: React.FC = () => {
             <Button
               icon={<BulbOutlined />}
               onClick={handleGenerateInsights}
-              loading={insightsLoading}
+              loading={insightsLoading || insightsSetupLoading}
               disabled={!insightsAvailable || !selectedConnectionId}
-              title={!insightsAvailable ? '数据库洞察功能已禁用' : '生成数据库洞察'}
+              title={!insightsAvailable ? '数据库洞察功能已禁用' : '选择目标表并生成洞察'}
             >
               数据洞察
             </Button>
+            <Button
+              icon={<CommentOutlined />}
+              onClick={() => setCopilotDrawerVisible(true)}
+              disabled={!chatAvailable || !selectedConnectionId}
+              title={!chatAvailable ? 'AI对话功能已禁用' : '打开 AI Copilot 助手'}
+            >
+              AI助手
+            </Button>
+            {/* @AI-Begin Fx3Tn 20260626 Claude */}
+            <Dropdown
+              trigger={['click']}
+              onOpenChange={(open) => { if (open) loadSnippets(); }}
+              menu={{
+                items: snippets.length === 0
+                  ? [{ key: 'empty', label: <span style={{ color: '#999' }}>暂无收藏</span>, disabled: true }]
+                  : snippets.map((s) => ({
+                      key: String(s.id),
+                      label: <Tooltip title={s.content} placement="right"><span>{s.name}</span></Tooltip>,
+                    })) as MenuProps['items'],
+                onClick: ({ key }) => {
+                  const s = snippets.find((x) => String(x.id) === key);
+                  if (s) { setSql(s.content); message.success(`已应用：${s.name}`); }
+                },
+              }}
+            >
+              <Button icon={<StarOutlined />}>我的收藏</Button>
+            </Dropdown>
+            {/* @AI-End Fx3Tn 20260626 Claude */}
           </Space>
         </Space>
       </Card>
@@ -3934,8 +4262,65 @@ const QueryEditor: React.FC = () => {
           )}
         </Spin>
       </Modal>
+
+      <Modal
+        title="选择洞察目标表"
+        open={insightsSetupVisible}
+        onCancel={() => setInsightsSetupVisible(false)}
+        onOk={handleConfirmInsights}
+        okText="开始分析"
+        confirmLoading={insightsSetupLoading}
+        width={640}
+      >
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message={`建议选择相关表进行分析；未选择时将默认最多分析 ${insightsMaxTablesWithoutSelection} 张表。`}
+        />
+        <Select
+          mode="multiple"
+          style={{ width: '100%' }}
+          placeholder="选择要分析的数据库表"
+          value={insightsTargetTables}
+          onChange={setInsightsTargetTables}
+          options={availableInsightTables.map((table) => ({ label: table, value: table }))}
+          showSearch
+          optionFilterProp="label"
+        />
+      </Modal>
+
+      <Drawer
+        title="AI Copilot 助手"
+        placement="right"
+        width={480}
+        open={copilotDrawerVisible}
+        onClose={() => setCopilotDrawerVisible(false)}
+        destroyOnClose
+      >
+        <AIChatPanel initialConnectionId={selectedConnectionId} embedded />
+      </Drawer>
     </div>
   );
+
+  return (
+    <Tabs
+      defaultActiveKey="sql"
+      items={[
+        {
+          key: 'sql',
+          label: 'SQL执行',
+          children: sqlExecuteContent,
+        },
+        {
+          key: 'history',
+          label: <><HistoryOutlined /> 执行记录</>,
+          children: <QueryHistoryComponent />,
+        },
+      ]}
+    />
+  );
+  // @AI-End wN2qV 20260626 Claude
 };
 
 export default QueryEditor;

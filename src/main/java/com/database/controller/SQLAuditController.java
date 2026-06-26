@@ -1,5 +1,7 @@
 package com.database.controller;
 
+import com.database.annotation.AIEndpoint;
+import com.database.annotation.RequireRole;
 import com.database.common.Result;
 import com.database.config.AIConfig;
 import com.database.dto.ai.SQLAuditRequest;
@@ -18,15 +20,14 @@ import javax.validation.Valid;
 @RequestMapping("/api/ai/sql")
 @RequiredArgsConstructor
 @Slf4j
+@RequireRole({"ADMIN", "EXECUTE"})
 public class SQLAuditController {
     
     private final SQLAuditService sqlAuditService;
     private final AIConfig aiConfig;
     
-    /**
-     * SQL安全审计
-     */
     @PostMapping("/audit")
+    @AIEndpoint("SQL_AUDIT")
     public Result<SQLAuditResponse> audit(@Valid @RequestBody SQLAuditRequest request) {
         if (!aiConfig.isSqlAuditEnabled()) {
             log.warn("SQL审计功能已禁用，拒绝请求");

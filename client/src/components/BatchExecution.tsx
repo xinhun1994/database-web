@@ -13,7 +13,6 @@ import {
   Tag,
   Descriptions,
   Popconfirm,
-  Tabs,
   Typography,
   Divider,
   List,
@@ -49,7 +48,8 @@ const { Text } = Typography;
 interface ScriptFile {
   fileId: string;
   fileName: string;
-  content: string;
+  content?: string; // 大文件不在前端缓存全文，仅保留 fileId
+  fileSize?: number;
   order: number;
   connectionIds: number[];
   sqlCount?: number; // 解析出的SQL语句数量
@@ -112,6 +112,136 @@ interface ParseProgressData {
 
 const BATCH_EXEC_STORAGE_KEY = 'batch_exec_current_task';
 
+/** 解析后端 Result 包装或直接返回的数据 */
+function parseApiResult<T>(result: unknown): T | null {
+  if (!result || typeof result !== 'object') return null;
+  const r = result as { code?: number; data?: T; taskId?: string };
+  if (r.code === 200 && r.data != null) return r.data;
+  if ('taskId' in r) return r as T;
+  return null;
+}
+
+// 执行详情弹窗子组件
+interface BatchExecutionDetailModalProps {
+  record: BatchExecutionRecord;
+  resultColumns: any[];
+}
+
+const BatchExecutionDetailModal: React.FC<BatchExecutionDetailModalProps> = ({ record, resultColumns }) => {
+  const [detailStatusFilter, setDetailStatusFilter] = useState<string | undefined>(undefined);
+  const [detailFileFilter, setDetailFileFilter] = useState<string | undefined>(undefined);
+  const [detailSqlSearch, setDetailSqlSearch] = useState<string>('');
+
+  const results = record.results || [];
+
+  // 获取所有文件名用于筛选
+  const fileNameOptions = useMemo(() => {
+    const names = Array.from(new Set(results.map(r => r.fileName)));
+    return names.map(name => ({ label: name, value: name }));
+  }, [results]);
+
+  // 筛选后的结果
+  const filteredResults = useMemo(() => {
+    let filtered = results;
+    if (detailStatusFilter) {
+      filtered = filtered.filter(r => r.status === detailStatusFilter);
+    }
+    if (detailFileFilter) {
+      filtered = filtered.filter(r => r.fileName === detailFileFilter);
+    }
+    if (detailSqlSearch.trim()) {
+      const searchLower = detailSqlSearch.toLowerCase();
+      filtered = filtered.filter(r => r.sql?.toLowerCase().includes(searchLower));
+    }
+    return filtered;
+  }, [results, detailStatusFilter, detailFileFilter, detailSqlSearch]);
+
+  return (
+    <div style={{ maxHeight: '70vh', overflowY: 'auto' }}>
+      <Descriptions column={2} bordered size="small">
+        <Descriptions.Item label="任务ID">{record.taskId}</Descriptions.Item>
+        <Descriptions.Item label="状态">
+          <Tag color={record.status === 'COMPLETED' ? 'success' : record.status === 'FAILED' ? 'error' : 'processing'}>
+            {record.status}
+          </Tag>
+        </Descriptions.Item>
+        <Descriptions.Item label="总脚本数">{record.totalScripts}</Descriptions.Item>
+        <Descriptions.Item label="已执行">{record.executedScripts}</Descriptions.Item>
+        <Descriptions.Item label="成功">{record.successScripts}</Descriptions.Item>
+        <Descriptions.Item label="失败">{record.failedScripts}</Descriptions.Item>
+        <Descriptions.Item label="创建时间">
+          {record.createTime ? new Date(record.createTime).toLocaleString('zh-CN') : '-'}
+        </Descriptions.Item>
+        <Descriptions.Item label="完成时间">
+          {record.completeTime ? new Date(record.completeTime).toLocaleString('zh-CN') : '-'}
+        </Descriptions.Item>
+      </Descriptions>
+      {record.errorMessage && (
+        <>
+          <Divider />
+          <Typography.Text type="danger">错误信息：{record.errorMessage}</Typography.Text>
+        </>
+      )}
+      {results.length > 0 && (
+        <>
+          <Divider />
+          <div style={{ marginBottom: 12, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <span style={{ fontWeight: 500 }}>筛选：</span>
+            <Select
+              placeholder="按状态筛选"
+              allowClear
+              style={{ width: 140 }}
+              value={detailStatusFilter}
+              onChange={setDetailStatusFilter}
+              options={[
+                { label: '待执行', value: 'PENDING' },
+                { label: '执行中', value: 'RUNNING' },
+                { label: '成功', value: 'SUCCESS' },
+                { label: '失败', value: 'FAILED' },
+                { label: '已取消', value: 'CANCELLED' },
+                { label: '已执行被回滚', value: 'EXECUTED_ROLLED_BACK' },
+              ]}
+            />
+            <Select
+              placeholder="按文件名筛选"
+              allowClear
+              style={{ width: 180 }}
+              value={detailFileFilter}
+              onChange={setDetailFileFilter}
+              options={fileNameOptions}
+              showSearch
+              filterOption={(input, option) =>
+                (option?.label as string)?.toLowerCase().includes(input.toLowerCase())
+              }
+            />
+            <Input
+              placeholder="搜索SQL内容"
+              allowClear
+              style={{ width: 200 }}
+              value={detailSqlSearch}
+              onChange={e => setDetailSqlSearch(e.target.value)}
+              prefix={<SearchOutlined />}
+            />
+            <span style={{ color: '#999', fontSize: 12 }}>
+              共 {filteredResults.length} 条 / 总 {results.length} 条
+            </span>
+          </div>
+          <div style={{ overflowX: 'auto' }}>
+            <Table
+              dataSource={filteredResults}
+              columns={resultColumns}
+              rowKey={(r: ScriptExecutionResult) => `${r.fileId}-${r.scriptIndex}`}
+              pagination={{ pageSize: 10, showSizeChanger: true, showQuickJumper: true, showTotal: total => `共 ${total} 条` }}
+              size="small"
+              scroll={{ x: 'max-content' }}
+            />
+          </div>
+        </>
+      )}
+    </div>
+  );
+};
+
 const BatchExecution: React.FC = () => {
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
   const [scriptFiles, setScriptFiles] = useState<ScriptFile[]>([]);
@@ -131,7 +261,9 @@ const BatchExecution: React.FC = () => {
   const [editForm] = useState<{ sql: string }>({ sql: '' });
   const [viewContentModalVisible, setViewContentModalVisible] = useState(false);
   const [viewingFile, setViewingFile] = useState<ScriptFile | null>(null);
-  const progressIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const [viewingFileContent, setViewingFileContent] = useState<string>('');
+  const [viewingFileLoading, setViewingFileLoading] = useState(false);
+  const [viewingFileTruncated, setViewingFileTruncated] = useState(false);
   const [connectionSearchText, setConnectionSearchText] = useState<string>('');
   const [connectionGroups, setConnectionGroups] = useState<ConnectionGroupDetail[]>([]);
   const [selectedGroupFilter, setSelectedGroupFilter] = useState<number | undefined>(undefined);
@@ -152,7 +284,62 @@ const BatchExecution: React.FC = () => {
   const [progressStatusFilter, setProgressStatusFilter] = useState<string | undefined>(undefined);
   const [progressFileFilter, setProgressFileFilter] = useState<string | undefined>(undefined);
   const [progressSqlSearch, setProgressSqlSearch] = useState<string>('');
-  const [activeTabKey, setActiveTabKey] = useState<string>('working');
+
+  const historyPaginationRef = useRef(historyPagination);
+  const historySearchKeywordRef = useRef(historySearchKeyword);
+  const historyStatusFilterRef = useRef(historyStatusFilter);
+  const executionStatusesRef = useRef(executionStatuses);
+  const historyRecordsRef = useRef(historyRecords);
+  const notifiedTerminalTasksRef = useRef<Set<string>>(new Set());
+
+  const RUNNING_STATUSES = ['RUNNING'];
+  const TERMINAL_STATUSES = ['COMPLETED', 'FAILED', 'CANCELLED'];
+
+  useEffect(() => {
+    historyPaginationRef.current = historyPagination;
+    historySearchKeywordRef.current = historySearchKeyword;
+    historyStatusFilterRef.current = historyStatusFilter;
+    executionStatusesRef.current = executionStatuses;
+    historyRecordsRef.current = historyRecords;
+  }, [historyPagination, historySearchKeyword, historyStatusFilter, executionStatuses, historyRecords]);
+
+  const loadHistoryRecords = useCallback(async (
+    page?: number,
+    pageSize?: number,
+    options?: { silent?: boolean }
+  ) => {
+    if (!options?.silent) {
+      setHistoryLoading(true);
+    }
+    try {
+      const params: Record<string, string | number> = {
+        current: page ?? historyPaginationRef.current.current,
+        size: pageSize ?? historyPaginationRef.current.pageSize,
+      };
+      if (historySearchKeywordRef.current) {
+        params.keyword = historySearchKeywordRef.current;
+      }
+      if (historyStatusFilterRef.current) {
+        params.status = historyStatusFilterRef.current;
+      }
+
+      const result = await api.get('/batch-execution/records', { params });
+      setHistoryRecords(result.data.records || []);
+      setHistoryPagination({
+        current: result.data.current || 1,
+        pageSize: result.data.size || 10,
+        total: result.data.total || 0,
+      });
+    } catch (error: any) {
+      if (!options?.silent) {
+        message.error('加载历史记录失败: ' + (error.message || '未知错误'));
+      }
+    } finally {
+      if (!options?.silent) {
+        setHistoryLoading(false);
+      }
+    }
+  }, []);
 
   // 新增任务弹窗
   const [createTaskModalVisible, setCreateTaskModalVisible] = useState(false);
@@ -163,25 +350,17 @@ const BatchExecution: React.FC = () => {
   // 并发执行线程数（仅在不解析SQL模式下有效）
   const [threadCount, setThreadCount] = useState<number>(1);
   
-  // 执行出错时等待用户决策的弹窗（仅开关关闭的边解析边执行模式）
-  const [errorDecisionModalVisible, setErrorDecisionModalVisible] = useState(false);
-  const [pendingErrorDecision, setPendingErrorDecision] = useState<{
-    fileName?: string;
-    scriptIndex?: number;
-    sql?: string;
-    errorMessage?: string;
-  } | null>(null);
-  const errorDecisionSubmittingRef = useRef(false);
-
   // 加载连接列表
   useEffect(() => {
     const loadConnections = async () => {
       try {
         const result = await api.get('/connection');
-        // 排除Redis类型的连接
+        // @AI-Begin k5J9m 20260512 @@Qoder
+        // 排除 Redis / Kafka（批量 SQL 仅支持 JDBC 库）
         const filteredConnections = (result.data || []).filter(
-          (conn: ConnectionConfig) => conn.databaseType !== 'redis'
+          (conn: ConnectionConfig) => conn.databaseType !== 'redis' && conn.databaseType !== 'kafka'
         );
+        // @AI-End k5J9m 20260512 @@Qoder
         setConnections(filteredConnections);
       } catch (error: any) {
         message.error('加载连接列表失败: ' + (error.message || '未知错误'));
@@ -211,9 +390,9 @@ const BatchExecution: React.FC = () => {
     if (!taskId || executionStatuses.size > 0) return;
     const restore = async () => {
       try {
-        const result: any = await api.get(`/batch-execution/progress/${taskId}`);
-        const data = result?.data || result;
-        if (data && data.taskId) {
+        const result: unknown = await api.get(`/batch-execution/progress/${taskId}`);
+        const data = parseApiResult<BatchExecutionResponse>(result);
+        if (data?.taskId) {
           setCurrentTaskId(data.taskId);
           setActiveTaskId(data.taskId);
           setExecutionStatuses(new Map([[data.taskId, data]]));
@@ -225,9 +404,6 @@ const BatchExecution: React.FC = () => {
               setActiveTaskId(null);
               setExecutionStatuses(new Map());
             }, 1500);
-          } else {
-            // 任务仍在运行（RUNNING/AWAITING_DECISION），切换到执行进度 Tab
-            setActiveTabKey('progress');
           }
         } else {
           localStorage.removeItem(BATCH_EXEC_STORAGE_KEY);
@@ -241,74 +417,90 @@ const BatchExecution: React.FC = () => {
     restore();
   }, []);
 
-  // 轮询执行进度（支持多任务并行）
+  // 任务列表实时刷新：轮询运行中任务进度，列表显示已执行数量
   useEffect(() => {
-    // 找出所有运行中的任务
-    const runningTasks = Array.from(executionStatuses.entries()).filter(
-      ([, status]) => status.status === 'RUNNING' || status.status === 'AWAITING_DECISION'
-    );
+    let cancelled = false;
+    let refreshing = false;
+    let historyRefreshTick = 0;
 
-    if (runningTasks.length === 0) {
-      if (progressIntervalRef.current) {
-        clearInterval(progressIntervalRef.current);
-        progressIntervalRef.current = null;
+    const refreshTaskList = async () => {
+      if (refreshing) return;
+      refreshing = true;
+      const records = historyRecordsRef.current;
+      const statuses = executionStatusesRef.current;
+      const runningIds = new Set<string>();
+
+      records.forEach(r => {
+        if (RUNNING_STATUSES.includes(r.status)) {
+          runningIds.add(r.taskId);
+        }
+      });
+      statuses.forEach((s, taskId) => {
+        if (RUNNING_STATUSES.includes(s.status)) {
+          runningIds.add(taskId);
+        }
+      });
+
+      if (runningIds.size === 0) {
+        refreshing = false;
+        return;
       }
-      return;
-    }
 
-    // 设置轮询
-    progressIntervalRef.current = setInterval(async () => {
-      try {
-        // 批量获取所有任务进度
-        for (const [taskId] of runningTasks) {
-          const result = await api.get(`/batch-execution/progress/${taskId}`);
-          const data = result.data || result;
-          if (data && data.taskId) {
-            setExecutionStatuses(prev => {
-              const newMap = new Map(prev);
-              newMap.set(taskId, data);
-              return newMap;
-            });
+      for (const taskId of Array.from(runningIds)) {
+        if (cancelled) break;
+        try {
+          const result: unknown = await api.get(`/batch-execution/progress/${taskId}`);
+          const data = parseApiResult<BatchExecutionResponse>(result);
+          if (!data?.taskId) continue;
 
-            // 检查是否有待用户决策的错误
-            if (data.status === 'AWAITING_DECISION' && data.pendingErrorDecision && !errorDecisionSubmittingRef.current) {
-              setPendingErrorDecision(data.pendingErrorDecision);
-              setErrorDecisionModalVisible(true);
-            }
+          setExecutionStatuses(prev => {
+            const newMap = new Map(prev);
+            newMap.set(taskId, data);
+            return newMap;
+          });
 
-            // 检查任务是否完成
-            const terminal = ['COMPLETED', 'FAILED', 'CANCELLED'];
-            if (terminal.includes(data.status)) {
-              localStorage.removeItem(BATCH_EXEC_STORAGE_KEY);
-              if (data.status === 'COMPLETED') {
-                message.success(`任务 ${taskId.substring(0, 8)}... 执行完成`);
-              } else if (data.status === 'FAILED') {
-                message.error(`任务 ${taskId.substring(0, 8)}... 执行失败`);
-              } else if (data.status === 'CANCELLED') {
-                message.warning(`任务 ${taskId.substring(0, 8)}... 已取消`);
-              }
+          if (TERMINAL_STATUSES.includes(data.status) && !notifiedTerminalTasksRef.current.has(taskId)) {
+            notifiedTerminalTasksRef.current.add(taskId);
+            localStorage.removeItem(BATCH_EXEC_STORAGE_KEY);
+            const shortId = `${taskId.substring(0, 8)}...`;
+            if (data.status === 'COMPLETED') {
+              message.success(`任务 ${shortId} 执行完成`);
+            } else if (data.status === 'FAILED') {
+              message.error(`任务 ${shortId} 执行失败`);
+            } else if (data.status === 'CANCELLED') {
+              message.warning(`任务 ${shortId} 已取消`);
             }
           }
+        } catch (error: unknown) {
+          console.error('获取执行进度失败:', error);
         }
-      } catch (error: any) {
-        console.error('获取执行进度失败:', error);
       }
-    }, 1000);
 
-    return () => {
-      if (progressIntervalRef.current) {
-        clearInterval(progressIntervalRef.current);
-        progressIntervalRef.current = null;
+      // 每隔几次轮询同步一次数据库记录（后端也会定期写入进度快照）
+      historyRefreshTick += 1;
+      try {
+        if (!cancelled && historyRefreshTick % 3 === 0) {
+          await loadHistoryRecords(undefined, undefined, { silent: true });
+        }
+      } finally {
+        refreshing = false;
       }
     };
-  }, [executionStatuses]);
+
+    refreshTaskList();
+    const intervalId = setInterval(refreshTaskList, 1000);
+    return () => {
+      cancelled = true;
+      clearInterval(intervalId);
+    };
+  }, [loadHistoryRecords]);
 
   // 计算当前活动任务的状态（优先显示activeTaskId对应的任务，如果没有则显示第一个运行中的任务）
   const executionStatus = useMemo(() => {
     if (!activeTaskId) {
       // 如果没有选中的任务，优先显示运行中的任务
       const running = Array.from(executionStatuses.entries()).find(
-        ([, status]) => status.status === 'RUNNING' || status.status === 'AWAITING_DECISION'
+        ([, status]) => status.status === 'RUNNING'
       );
       if (running) {
         return running[1];
@@ -404,6 +596,10 @@ const BatchExecution: React.FC = () => {
       };
     });
   };
+
+  // 按当前列表位置分配执行顺序（用于手动拖动/上下调整）
+  const assignOrdersByPosition = (files: ScriptFile[]): ScriptFile[] =>
+    files.map((file, index) => ({ ...file, order: index + 1 }));
 
   // 根据文件名自动匹配数据源
   const autoMatchDataSource = (fileName: string): number[] => {
@@ -1091,7 +1287,8 @@ const BatchExecution: React.FC = () => {
         const newFile: ScriptFile = {
           fileId: fileData.fileId,
           fileName: fileData.fileName,
-          content: fileData.content || '', // 从服务器获取内容
+          content: fileData.content || undefined,
+          fileSize: fileData.fileSize ?? (file as File).size,
           order: 0, // 临时设置为0，后续会重新计算
           connectionIds: autoMatchedIds,
           sqlCount: fileData.sqlCount,
@@ -1150,6 +1347,35 @@ const BatchExecution: React.FC = () => {
     }
   };
 
+  // 查看文件内容（大文件从服务端按需拉取预览，避免浏览器 OOM）
+  const handleViewFileContent = async (record: ScriptFile) => {
+    setViewingFile(record);
+    setViewContentModalVisible(true);
+    setViewingFileContent('');
+    setViewingFileTruncated(false);
+
+    if (record.content) {
+      setViewingFileContent(record.content);
+      return;
+    }
+
+    setViewingFileLoading(true);
+    try {
+      const result: any = await api.get(`/batch-execution/file/${record.fileId}/preview`, {
+        params: { maxLength: 65536 },
+      });
+      const data = result?.data ?? result;
+      setViewingFileContent(data?.content || '');
+      setViewingFileTruncated(Boolean(data?.truncated));
+    } catch (error: any) {
+      message.error('加载文件内容失败: ' + (error.message || '未知错误'));
+      setViewContentModalVisible(false);
+      setViewingFile(null);
+    } finally {
+      setViewingFileLoading(false);
+    }
+  };
+
   // 开始执行
   const handleStartExecution = async () => {
     if (scriptFiles.length === 0) {
@@ -1170,7 +1396,7 @@ const BatchExecution: React.FC = () => {
         scriptFiles: scriptFiles.map(file => ({
           fileId: file.fileId,
           fileName: file.fileName,
-          content: file.content,
+          ...(file.content ? { content: file.content } : {}),
           order: file.order,
           connectionIds: file.connectionIds,
         })),
@@ -1178,7 +1404,6 @@ const BatchExecution: React.FC = () => {
           scriptFiles.flatMap(f => f.connectionIds || [])
         )),
         continueOnError: false,
-        promptOnError: !parseSqlOnUpload, // 开关关闭时，出错提示用户选择是否继续
         threadCount: parseSqlOnUpload ? 1 : threadCount, // 仅在不解析SQL模式下启用并发
       };
 
@@ -1211,7 +1436,6 @@ const BatchExecution: React.FC = () => {
       setCurrentTaskId(taskId);
       setActiveTaskId(taskId);
       localStorage.setItem(BATCH_EXEC_STORAGE_KEY, taskId);
-      setActiveTabKey('progress');
 
       // 添加到任务列表，支持多任务并行
       setExecutionStatuses(prev => {
@@ -1229,17 +1453,18 @@ const BatchExecution: React.FC = () => {
         return newMap;
       });
 
-      // 立即获取一次状态
+      // 立即获取一次状态（异步执行已在服务端启动，此处仅拉取进度）
       try {
-        const statusResult: any = await api.get(`/batch-execution/progress/${taskId}`);
-        if (statusResult && statusResult.code === 200 && statusResult.data) {
+        const statusResult: unknown = await api.get(`/batch-execution/progress/${taskId}`);
+        const progressData = parseApiResult<BatchExecutionResponse>(statusResult);
+        if (progressData) {
           setExecutionStatuses(prev => {
             const newMap = new Map(prev);
-            newMap.set(taskId, statusResult.data);
+            newMap.set(taskId, progressData);
             return newMap;
           });
         }
-      } catch (statusError: any) {
+      } catch (statusError: unknown) {
         console.warn('获取执行状态失败，将在轮询中获取', statusError);
       }
 
@@ -1247,6 +1472,9 @@ const BatchExecution: React.FC = () => {
       setScriptFiles([]);
 
       message.success(`开始执行批量脚本 (任务ID: ${taskId.substring(0, 8)}...)`);
+
+      // 刷新历史列表并跳转到第 1 页，确保新任务立即可见
+      await loadHistoryRecords(1, historyPagination.pageSize);
     } catch (error: any) {
       message.error('开始执行失败: ' + (error.message || '未知错误'));
     } finally {
@@ -1255,30 +1483,15 @@ const BatchExecution: React.FC = () => {
   };
 
   // 中断执行
-  const handleCancelExecution = async () => {
-    if (!activeTaskId) return;
+  const handleCancelExecution = async (taskId?: string) => {
+    const id = taskId || activeTaskId;
+    if (!id) return;
 
     try {
-      await api.post(`/batch-execution/cancel/${activeTaskId}`);
+      await api.post(`/batch-execution/cancel/${id}`);
       message.success('已发送中断请求');
     } catch (error: any) {
       message.error('中断执行失败: ' + (error.message || '未知错误'));
-    }
-  };
-
-  // 执行出错时用户决策：继续或停止
-  const handleErrorDecision = async (continueExec: boolean) => {
-    if (!activeTaskId || errorDecisionSubmittingRef.current) return;
-    errorDecisionSubmittingRef.current = true;
-    setErrorDecisionModalVisible(false);
-    setPendingErrorDecision(null);
-    try {
-      await api.post(`/batch-execution/error-decision/${activeTaskId}`, { continue: continueExec });
-      message.info(continueExec ? '已继续执行' : '已停止执行');
-    } catch (error: any) {
-      message.error('操作失败: ' + (error.message || '未知错误'));
-    } finally {
-      errorDecisionSubmittingRef.current = false;
     }
   };
 
@@ -1414,10 +1627,7 @@ const BatchExecution: React.FC = () => {
     }
 
     [newFiles[index], newFiles[targetIndex]] = [newFiles[targetIndex], newFiles[index]];
-    
-    // 重新计算所有文件的顺序（基于文件名中的顺序值）
-    const reorderedFiles = recalculateOrders(newFiles);
-    setScriptFiles(reorderedFiles);
+    setScriptFiles(assignOrdersByPosition(newFiles));
   };
 
   // 拖拽排序处理 - 使用useCallback优化性能
@@ -1480,9 +1690,7 @@ const BatchExecution: React.FC = () => {
       
       // 在目标位置插入
       newFiles.splice(insertIndex, 0, draggedFile);
-      
-      // 重新计算所有文件的顺序（基于文件名中的顺序值）
-      return recalculateOrders(newFiles);
+      return assignOrdersByPosition(newFiles);
     });
     
     setDraggedRowIndex(null);
@@ -1505,8 +1713,7 @@ const BatchExecution: React.FC = () => {
       if (activeFileId === fileId) {
         setActiveFileId(filtered.length > 0 ? filtered[0].fileId : null);
       }
-      // 删除文件后，重新计算所有文件的顺序
-      return recalculateOrders(filtered);
+      return assignOrdersByPosition(filtered);
     });
   };
 
@@ -1540,16 +1747,20 @@ const BatchExecution: React.FC = () => {
     );
     message.success(`已为 ${fileIds.length} 个文件批量匹配 ${dedupedIds.length} 个数据源`);
     setSelectedFileIds([]);
+    handleReturnToCreateTaskModal();
   };
 
-  const handleCloseMatchModal = () => {
+  const handleReturnToCreateTaskModal = () => {
     setMatchModalVisible(false);
     setActiveFileId(null);
     setConnectionSearchText('');
     setSelectedGroupFilter(undefined);
     setSelectedFileIds([]);
-    // 返回新增任务页面
     setCreateTaskModalVisible(true);
+  };
+
+  const handleCloseMatchModal = () => {
+    handleReturnToCreateTaskModal();
   };
 
   // 获取连接所属的分组列表
@@ -1816,14 +2027,18 @@ const BatchExecution: React.FC = () => {
       dataIndex: 'fileName',
       key: 'fileName',
       render: (text: string, record: ScriptFile) => (
-        <Space>
-          <span>{text}</span>
-          {record.connectionIds && record.connectionIds.length > 0 && (
-            <Tag color="blue">{record.connectionIds.length} 个数据源</Tag>
-          )}
-          {record.sqlCount !== undefined && (
-            <Tag color="green">{record.sqlCount} 条SQL</Tag>
-          )}
+        <Space direction="vertical" size={0}>
+          <Space wrap>
+            <span>{text}</span>
+            {record.connectionIds && record.connectionIds.length > 0 ? (
+              <Tag color="blue">{record.connectionIds.length} 个数据源</Tag>
+            ) : (
+              <Tag color="warning">未匹配数据源</Tag>
+            )}
+            {record.sqlCount !== undefined && (
+              <Tag color="green">{record.sqlCount} 条SQL</Tag>
+            )}
+          </Space>
         </Space>
       ),
     },
@@ -1845,19 +2060,22 @@ const BatchExecution: React.FC = () => {
             type="link"
             size="small"
             icon={<EyeOutlined />}
-            onClick={() => {
-              setViewingFile(record);
-              setViewContentModalVisible(true);
+            onClick={(e) => {
+              e.stopPropagation();
+              handleViewFileContent(record);
             }}
           >
-            查看内容
+            查看SQL
           </Button>
           <Button
             type="link"
             danger
             size="small"
             icon={<DeleteOutlined />}
-            onClick={() => handleDeleteFile(record.fileId)}
+            onClick={(e) => {
+              e.stopPropagation();
+              handleDeleteFile(record.fileId);
+            }}
           >
             删除
           </Button>
@@ -1972,6 +2190,54 @@ const BatchExecution: React.FC = () => {
     return filtered;
   }, [executionStatus?.results, progressStatusFilter, progressFileFilter, progressSqlSearch]);
 
+  // 合并实时进度到历史列表，并补充尚未入库的运行中任务
+  const displayHistoryRecords = useMemo(() => {
+    const historyTaskIds = new Set(historyRecords.map(record => record.taskId));
+
+    const merged = historyRecords.map(record => {
+      const live = executionStatuses.get(record.taskId);
+      if (!live) return record;
+      return {
+        ...record,
+        status: live.status,
+        totalScripts: live.totalScripts ?? record.totalScripts,
+        executedScripts: live.executedScripts !== undefined ? live.executedScripts : record.executedScripts,
+        successScripts: live.successScripts !== undefined ? live.successScripts : record.successScripts,
+        failedScripts: live.failedScripts !== undefined ? live.failedScripts : record.failedScripts,
+        progress: live.progress !== undefined ? live.progress : record.progress,
+        errorMessage: live.errorMessage ?? record.errorMessage,
+        results: live.results?.length ? live.results : record.results,
+      };
+    });
+
+    const pendingLiveRecords: BatchExecutionRecord[] = [];
+    executionStatuses.forEach((live, taskId) => {
+      if (historyTaskIds.has(taskId)) return;
+      pendingLiveRecords.push({
+        id: -Math.abs(taskId.split('').reduce((acc, ch) => ((acc << 5) - acc) + ch.charCodeAt(0), 0)) || -1,
+        taskId,
+        status: live.status,
+        totalScripts: live.totalScripts,
+        executedScripts: live.executedScripts,
+        successScripts: live.successScripts,
+        failedScripts: live.failedScripts,
+        progress: live.progress ?? 0,
+        errorMessage: live.errorMessage,
+        results: live.results,
+        createTime: new Date().toISOString(),
+      });
+    });
+
+    let result = [...pendingLiveRecords, ...merged];
+
+    // 合并实时状态后再次按当前筛选条件过滤，避免实时任务/状态覆盖导致筛选结果不符
+    if (historyStatusFilter) {
+      result = result.filter(record => record.status === historyStatusFilter);
+    }
+
+    return result;
+  }, [historyRecords, executionStatuses, historyStatusFilter]);
+
   // 历史记录列定义
   const historyColumns = [
     {
@@ -2017,7 +2283,15 @@ const BatchExecution: React.FC = () => {
       title: '已执行',
       dataIndex: 'executedScripts',
       key: 'executedScripts',
-      width: 100,
+      width: 120,
+      render: (count: number, record: BatchExecutionRecord) => {
+        const total = record.totalScripts ?? 0;
+        const executed = count ?? 0;
+        if (RUNNING_STATUSES.includes(record.status) && total > 0) {
+          return <Text>{executed} / {total}</Text>;
+        }
+        return <Text>{executed}</Text>;
+      },
     },
     {
       title: '成功',
@@ -2039,7 +2313,22 @@ const BatchExecution: React.FC = () => {
       key: 'progress',
       width: 150,
       render: (progress: number, record: BatchExecutionRecord) => (
-        <Progress percent={progress} status={record.status === 'FAILED' ? 'exception' : 'active'} />
+        <Progress
+          percent={progress ?? 0}
+          size="small"
+          format={() =>
+            RUNNING_STATUSES.includes(record.status)
+              ? `${record.executedScripts ?? 0}/${record.totalScripts ?? '?'}`
+              : `${progress ?? 0}%`
+          }
+          status={
+            record.status === 'FAILED'
+              ? 'exception'
+              : RUNNING_STATUSES.includes(record.status)
+                ? 'active'
+                : undefined
+          }
+        />
       ),
     },
     {
@@ -2074,57 +2363,28 @@ const BatchExecution: React.FC = () => {
       fixed: 'right' as const,
       render: (_: any, record: BatchExecutionRecord) => (
         <Space>
+          {record.status === 'RUNNING' && (
+            <Popconfirm
+              title="确定要中断执行吗？"
+              onConfirm={() => handleCancelExecution(record.taskId)}
+            >
+              <Button type="link" danger size="small" icon={<StopOutlined />}>
+                中断
+              </Button>
+            </Popconfirm>
+          )}
           <Button
             type="link"
             size="small"
             onClick={() => {
+              setActiveTaskId(record.taskId);
               // 查看详情
               Modal.info({
                 title: '执行详情',
                 width: 1200,
                 style: { top: 20 },
                 content: (
-                  <div style={{ maxHeight: '70vh', overflowY: 'auto' }}>
-                    <Descriptions column={2} bordered>
-                      <Descriptions.Item label="任务ID">{record.taskId}</Descriptions.Item>
-                      <Descriptions.Item label="状态">
-                        <Tag color={record.status === 'COMPLETED' ? 'success' : record.status === 'FAILED' ? 'error' : 'processing'}>
-                          {record.status}
-                        </Tag>
-                      </Descriptions.Item>
-                      <Descriptions.Item label="总脚本数">{record.totalScripts}</Descriptions.Item>
-                      <Descriptions.Item label="已执行">{record.executedScripts}</Descriptions.Item>
-                      <Descriptions.Item label="成功">{record.successScripts}</Descriptions.Item>
-                      <Descriptions.Item label="失败">{record.failedScripts}</Descriptions.Item>
-                      <Descriptions.Item label="创建时间">
-                        {record.createTime ? new Date(record.createTime).toLocaleString('zh-CN') : '-'}
-                      </Descriptions.Item>
-                      <Descriptions.Item label="完成时间">
-                        {record.completeTime ? new Date(record.completeTime).toLocaleString('zh-CN') : '-'}
-                      </Descriptions.Item>
-                    </Descriptions>
-                    {record.errorMessage && (
-                      <>
-                        <Divider />
-                        <Typography.Text type="danger">错误信息：{record.errorMessage}</Typography.Text>
-                      </>
-                    )}
-                    {record.results && record.results.length > 0 && (
-                      <>
-                        <Divider />
-                        <div style={{ overflowX: 'auto' }}>
-                          <Table
-                            dataSource={record.results}
-                            columns={resultColumns}
-                            rowKey={(r) => `${r.fileId}-${r.scriptIndex}`}
-                            pagination={{ pageSize: 10 }}
-                            size="small"
-                            scroll={{ x: 'max-content' }}
-                          />
-                        </div>
-                      </>
-                    )}
-                  </div>
+                  <BatchExecutionDetailModal record={record} resultColumns={resultColumns} />
                 ),
               });
             }}
@@ -2162,45 +2422,44 @@ const BatchExecution: React.FC = () => {
     },
   ];
 
-  // 加载历史记录
-  const loadHistoryRecords = async (page?: number, pageSize?: number) => {
-    setHistoryLoading(true);
-    try {
-      const params: any = {
-        current: page || historyPagination.current,
-        size: pageSize || historyPagination.pageSize,
-      };
-      if (historySearchKeyword) {
-        params.keyword = historySearchKeyword;
-      }
-      if (historyStatusFilter) {
-        params.status = historyStatusFilter;
-      }
-      
-      const result = await api.get('/batch-execution/records', { params });
-      setHistoryRecords(result.data.records || []);
-      setHistoryPagination({
-        current: result.data.current || 1,
-        pageSize: result.data.size || 10,
-        total: result.data.total || 0,
-      });
-    } catch (error: any) {
-      message.error('加载历史记录失败: ' + (error.message || '未知错误'));
-    } finally {
-      setHistoryLoading(false);
-    }
-  };
-
   // 处理搜索按钮点击和回车事件
   const handleSearchHistory = () => {
     loadHistoryRecords(1, historyPagination.pageSize);
   };
 
+  // 从内存中的实时状态里移除指定任务，避免已删除记录被实时数据重新合并显示
+  const purgeLiveTaskStatuses = (taskIds: string[]) => {
+    if (taskIds.length === 0) return;
+    const taskIdSet = new Set(taskIds);
+    setExecutionStatuses(prev => {
+      let changed = false;
+      const newMap = new Map(prev);
+      taskIdSet.forEach(taskId => {
+        if (newMap.delete(taskId)) {
+          changed = true;
+        }
+      });
+      return changed ? newMap : prev;
+    });
+    taskIdSet.forEach(taskId => {
+      notifiedTerminalTasksRef.current.delete(taskId);
+      if (currentTaskId === taskId) {
+        localStorage.removeItem(BATCH_EXEC_STORAGE_KEY);
+        setCurrentTaskId(null);
+      }
+    });
+  };
+
   // 删除单条记录
   const handleDeleteRecord = async (id: number) => {
     try {
+      const taskId = historyRecords.find(r => r.id === id)?.taskId;
       await api.delete(`/batch-execution/records/${id}`);
       message.success('删除成功');
+      if (taskId) {
+        purgeLiveTaskStatuses([taskId]);
+      }
+      setSelectedRecordIds(prev => prev.filter(rid => rid !== id));
       loadHistoryRecords();
     } catch (error: any) {
       message.error('删除失败: ' + (error.message || '未知错误'));
@@ -2214,8 +2473,16 @@ const BatchExecution: React.FC = () => {
       return;
     }
     try {
-      await api.delete('/batch-execution/records', { data: selectedRecordIds });
+      const taskIds = displayHistoryRecords
+        .filter(r => selectedRecordIds.includes(r.id))
+        .map(r => r.taskId);
+      // 仅向后端提交已入库的真实记录（id 为正数），合成的实时任务行无需删库
+      const persistedIds = selectedRecordIds.filter(id => id > 0);
+      if (persistedIds.length > 0) {
+        await api.delete('/batch-execution/records', { data: persistedIds });
+      }
       message.success('批量删除成功');
+      purgeLiveTaskStatuses(taskIds);
       setSelectedRecordIds([]);
       loadHistoryRecords();
     } catch (error: any) {
@@ -2228,6 +2495,11 @@ const BatchExecution: React.FC = () => {
     try {
       await api.delete('/batch-execution/records/all');
       message.success('清除成功');
+      setExecutionStatuses(new Map());
+      notifiedTerminalTasksRef.current.clear();
+      localStorage.removeItem(BATCH_EXEC_STORAGE_KEY);
+      setCurrentTaskId(null);
+      setSelectedRecordIds([]);
       loadHistoryRecords();
     } catch (error: any) {
       message.error('清除失败: ' + (error.message || '未知错误'));
@@ -2243,37 +2515,22 @@ const BatchExecution: React.FC = () => {
       if (result?.data?.taskId) {
         const newTaskId = result.data.taskId;
         message.success(`已创建新任务: ${newTaskId.substring(0, 8)}...`);
-        // 切换到执行进度标签页
-        setActiveTabKey('execution');
         setActiveTaskId(newTaskId);
-        // 启动进度轮询
-        if (!progressIntervalRef.current) {
-          progressIntervalRef.current = setInterval(async () => {
-            try {
-              const progressResponse = await api.get(`/batch-execution/progress/${newTaskId}`);
-              // api拦截器已经返回response.data
-              const progressData = progressResponse?.data;
-              if (progressData) {
-                setExecutionStatuses(prev => {
-                  const newMap = new Map(prev);
-                  newMap.set(newTaskId, progressData);
-                  return newMap;
-                });
-                setActiveTaskId(newTaskId);
-                // 如果任务完成或失败，停止轮询
-                if (progressData.status === 'COMPLETED' || progressData.status === 'FAILED' || progressData.status === 'CANCELLED') {
-                  if (progressIntervalRef.current) {
-                    clearInterval(progressIntervalRef.current);
-                    progressIntervalRef.current = null;
-                  }
-                  loadHistoryRecords();
-                }
-              }
-            } catch (e) {
-              // 忽略进度查询错误
-            }
-          }, 2000);
-        }
+        setExecutionStatuses(prev => {
+          const newMap = new Map(prev);
+          newMap.set(newTaskId, {
+            taskId: newTaskId,
+            status: 'RUNNING',
+            totalScripts: 0,
+            executedScripts: 0,
+            successScripts: 0,
+            failedScripts: 0,
+            progress: 0,
+            results: [],
+          });
+          return newMap;
+        });
+        loadHistoryRecords(1, historyPagination.pageSize);
       }
     } catch (error: any) {
       message.error('从历史记录继续执行失败: ' + (error.response?.data?.message || error.message || '未知错误'));
@@ -2305,45 +2562,24 @@ const BatchExecution: React.FC = () => {
       if (result?.data) {
         const { successCount, newTaskIds } = result.data;
         message.success(`成功创建 ${successCount} 个重试任务`);
-        // 切换到执行进度标签页
-        setActiveTabKey('execution');
-        // 启动进度轮询
-        if (!progressIntervalRef.current && newTaskIds.length > 0) {
-          progressIntervalRef.current = setInterval(async () => {
-            try {
-              const allComplete = await Promise.all(
-                newTaskIds.map(async (taskId: string) => {
-                  try {
-                    const progressResponse = await api.get(`/batch-execution/progress/${taskId}`);
-                    const progressData = progressResponse.data?.data;
-                    if (progressData) {
-                      setExecutionStatuses(prev => {
-                        const newMap = new Map(prev);
-                        newMap.set(taskId, progressData);
-                        return newMap;
-                      });
-                      return progressData.status === 'COMPLETED' || progressData.status === 'FAILED' || progressData.status === 'CANCELLED';
-                    }
-                  } catch (e) {
-                    // 忽略错误
-                  }
-                  return false;
-                })
-              );
-              if (allComplete.every(Boolean)) {
-                if (progressIntervalRef.current) {
-                  clearInterval(progressIntervalRef.current);
-                  progressIntervalRef.current = null;
-                }
-                loadHistoryRecords();
-              }
-            } catch (e) {
-              // 忽略轮询错误
-            }
-          }, 2000);
-        }
+        setExecutionStatuses(prev => {
+          const newMap = new Map(prev);
+          (newTaskIds as string[]).forEach((taskId: string) => {
+            newMap.set(taskId, {
+              taskId,
+              status: 'RUNNING',
+              totalScripts: 0,
+              executedScripts: 0,
+              successScripts: 0,
+              failedScripts: 0,
+              progress: 0,
+              results: [],
+            });
+          });
+          return newMap;
+        });
         setSelectedRecordIds([]);
-        loadHistoryRecords();
+        loadHistoryRecords(1, historyPagination.pageSize);
       }
     } catch (error: any) {
       message.error('批量重试失败: ' + (error.response?.data?.message || error.message || '未知错误'));
@@ -2355,15 +2591,7 @@ const BatchExecution: React.FC = () => {
   // 初始化时加载历史记录
   useEffect(() => {
     loadHistoryRecords();
-  }, []);
-
-  // Tab切换时刷新数据
-  const handleTabChange = (key: string) => {
-    setActiveTabKey(key);
-    if (key === 'history') {
-      loadHistoryRecords();
-    }
-  };
+  }, [loadHistoryRecords]);
 
   return (
     <div style={{ padding: '24px' }}>
@@ -2386,235 +2614,7 @@ const BatchExecution: React.FC = () => {
           新增任务
         </Button>
       }>
-        <Tabs activeKey={activeTabKey} onChange={handleTabChange}>
-          <Tabs.TabPane tab="工作中任务" key="working">
-            {/* 工作中任务列表 */}
-            <Table
-              dataSource={Array.from(executionStatuses.entries()).map(([tid, status]) => ({
-                ...status,
-                taskId: tid,
-              }))}
-              columns={[
-                {
-                  title: '任务ID',
-                  dataIndex: 'taskId',
-                  key: 'taskId',
-                  width: 200,
-                  ellipsis: true,
-                },
-                {
-                  title: '状态',
-                  dataIndex: 'status',
-                  key: 'status',
-                  width: 100,
-                  render: (status: string) => {
-                    const statusMap: Record<string, { color: string; text: string }> = {
-                      RUNNING: { color: 'processing', text: '运行中' },
-                      COMPLETED: { color: 'success', text: '已完成' },
-                      FAILED: { color: 'error', text: '失败' },
-                      CANCELLED: { color: 'default', text: '已取消' },
-                      AWAITING_DECISION: { color: 'warning', text: '等待决策' },
-                    };
-                    const config = statusMap[status] || { color: 'default', text: status };
-                    return <Tag color={config.color}>{config.text}</Tag>;
-                  },
-                },
-                {
-                  title: '进度',
-                  dataIndex: 'progress',
-                  key: 'progress',
-                  width: 200,
-                  render: (progress: number, record: any) => (
-                    <Space direction="vertical" size="small" style={{ width: '100%' }}>
-                      <Progress percent={progress} size="small" />
-                      <Text type="secondary" style={{ fontSize: 12 }}>
-                        {record.executedScripts}/{record.totalScripts} 脚本
-                        (成功: {record.successScripts}, 失败: {record.failedScripts})
-                      </Text>
-                    </Space>
-                  ),
-                },
-                {
-                  title: '操作',
-                  key: 'action',
-                  width: 200,
-                  render: (_, record: any) => (
-                    <Space>
-                      <Button
-                        size="small"
-                        icon={<EyeOutlined />}
-                        onClick={() => {
-                          setActiveTaskId(record.taskId);
-                          setCurrentTaskId(record.taskId);
-                        }}
-                      >
-                        查看详情
-                      </Button>
-                      {record.status === 'RUNNING' && (
-                        <Popconfirm
-                          title="确定要中断执行吗？"
-                          onConfirm={() => handleCancelExecution()}
-                        >
-                          <Button size="small" danger icon={<StopOutlined />}>
-                            中断
-                          </Button>
-                        </Popconfirm>
-                      )}
-                      {(record.status === 'FAILED' || record.status === 'CANCELLED') && record.failedScripts > 0 && (
-                        <Button
-                          size="small"
-                          icon={<ReloadOutlined />}
-                          onClick={handleRetryExecution}
-                        >
-                          重试
-                        </Button>
-                      )}
-                    </Space>
-                  ),
-                },
-              ]}
-              rowKey="taskId"
-              pagination={false}
-              locale={{ emptyText: '暂无工作中的任务' }}
-            />
-
-            {/* 当前任务详情 */}
-            {activeTaskId && executionStatus && (
-              <Card title={`任务详情: ${activeTaskId}`} style={{ marginTop: 16 }}>
-                <Descriptions column={2} size="small">
-                  <Descriptions.Item label="状态">
-                    <Tag color={
-                      executionStatus.status === 'RUNNING' ? 'processing' :
-                      executionStatus.status === 'COMPLETED' ? 'success' :
-                      executionStatus.status === 'FAILED' ? 'error' : 'default'
-                    }>
-                      {executionStatus.status === 'RUNNING' ? '运行中' :
-                       executionStatus.status === 'COMPLETED' ? '已完成' :
-                       executionStatus.status === 'FAILED' ? '失败' :
-                       executionStatus.status === 'CANCELLED' ? '已取消' : executionStatus.status}
-                    </Tag>
-                  </Descriptions.Item>
-                  <Descriptions.Item label="进度">
-                    {executionStatus.progress}%
-                  </Descriptions.Item>
-                  <Descriptions.Item label="总脚本数">
-                    {executionStatus.totalScripts}
-                  </Descriptions.Item>
-                  <Descriptions.Item label="已执行">
-                    {executionStatus.executedScripts}
-                  </Descriptions.Item>
-                  <Descriptions.Item label="成功">
-                    <Text type="success">{executionStatus.successScripts}</Text>
-                  </Descriptions.Item>
-                  <Descriptions.Item label="失败">
-                    <Text type="danger">{executionStatus.failedScripts}</Text>
-                  </Descriptions.Item>
-                </Descriptions>
-
-                {executionStatus.errorMessage && (
-                  <div style={{ marginTop: 16 }}>
-                    <Text type="danger">错误信息: {executionStatus.errorMessage}</Text>
-                  </div>
-                )}
-
-                <Divider />
-
-                {/* SQL执行结果列表 */}
-                <Table
-                  dataSource={executionStatus.results}
-                  columns={[
-                    {
-                      title: '文件',
-                      dataIndex: 'fileName',
-                      key: 'fileName',
-                      width: 150,
-                      ellipsis: true,
-                    },
-                    {
-                      title: '索引',
-                      dataIndex: 'scriptIndex',
-                      key: 'scriptIndex',
-                      width: 60,
-                    },
-                    {
-                      title: 'SQL',
-                      dataIndex: 'sql',
-                      key: 'sql',
-                      ellipsis: true,
-                      render: (sql: string) => (
-                        <Text ellipsis style={{ maxWidth: 300 }}>{sql}</Text>
-                      ),
-                    },
-                    {
-                      title: '状态',
-                      dataIndex: 'status',
-                      key: 'status',
-                      width: 100,
-                      render: (status: string) => {
-                        const statusMap: Record<string, { color: string; text: string }> = {
-                          PENDING: { color: 'default', text: '待执行' },
-                          RUNNING: { color: 'processing', text: '执行中' },
-                          SUCCESS: { color: 'success', text: '成功' },
-                          FAILED: { color: 'error', text: '失败' },
-                          EXECUTED_ROLLED_BACK: { color: 'warning', text: '已回滚' },
-                        };
-                        const config = statusMap[status] || { color: 'default', text: status };
-                        return <Tag color={config.color}>{config.text}</Tag>;
-                      },
-                    },
-                    {
-                      title: '耗时(ms)',
-                      dataIndex: 'executionTime',
-                      key: 'executionTime',
-                      width: 100,
-                    },
-                    {
-                      title: '影响行数',
-                      dataIndex: 'affectedRows',
-                      key: 'affectedRows',
-                      width: 100,
-                    },
-                    {
-                      title: '错误信息',
-                      dataIndex: 'errorMessage',
-                      key: 'errorMessage',
-                      ellipsis: true,
-                      render: (error: string) => error ? <Text type="danger">{error}</Text> : '-',
-                    },
-                    {
-                      title: '操作',
-                      key: 'action',
-                      width: 100,
-                      render: (_, record: any) => (
-                        record.status === 'FAILED' && (
-                          <Button
-                            size="small"
-                            onClick={() => {
-                              setEditingScript({
-                                fileId: record.fileId,
-                                scriptIndex: record.scriptIndex,
-                                sql: record.sql,
-                              });
-                              editForm.sql = record.sql;
-                              setEditModalVisible(true);
-                            }}
-                          >
-                            修改SQL
-                          </Button>
-                        )
-                      ),
-                    },
-                  ]}
-                  rowKey={(record) => `${record.fileId}-${record.scriptIndex}`}
-                  pagination={{ pageSize: 20 }}
-                  size="small"
-                />
-              </Card>
-            )}
-          </Tabs.TabPane>
-
-          <Tabs.TabPane tab="执行历史" key="history">
-            <Space direction="vertical" style={{ width: '100%' }} size="middle">
+        <Space direction="vertical" style={{ width: '100%' }} size="middle">
               <Row gutter={16}>
                 <Col span={8}>
                   <Input
@@ -2668,10 +2668,11 @@ const BatchExecution: React.FC = () => {
               </Row>
               
               <Table
-                dataSource={historyRecords}
+                dataSource={displayHistoryRecords}
                 columns={historyColumns}
                 rowKey="id"
                 loading={historyLoading}
+                scroll={{ x: 1550 }}
                 pagination={{
                   current: historyPagination.current,
                   pageSize: historyPagination.pageSize,
@@ -2688,9 +2689,7 @@ const BatchExecution: React.FC = () => {
                   onChange: (keys) => setSelectedRecordIds(keys as number[]),
                 }}
               />
-            </Space>
-          </Tabs.TabPane>
-        </Tabs>
+        </Space>
       </Card>
 
       {/* 上传和解析进度Modal */}
@@ -2794,50 +2793,6 @@ const BatchExecution: React.FC = () => {
         />
         {uploadProgress.size === 0 && (
           <Empty description="暂无上传任务" />
-        )}
-      </Modal>
-
-      {/* SQL执行出错 - 是否继续执行（仅边解析边执行模式） */}
-      <Modal
-        title="SQL执行出错"
-        open={errorDecisionModalVisible}
-        onCancel={() => {}}
-        footer={[
-          <Button
-            key="continue"
-            type="primary"
-            onClick={() => handleErrorDecision(true)}
-          >
-            继续执行
-          </Button>,
-          <Button
-            key="stop"
-            danger
-            onClick={() => handleErrorDecision(false)}
-          >
-            停止执行
-          </Button>,
-        ]}
-        width={600}
-        maskClosable={false}
-        closable={false}
-      >
-        {pendingErrorDecision && (
-          <Space direction="vertical" style={{ width: '100%' }} size="middle">
-            <Typography.Text type="danger">
-              执行出错，是否继续执行后续SQL？
-            </Typography.Text>
-            <Descriptions column={1} size="small" bordered>
-              <Descriptions.Item label="文件">{pendingErrorDecision.fileName}</Descriptions.Item>
-              <Descriptions.Item label="语句索引">{pendingErrorDecision.scriptIndex}</Descriptions.Item>
-              <Descriptions.Item label="错误信息">{pendingErrorDecision.errorMessage}</Descriptions.Item>
-              <Descriptions.Item label="SQL">
-                <pre style={{ margin: 0, whiteSpace: 'pre-wrap', maxHeight: 120, overflow: 'auto' }}>
-                  {pendingErrorDecision.sql || '-'}
-                </pre>
-              </Descriptions.Item>
-            </Descriptions>
-          </Space>
         )}
       </Modal>
 
@@ -3108,29 +3063,42 @@ const BatchExecution: React.FC = () => {
         onCancel={() => {
           setViewContentModalVisible(false);
           setViewingFile(null);
+          setViewingFileContent('');
+          setViewingFileTruncated(false);
         }}
         footer={[
           <Button key="close" onClick={() => {
             setViewContentModalVisible(false);
             setViewingFile(null);
+            setViewingFileContent('');
+            setViewingFileTruncated(false);
           }}>
             关闭
           </Button>
         ]}
         width={1000}
       >
-        {viewingFile?.content ? (
+        {viewingFileLoading ? (
+          <div style={{ textAlign: 'center', padding: 24 }}>正在加载文件内容...</div>
+        ) : viewingFileContent ? (
           (() => {
-            const sqlStatements = splitSqlScript(viewingFile.content);
+            const sqlStatements = splitSqlScript(viewingFileContent);
             if (sqlStatements.length === 0) {
               return (
-                <TextArea
-                  rows={20}
-                  value={viewingFile.content}
-                  readOnly
-                  style={{ fontFamily: 'monospace', fontSize: '13px' }}
-                  placeholder="文件内容为空"
-                />
+                <>
+                  {viewingFileTruncated && (
+                    <Text type="warning" style={{ display: 'block', marginBottom: 8 }}>
+                      文件较大，仅显示部分内容预览
+                    </Text>
+                  )}
+                  <TextArea
+                    rows={20}
+                    value={viewingFileContent}
+                    readOnly
+                    style={{ fontFamily: 'monospace', fontSize: '13px' }}
+                    placeholder="文件内容为空"
+                  />
+                </>
               );
             }
             
@@ -3189,7 +3157,7 @@ const BatchExecution: React.FC = () => {
         open={createTaskModalVisible}
         onCancel={() => setCreateTaskModalVisible(false)}
         footer={null}
-        width={600}
+        width={860}
       >
         <Space direction="vertical" style={{ width: '100%' }} size="large">
           <div>
@@ -3233,85 +3201,66 @@ const BatchExecution: React.FC = () => {
             <p className="ant-upload-hint">支持单个或批量上传SQL文件</p>
           </Upload.Dragger>
 
+          <Space style={{ width: '100%', justifyContent: 'flex-end' }}>
+            <Button onClick={() => setCreateTaskModalVisible(false)}>取消</Button>
+            <Button
+              icon={<LinkOutlined />}
+              onClick={() => {
+                setCreateTaskModalVisible(false);
+                setMatchModalVisible(true);
+              }}
+              disabled={connections.length === 0 || scriptFiles.length === 0}
+            >
+              匹配数据源
+            </Button>
+            <Button
+              type="primary"
+              icon={<PlayCircleOutlined />}
+              onClick={() => {
+                setCreateTaskModalVisible(false);
+                handleStartExecution();
+              }}
+              disabled={scriptFiles.length === 0}
+            >
+              开始执行
+            </Button>
+          </Space>
+
           {scriptFiles.length > 0 && (
             <>
               <Divider />
               <div>
-                <Text strong>已上传文件 ({scriptFiles.length})</Text>
-                <List
-                  size="small"
+                <Space style={{ width: '100%', justifyContent: 'space-between', marginBottom: 8 }}>
+                  <Text strong>已上传文件 ({scriptFiles.length})</Text>
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    拖动行或使用上下箭头调整执行顺序
+                  </Text>
+                </Space>
+                <Table
                   dataSource={scriptFiles}
-                  renderItem={(file) => {
-                    const fileConnections = file.connectionIds
-                      ?.map(id => connections.find(conn => conn.id === id))
-                      .filter((conn): conn is ConnectionConfig => conn !== undefined) || [];
-
-                    return (
-                      <List.Item
-                        actions={[
-                          <Button
-                            size="small"
-                            icon={<EyeOutlined />}
-                            onClick={() => {
-                              setViewingFile(file);
-                              setViewContentModalVisible(true);
-                            }}
-                          >
-                            查看SQL
-                          </Button>,
-                          <Button
-                            size="small"
-                            danger
-                            icon={<DeleteOutlined />}
-                            onClick={() => handleDeleteFile(file.fileId)}
-                          />,
-                        ]}
-                      >
-                        <List.Item.Meta
-                          title={file.fileName}
-                          description={
-                            <Space direction="vertical" size="small">
-                              <Text type="secondary">SQL数量: {file.sqlCount || '未解析'}</Text>
-                              {fileConnections.length > 0 ? (
-                                <Text type="secondary">
-                                  已匹配数据源: {fileConnections.map(c => c.name).join(', ')}
-                                </Text>
-                              ) : (
-                                <Text type="warning">未匹配数据源</Text>
-                              )}
-                            </Space>
-                          }
-                        />
-                      </List.Item>
-                    );
+                  columns={fileColumns}
+                  rowKey="fileId"
+                  pagination={false}
+                  size="small"
+                  scroll={{ y: 300 }}
+                  onRow={(_record, index) => {
+                    const rowIndex = index ?? 0;
+                    return {
+                      draggable: true,
+                      onDragStart: () => handleDragStart(rowIndex),
+                      onDragOver: (e: React.DragEvent) => handleDragOver(e, rowIndex),
+                      onDragLeave: handleDragLeave,
+                      onDrop: (e: React.DragEvent) => handleDrop(e, rowIndex),
+                      onDragEnd: handleDragEnd,
+                      style: {
+                        cursor: 'move',
+                        opacity: draggedRowIndex === rowIndex ? 0.5 : 1,
+                        backgroundColor: dragOverIndex === rowIndex ? '#e6f7ff' : undefined,
+                      },
+                    };
                   }}
-                  style={{ maxHeight: 300, overflow: 'auto' }}
                 />
               </div>
-
-              <Space style={{ width: '100%', justifyContent: 'flex-end' }}>
-                <Button onClick={() => setCreateTaskModalVisible(false)}>取消</Button>
-                <Button
-                  icon={<LinkOutlined />}
-                  onClick={() => {
-                    setCreateTaskModalVisible(false);
-                    setMatchModalVisible(true);
-                  }}
-                  disabled={connections.length === 0}
-                >
-                  匹配数据源
-                </Button>
-                <Button
-                  type="primary"
-                  icon={<PlayCircleOutlined />}
-                  onClick={() => {
-                    setCreateTaskModalVisible(false);
-                    handleStartExecution();
-                  }}
-                >
-                  开始执行
-                </Button>
-              </Space>
             </>
           )}
         </Space>

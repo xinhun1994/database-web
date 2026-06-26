@@ -1,5 +1,6 @@
 package com.database.controller;
 
+import com.database.annotation.Audited;
 import com.database.common.Result;
 import com.database.dto.ChangePasswordDTO;
 import com.database.dto.LoginDTO;
@@ -20,6 +21,9 @@ public class AuthController {
     private final AuthService authService;
     
     @PostMapping("/login")
+    // @AI-Begin Ac2Ct 20260625 Claude
+    @Audited(action = "LOGIN")
+    // @AI-End Ac2Ct 20260625 Claude
     public Result<LoginResponseDTO> login(@Valid @RequestBody LoginDTO loginDTO) {
         LoginResponseDTO response = authService.login(loginDTO);
         return Result.success(response);

@@ -49,5 +49,9 @@ public class AiServiceException extends RuntimeException {
     public static AiServiceException providerUnavailable(String message, Throwable cause) {
         return new AiServiceException(503, message, null, cause);
     }
+
+    public static AiServiceException rateLimitExceeded(String message) {
+        return new AiServiceException(429, message, "RATE_LIMIT_EXCEEDED");
+    }
 }
 

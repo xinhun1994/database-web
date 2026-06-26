@@ -14,10 +14,16 @@ hs_err_pid*
 .idea/
 *.iml
 .vscode/
+# @AI-Begin k3mZ9 20260512 @@Qoder
+.claude/
+# @AI-End k3mZ9 20260512 @@Qoder
 # H2 database files
 data/
 *.mv.db
 *.trace.db
+
+# 本地 Spring 配置（含个人环境差异，勿提交）
+src/main/resources/application-local.yml
 
 # Node modules and build files
 node_modules/

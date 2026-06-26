@@ -15,6 +15,9 @@ server:
 spring:
   application:
     name: database-web
+  # 本地开发默认激活 local 配置（见 application-local.yml）
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:local}
   # 配置静态资源路径
   web:
     resources:
@@ -60,6 +63,35 @@ spring:
         max-active: 8
         max-idle: 8
         min-idle: 0
+  kafka:
+    bootstrap-servers: localhost:9092
+    consumer:
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      max-poll-records: 500
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+    admin:
+      retries: 3
+
+# Kafka Management Settings
+kafka:
+  search:
+    max-sync-offset-span: 10000
+    max-sync-time-span-hours: 24
+    default-page-size: 20
+    max-page-size: 200
+  async-search:
+    cache-ttl-minutes: 10
+    task-check-interval-ms: 1000
+  connection:
+    admin-client-timeout-ms: 10000
+    consumer-timeout-ms: 30000
+    producer-timeout-ms: 10000
 
 # 前后端敏感信息传输加密（SQL、密码等）
 app:
@@ -83,82 +115,47 @@ logging:
   pattern:
     console: "%d{yyyy-MM-dd HH:mm:ss} - %msg%n"
 
-# AI功能配置
+# AI 配置
+# ---------------------------------------------------------------------------
+# 模型参数、Provider 切换、功能开关：请在「系统设置 → AI 大模型配置」中管理。
+# 首次部署或未在页面保存前，可通过环境变量注入 API Key：
+#   DEEPSEEK_API_KEY、DOUBAO_API_KEY、DOUBAO_MODEL（豆包 Endpoint ID，可选）
+# 以下为运行时治理与调优项，仍由配置文件管理。
+# ---------------------------------------------------------------------------
 ai:
-  # AI功能总开关，设置为false将禁用所有AI功能
-  enabled: true
-  # 用于在不同 Provider 之间切换：doubao / ...
-  default-provider: deepseek
-  
-  # 特殊回复配置
+  deepseek:
+    api-key: ${DEEPSEEK_API_KEY:}
+  doubao:
+    api-key: ${DOUBAO_API_KEY:}
+    model: ${DOUBAO_MODEL:}
+
   special-response:
-    enabled: true             # AI欢迎语开关，控制固定回复
+    enabled: true
     text: "您好，我是由大模型提供支持的数据库助手，数据库相关的问题，都可以问我！你现在有什么想做的吗？"
 
-  # 豆包大模型配置
-  doubao:
-    api-key: ${DOUBAO_API_KEY:89807252-2d74-4600-931b-e38512611312}
-    base-url: ${DOUBAO_BASE_URL:https://ark.cn-beijing.volces.com/api/v3/}
-    model: ${DOUBAO_MODEL:ep-20251128140331-tdb2c1}
-    temperature: 0.3
-    max-tokens: 2000
-    enable-thinking: true      # 启用思考模式，让AI展示思考过程
-    timeout: 30000              # 默认超时时间（毫秒），用于向后兼容
-    connect-timeout: 10000     # 连接超时时间（毫秒）
-    read-timeout: 120000       # 读取超时时间（毫秒），处理大量Schema信息时需要更长时间
-    write-timeout: 30000       # 写入超时时间（毫秒）
-    retry-count: 2             # 失败重试次数
-    region: cn-beijing
+  insights:
+    max-tables-without-selection: 10
 
-  # DeepSeek大模型配置
-  deepseek:
-    api-key: ${DEEPSEEK_API_KEY:sk-c7848b690dd54518a2b5567d8b4524d4}
-    base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
-    model: ${DEEPSEEK_MODEL:deepseek-chat}
-    temperature: 0.3
-    max-tokens: 2000
-    timeout: 30000              # 默认超时时间（毫秒）
-    connect-timeout: 10000     # 连接超时时间（毫秒）
-    read-timeout: 120000       # 读取超时时间（毫秒）
-    write-timeout: 30000       # 写入超时时间（毫秒）
-    retry-count: 2             # 失败重试次数
-  
-  # 功能开关
-  features:
-    sql-generation: true      # AI生成SQL，依据描述自动生成查询
-    sql-optimization: true    # AI优化SQL，提供性能优化建议
-    query-analysis: true      # AI分析查询结果，输出洞察与总结
-    chat: true                # AI对话助手，支持自然语言交流
-    sql-audit: true           # AI安全审计，检测SQL风险
-    autocomplete: false        # SQL智能补全，提升编写效率
-    insights: true            # 数据洞察，自动生成业务洞察
-  
-  # 限制配置
   limits:
+    enable-rate-limiting: true
     max-requests-per-minute: 60
     max-requests-per-day: 1000
-    max-tokens-per-request: 4000
-    enable-rate-limiting: false  # 速率限制开关，控制AI调用频率
-  
-  # 缓存配置
+
   cache:
-    enabled: true             # AI响应缓存开关，减少重复请求
-    ttl: 3600 # 秒
+    enabled: true
+    ttl: 3600
     max-size: 1000
-  
-  # Schema缓存配置
+
   schema-cache:
-    enabled: true             # Schema缓存开关，缓存数据库结构
+    enabled: true
     max-size: 200
     ttl-seconds: 600
-  
-  # Schema Prompt配置（限制长度避免超过API token限制）
+
   schema-prompt:
-    max-tables: 20          # 最多显示的表数量
-    max-columns-per-table: 30  # 每个表最多显示的字段数量
-    max-length: 8000        # Schema Prompt最大字符数（约2000-3000 tokens）
-  
-  # 查询结果分析配置
+    max-tables: 20
+    max-columns-per-table: 30
+    max-length: 8000
+
   query-analysis:
-    max-sample-rows: 1000 # 最大采样行数，超过此数量会进行采样分析
+    max-sample-rows: 1000
 

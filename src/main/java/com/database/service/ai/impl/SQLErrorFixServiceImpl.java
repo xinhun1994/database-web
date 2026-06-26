@@ -5,12 +5,12 @@ import com.database.enums.DatabaseType;
 import com.database.model.ConnectionConfig;
 import com.database.repository.ConnectionConfigRepository;
 import com.database.service.ai.LLMProvider;
+import com.database.service.ai.LLMProviderResolver;
 import com.database.service.ai.SchemaService;
 import com.database.service.ai.SQLErrorFixService;
 import com.database.exception.AiServiceException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
@@ -23,12 +23,9 @@ import java.util.*;
 @Slf4j
 public class SQLErrorFixServiceImpl implements SQLErrorFixService {
 
-    private final List<LLMProvider> llmProviders;
+    private final LLMProviderResolver llmProviderResolver;
     private final SchemaService schemaService;
     private final ConnectionConfigRepository connectionConfigRepository;
-
-    @Value("${ai.default-provider:doubao}")
-    private String defaultProvider;
 
     @Override
     public SQLErrorFixResponse analyzeAndFix(SQLErrorFixRequest request) {
@@ -199,7 +196,7 @@ public class SQLErrorFixServiceImpl implements SQLErrorFixService {
      * AI深度分析
      */
     private SQLErrorFixResponse analyzeByAI(String sql, String errorMessage, Long connectionId, DatabaseType dbType) {
-        LLMProvider provider = getLLMProvider();
+        LLMProvider provider = llmProviderResolver.getAvailableProvider();
         if (provider == null || !provider.isAvailable()) {
             throw AiServiceException.providerUnavailable("AI服务当前不可用，请检查配置");
         }
@@ -299,15 +296,5 @@ public class SQLErrorFixServiceImpl implements SQLErrorFixService {
             return Collections.emptyList();
         }
         return Arrays.asList(steps.split("\\|"));
-    }
-
-    /**
-     * 获取LLM Provider
-     */
-    private LLMProvider getLLMProvider() {
-        return llmProviders.stream()
-                .filter(p -> p.getName().equals(defaultProvider) && p.isAvailable())
-                .findFirst()
-                .orElse(null);
     }
 }

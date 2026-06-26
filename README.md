@@ -1,13 +1,13 @@
 # 数据库管理系统
 
-基于SpringBoot的Web版数据库操作系统，支持Oracle、MySQL、达梦、GaussDB、Redis等数据库，并集成AI智能助手能力。
+基于 Spring Boot 的 Web 版数据库操作系统，支持 Oracle、MySQL、达梦、GaussDB、Redis、**Kafka** 等，并集成 AI 智能助手能力。
 
 ## 功能特性
 
 1. **数据库连接管理**
-   - 支持多种数据库类型（Oracle、MySQL、达梦、GaussDB、Redis）
+   - 支持多种数据库类型（Oracle、MySQL、达梦、GaussDB、Redis、Kafka）
    - 连接配置的增删改查
-   - 连接测试功能
+   - 连接测试功能（含 Kafka 集群连通性）
 
 2. **用户管理**
    - 系统用户维护
@@ -51,6 +51,17 @@
    - SQL安全审计与风险提示
    - 面向业务的数据库问答
 
+<!-- @AI-Begin b8Np4 20260512 @@Qoder -->
+9. **Kafka 管理**（`ADMIN` / `EXECUTE` 角色）
+   - 连接配置：`databaseType=kafka`，支持多 Broker、SASL/SSL，多组 SASL 用户通过 `dynamicParams.saslUsers` 配置
+   - Topic：列表、详情、创建、修改配置、删除
+   - 消息：按分区/Offset/时间/Key/Value 搜索与分页；批量生产；按分区+Offset 删除（删除前写入内部 H2 审计表）；批量重发（自动追加重发标记 Header）
+   - 消费者：消费组列表、各分区消费进度与 Lag；Lag 状态（NORMAL/WARNING/CRITICAL）阈值可在系统设置中配置
+   - 消费历史：采样记录与时段汇总（存于内部 H2）
+
+   接口与配置项以后端 `KafkaController`、`application.yml` 中 `spring.kafka` 相关段落为准。
+<!-- @AI-End b8Np4 20260512 @@Qoder -->
+
 ## 技术栈
 
 ### 后端
@@ -59,6 +70,7 @@
 - **ORM**: Spring Data JPA, Hibernate
 - **安全**: Spring Security, JWT
 - **数据库**: H2 (内部存储)
+- **消息**: Spring Kafka（Kafka 集群管理、生产/消费客户端）
 - **构建工具**: Maven
 
 ### 前端
@@ -75,6 +87,7 @@
 - **达梦数据库**: 需要手动安装驱动到本地Maven仓库
 - **GaussDB**: 使用华为 GaussDB JDBC 驱动
 - **Redis**: 使用 Spring Data Redis（Jedis 连接）
+- **Kafka**: 使用 Spring Kafka（`AdminClient` / `KafkaConsumer` / `KafkaProducer`），连接信息复用「连接配置」中的 Kafka 类型条目
 
 ## 快速开始
 
@@ -117,19 +130,19 @@ package.bat
 mvn clean package -DskipTests
 ```
 
-打包完成后，可执行JAR文件位于：`target/database-web-1.0.2.jar`
+打包完成后，可执行JAR文件位于：`target/database-web-1.0.5.jar`
 
 **运行JAR文件**
 
 ```bash
 # 直接运行
-java -jar target/database-web-1.0.2.jar
+java -jar target/database-web-1.0.5.jar
 
 # 指定端口运行
-java -jar target/database-web-1.0.2.jar --server.port=8080
+java -jar target/database-web-1.0.5.jar --server.port=8080
 
 # 指定配置文件运行
-java -jar target/database-web-1.0.2.jar --spring.config.location=application.yml
+java -jar target/database-web-1.0.5.jar --spring.config.location=application.yml
 ```
 
 项目启动后，访问地址：
@@ -144,7 +157,41 @@ java -jar target/database-web-1.0.2.jar --spring.config.location=application.yml
 - `DELETE /api/connection/{id}` - 删除连接
 - `GET /api/connection/{id}` - 获取连接详情
 - `GET /api/connection` - 获取所有连接
-- `POST /api/connection/test` - 测试连接
+- `POST /api/connection/test` - 测试连接（含 Kafka）
+
+<!-- @AI-Begin q2Rt9 20260512 @@Qoder -->
+### Kafka 管理
+
+> 以下接口需 **ADMIN** 或 **EXECUTE** 角色；路径前缀均为 `/api`。
+
+**Topic**
+
+- `GET /api/kafka/{connectionId}/topics` - Topic 列表
+- `GET /api/kafka/{connectionId}/topics/{topicName}` - Topic 详情
+- `POST /api/kafka/{connectionId}/topics` - 创建 Topic
+- `PUT /api/kafka/{connectionId}/topics/{topicName}` - 修改 Topic 配置（不含分区数变更）
+- `DELETE /api/kafka/{connectionId}/topics/{topicName}` - 删除 Topic
+
+**消息**
+
+- `GET /api/kafka/{connectionId}/topics/{topic}/messages` - 搜索消息（分页；大范围查询可能返回异步 `taskId`）
+- `GET /api/kafka/search/{taskId}/status` - 异步搜索任务状态
+- `POST /api/kafka/{connectionId}/topics/{topic}/messages` - 批量生产消息
+- `DELETE /api/kafka/{connectionId}/topics/{topic}/messages` - 按分区与 Offset 删除消息
+- `POST /api/kafka/{connectionId}/messages/resend` - 批量重发消息
+
+**消费者与历史**
+
+- `GET /api/kafka/{connectionId}/consumer-groups` - 消费组列表
+- `GET /api/kafka/{connectionId}/consumer-groups/{groupId}/offsets` - 消费进度与 Lag
+- `GET /api/kafka/{connectionId}/consumer-groups/{groupId}/members` - 消费组成员详情
+- `GET /api/kafka/{connectionId}/history` - 消费历史分页查询
+- `GET /api/kafka/{connectionId}/history/summary` - 消费历史按时段汇总
+
+（可选）手动触发历史采集：`POST /api/kafka/{connectionId}/history/collect` — 以 [SPEC.md](./SPEC.md) 为准。
+
+前端路由：`/kafka`（Kafka 管理页，含 Topic / 消息 / 消费者 / 历史等 Tab）。完整请求参数、响应体与错误码见 [SPEC.md](./SPEC.md)。
+<!-- @AI-End q2Rt9 20260512 @@Qoder -->
 
 ### 查询执行
 - `POST /api/query/execute` - 执行查询
@@ -198,15 +245,18 @@ database-web/
 │   ├── service/              # 业务逻辑层
 │   ├── repository/           # 数据访问层
 │   ├── model/                # 实体模型
-│   ├── dto/                  # 数据传输对象
+│   ├── dto/                  # 数据传输对象（含 dto/kafka 等按域划分子包）
 │   ├── config/               # 配置类
 │   ├── filter/               # 过滤器
 │   ├── util/                 # 工具类
+│   ├── kafka/                # Kafka 客户端属性与连接管理（Kafka 类型连接）
 │   └── enums/                # 枚举类
 ├── src/main/resources/
 │   └── application.yml       # 应用配置
 ├── data/                     # H2数据库文件
 ├── pom.xml                   # Maven配置
+├── SPEC.md                   # Kafka 等功能规范（接口与数据模型）
+├── TASKS.md                  # Kafka 模块任务拆解与依赖顺序
 ├── package.sh                # Linux/Mac打包脚本
 └── package.bat               # Windows打包脚本
 ```
@@ -246,7 +296,7 @@ mvn test
 
 ### 数据库初始化
 
-项目使用H2数据库存储系统数据（连接配置、用户信息等）。首次启动时会自动创建表结构。
+项目使用H2数据库存储系统数据（连接配置、用户信息等）。首次启动时会自动创建表结构。启用 Kafka 相关能力后，还会在 H2 中维护 **消息删除审计**（`kafka_message_audit`）、**消费历史采样**（`kafka_consume_history`）等表；Lag 告警阈值通过系统设置持久化。
 
 默认数据库文件位置：`./data/database.mv.db`
 
@@ -259,16 +309,19 @@ mvn test
 1. **ADMIN（管理员）**
    - 拥有所有权限
    - 可以管理用户、连接配置、执行所有SQL操作
+   - 可使用 Kafka 管理相关接口与页面（Topic、消息、消费者、历史等）
 
 2. **EXECUTE（执行角色）**
    - 可以管理数据库对象
    - 可以执行SQL查询和更新
    - 可以查看查询历史记录
+   - 可使用 Kafka 管理相关接口与页面
 
 3. **QUERY（查询角色）**
    - 可以管理数据库对象
    - 只能执行SQL查询（SELECT），不能执行更新操作
    - 可以查看查询历史记录
+   - **不能**使用 `/api/kafka/*` 管理接口（可查看连接列表中的 Kafka 配置，具体以安全配置为准）
 
 ### 默认账号
 
@@ -311,6 +364,7 @@ mvn test
 - `jwt.expiration`: Token过期时间（毫秒）
 - `spring.redis.*`: Redis连接配置（host、port、超时及连接池等）
 - `ai.*`: AI相关配置（模型提供方、开关、限流、缓存等）
+- Kafka 消费 Lag 告警：`SystemSettings` 中的 `kafka_lag_warning_threshold`、`kafka_lag_critical_threshold`（默认 1000 / 10000，可在系统设置页调整；详见 [SPEC.md](./SPEC.md)）
 
 ### 环境变量
 
@@ -356,7 +410,7 @@ AI 功能详细设计可参考 `doc/AI功能设计文档.md`，核心能力包�
 
 3. **运行应用**
    ```bash
-   java -jar target/database-web-1.0.2.jar
+   java -jar target/database-web-1.0.5.jar
    ```
 
 4. **使用systemd管理（Linux）**
@@ -370,7 +424,7 @@ AI 功能详细设计可参考 `doc/AI功能设计文档.md`，核心能力包�
    Type=simple
    User=your-user
    WorkingDirectory=/path/to/database-web
-   ExecStart=/usr/bin/java -jar /path/to/database-web/target/database-web-1.0.2.jar
+   ExecStart=/usr/bin/java -jar /path/to/database-web/target/database-web-1.0.5.jar
    Restart=always
 
    [Install]

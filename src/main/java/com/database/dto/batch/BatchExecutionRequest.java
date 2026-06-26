@@ -24,11 +24,6 @@ public class BatchExecutionRequest {
     private Boolean continueOnError = false;
     
     /**
-     * 出错时是否提示用户选择（仅边解析边执行模式有效）：继续或停止
-     */
-    private Boolean promptOnError = false;
-    
-    /**
      * 并发执行线程数（仅在不解析SQL模式下有效）
      * 1 = 顺序执行（默认）
      * >1 = 并发执行

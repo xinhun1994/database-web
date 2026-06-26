@@ -1,0 +1,67 @@
+{
+  "package": "com.company.archtest",
+  "system": "demo-system",
+  "basePackages": [
+    "com.company.demo"
+  ],
+  "layers": {
+    "interface": [
+      "..controller..",
+      "..api..",
+      "..facade.."
+    ],
+    "application": [
+      "..application..",
+      "..service.."
+    ],
+    "domain": [
+      "..domain..",
+      "..biz..",
+      "..model.."
+    ],
+    "infrastructure": [
+      "..repository..",
+      "..mapper..",
+      "..persistence..",
+      "..infra..",
+      "..client.."
+    ]
+  },
+  "modules": [
+    {
+      "name": "demo",
+      "base": "com.company.demo..",
+      "public": [
+        "com.company.demo.api..",
+        "com.company.demo.facade.."
+      ],
+      "internal": [
+        "com.company.demo.internal..",
+        "com.company.demo.mapper..",
+        "com.company.demo.repository.."
+      ]
+    },
+    {
+      "name": "payment",
+      "base": "com.company.payment..",
+      "public": [
+        "com.company.payment.api.."
+      ],
+      "internal": [
+        "com.company.payment.internal..",
+        "com.company.payment.mapper.."
+      ]
+    }
+  ],
+  "exceptions": [
+    {
+      "rule": "C05",
+      "owner": "demo-team",
+      "reason": "baseline 前已存在的历史依赖",
+      "expires": "2026-12-31",
+      "from": "com.company.demo.legacy..",
+      "to": "com.company.demo.mapper..",
+      "status": "active"
+    }
+  ]
+}
