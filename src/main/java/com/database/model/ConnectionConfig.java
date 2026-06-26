@@ -36,7 +36,17 @@ public class ConnectionConfig {
     private String schema;
     
     private Boolean autoCommit = true;
-    
+
+    // @AI-Begin Cf9Ev 20260625 Claude
+    /** 环境：DEV/TEST/STAGING/PROD，默认 DEV */
+    @Column(length = 16)
+    private String env = "DEV";
+
+    /** 写保护模式：NONE/CONFIRM(写需二次确认)/READ_ONLY(禁止写)，默认 NONE */
+    @Column(name = "write_protection", length = 16)
+    private String writeProtection = "NONE";
+    // @AI-End Cf9Ev 20260625 Claude
+
     /**
      * 动态参数配置（JSON格式存储）
      * 格式：{"param1": "value1", "param2": "value2"}

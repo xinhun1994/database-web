@@ -6,11 +6,30 @@ import ConnectionManager from './ConnectionManager';
 import DatabaseExplorer from './DatabaseExplorer';
 import QueryEditor from './QueryEditor';
 import UserManagement from './UserManagement';
-import QueryHistory from './QueryHistory';
-import AIChat from './AIChat';
+// @AI-Begin mL4wP 20260626 Claude
+// QueryHistory 已嵌入 QueryEditor，此处无需独立导入
+// @AI-End mL4wP 20260626 Claude
+// @AI-Begin AC010 20260626 Claude
+// AIChat（AI 智能问答独立页）已移除，AI 助手功能由 QueryEditor 内嵌的 AIChatPanel 提供
+// @AI-End AC010 20260626 Claude
 import BatchExecution from './BatchExecution';
 import Settings from './Settings';
 import StatisticsQuery from './StatisticsQuery';
+// @AI-Begin Ar1Ev 20260625 Claude
+import DashboardManager from './DashboardManager';
+import PerformanceAnalysis from './PerformanceAnalysis';
+import MaskingRuleManager from './MaskingRuleManager';
+import SqlSnippetManager from './SqlSnippetManager';
+import UserGrantManager from './UserGrantManager';
+import CopilotPanel from './CopilotPanel';
+import AIUsagePanel from './AIUsagePanel';
+// @AI-End Ar1Ev 20260625 Claude
+// @AI-Begin AC002 20260626 Claude
+import AuditCenter from './AuditCenter';
+// @AI-End AC002 20260626 Claude
+// @AI-Begin ET002 20260626 Claude
+import ExportTaskManager from './ExportTaskManager';
+// @AI-End ET002 20260626 Claude
 import RedisManager from './RedisManager';
 import KafkaManager from './KafkaManager';
 import RouteCacheContainer from './RouteCacheContainer';
@@ -66,22 +85,10 @@ const AllRoutes: React.FC = () => {
         </ProtectedRoute>
       </RouteCacheContainer>
       
-      <RouteCacheContainer cacheKey="/query-history" isActive={currentPath === '/query-history'}>
-        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']} active={currentPath === '/query-history'}>
-          <Layout>
-            <QueryHistory />
-          </Layout>
-        </ProtectedRoute>
-      </RouteCacheContainer>
-      
-      <RouteCacheContainer cacheKey="/ai-chat" isActive={currentPath === '/ai-chat'}>
-        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']} active={currentPath === '/ai-chat'}>
-          <Layout>
-            <AIChat />
-          </Layout>
-        </ProtectedRoute>
-      </RouteCacheContainer>
-      
+      {/* @AI-Begin vT8bK 20260626 Claude */}
+      {/* /query-history 路由已移除，执行记录嵌入 QueryEditor */}
+      {/* @AI-End vT8bK 20260626 Claude */}
+
       <RouteCacheContainer cacheKey="/batch-execution" isActive={currentPath === '/batch-execution'}>
         <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE']} active={currentPath === '/batch-execution'}>
           <Layout>
@@ -98,6 +105,28 @@ const AllRoutes: React.FC = () => {
         </ProtectedRoute>
       </RouteCacheContainer>
       
+      {/* @AI-Begin Ar2Ev 20260625 Claude */}
+      <RouteCacheContainer cacheKey="/dashboard" isActive={currentPath === '/dashboard'}>
+        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']} active={currentPath === '/dashboard'}>
+          <Layout>
+            <DashboardManager />
+          </Layout>
+        </ProtectedRoute>
+      </RouteCacheContainer>
+      {/* @AI-End Ar2Ev 20260625 Claude */}
+
+      {/* @AI-Begin Ar3Ev 20260625 Claude */}
+      {(hasRole('ADMIN') || hasRole('EXECUTE')) && (
+        <RouteCacheContainer cacheKey="/performance" isActive={currentPath === '/performance'}>
+          <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE']} active={currentPath === '/performance'}>
+            <Layout>
+              <PerformanceAnalysis />
+            </Layout>
+          </ProtectedRoute>
+        </RouteCacheContainer>
+      )}
+      {/* @AI-End Ar3Ev 20260625 Claude */}
+
       <RouteCacheContainer cacheKey="/redis" isActive={currentPath === '/redis'}>
         <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']} active={currentPath === '/redis'}>
           <Layout>
@@ -124,6 +153,58 @@ const AllRoutes: React.FC = () => {
         </RouteCacheContainer>
       )}
       
+      {/* @AI-Begin Ar4Ev 20260625 Claude */}
+      <RouteCacheContainer cacheKey="/sql-snippets" isActive={currentPath === '/sql-snippets'}>
+        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']} active={currentPath === '/sql-snippets'}>
+          <Layout>
+            <SqlSnippetManager />
+          </Layout>
+        </ProtectedRoute>
+      </RouteCacheContainer>
+
+      {hasRole('ADMIN') && (
+        <RouteCacheContainer cacheKey="/masking-rules" isActive={currentPath === '/masking-rules'}>
+          <ProtectedRoute requiredRoles={['ADMIN']} active={currentPath === '/masking-rules'}>
+            <Layout>
+              <MaskingRuleManager />
+            </Layout>
+          </ProtectedRoute>
+        </RouteCacheContainer>
+      )}
+
+      {hasRole('ADMIN') && (
+        <RouteCacheContainer cacheKey="/grants" isActive={currentPath === '/grants'}>
+          <ProtectedRoute requiredRoles={['ADMIN']} active={currentPath === '/grants'}>
+            <Layout>
+              <UserGrantManager />
+            </Layout>
+          </ProtectedRoute>
+        </RouteCacheContainer>
+      )}
+      {/* @AI-End Ar4Ev 20260625 Claude */}
+
+      {/* @AI-Begin Ar5Ev 20260625 Claude */}
+      {(hasRole('ADMIN') || hasRole('EXECUTE')) && (
+        <RouteCacheContainer cacheKey="/copilot" isActive={currentPath === '/copilot'}>
+          <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE']} active={currentPath === '/copilot'}>
+            <Layout>
+              <CopilotPanel />
+            </Layout>
+          </ProtectedRoute>
+        </RouteCacheContainer>
+      )}
+
+      {hasRole('ADMIN') && (
+        <RouteCacheContainer cacheKey="/ai-usage" isActive={currentPath === '/ai-usage'}>
+          <ProtectedRoute requiredRoles={['ADMIN']} active={currentPath === '/ai-usage'}>
+            <Layout>
+              <AIUsagePanel />
+            </Layout>
+          </ProtectedRoute>
+        </RouteCacheContainer>
+      )}
+      {/* @AI-End Ar5Ev 20260625 Claude */}
+
       {hasRole('ADMIN') && (
         <RouteCacheContainer cacheKey="/settings" isActive={currentPath === '/settings'}>
           <ProtectedRoute requiredRoles={['ADMIN']} active={currentPath === '/settings'}>
@@ -133,6 +214,26 @@ const AllRoutes: React.FC = () => {
           </ProtectedRoute>
         </RouteCacheContainer>
       )}
+      {/* @AI-Begin AC003 20260626 Claude */}
+      {hasRole('ADMIN') && (
+        <RouteCacheContainer cacheKey="/audit" isActive={currentPath === '/audit'}>
+          <ProtectedRoute requiredRoles={['ADMIN']} active={currentPath === '/audit'}>
+            <Layout>
+              <AuditCenter />
+            </Layout>
+          </ProtectedRoute>
+        </RouteCacheContainer>
+      )}
+      {/* @AI-End AC003 20260626 Claude */}
+      {/* @AI-Begin ET003 20260626 Claude */}
+      <RouteCacheContainer cacheKey="/export-tasks" isActive={currentPath === '/export-tasks'}>
+        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']} active={currentPath === '/export-tasks'}>
+          <Layout>
+            <ExportTaskManager />
+          </Layout>
+        </ProtectedRoute>
+      </RouteCacheContainer>
+      {/* @AI-End ET003 20260626 Claude */}
     </div>
   );
 };

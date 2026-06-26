@@ -72,8 +72,12 @@ const ConnectionManager: React.FC = () => {
     setDatabaseType(undefined);
     setRedisClusterMode(false);
     form.resetFields();
-    form.setFieldsValue({ 
+    form.setFieldsValue({
       autoCommit: true,
+      // @AI-Begin Fd7Ev 20260625 Claude
+      env: 'DEV',
+      writeProtection: 'NONE',
+      // @AI-End Fd7Ev 20260625 Claude
       dynamicParams: [{ key: '', value: '' }],
       username: '',
       password: '',
@@ -459,6 +463,35 @@ const ConnectionManager: React.FC = () => {
       key: 'autoCommit',
       render: (value: boolean) => (value ? '是' : '否'),
     },
+    // @AI-Begin Cl3Ev 20260625 Claude
+    {
+      title: '环境',
+      dataIndex: 'env',
+      key: 'env',
+      render: (value: string) => {
+        const env = value || 'DEV';
+        const colorMap: Record<string, string> = {
+          DEV: 'default',
+          TEST: 'blue',
+          STAGING: 'orange',
+          PROD: 'red',
+        };
+        return <Tag color={colorMap[env] || 'default'}>{env}</Tag>;
+      },
+    },
+    {
+      title: '写保护',
+      dataIndex: 'writeProtection',
+      key: 'writeProtection',
+      render: (value: string) => {
+        const wp = value || 'NONE';
+        if (wp === 'NONE') {
+          return '-';
+        }
+        return <Tag color={wp === 'READ_ONLY' ? 'red' : 'orange'}>{wp}</Tag>;
+      },
+    },
+    // @AI-End Cl3Ev 20260625 Claude
     {
       title: '操作',
       key: 'action',
@@ -1106,6 +1139,33 @@ const ConnectionManager: React.FC = () => {
               <Switch />
             </Form.Item>
           )}
+          {/* @AI-Begin Fm5Ev 20260625 Claude */}
+          <Form.Item name="env" label="环境" tooltip="用于区分连接所属环境，PROD 将以红色醒目标识">
+            <Select
+              options={[
+                { value: 'DEV', label: 'DEV 开发' },
+                { value: 'TEST', label: 'TEST 测试' },
+                { value: 'STAGING', label: 'STAGING 预发' },
+                { value: 'PROD', label: 'PROD 生产' },
+              ]}
+            />
+          </Form.Item>
+          {databaseType !== 'redis' && databaseType !== 'kafka' && (
+            <Form.Item
+              name="writeProtection"
+              label="写保护"
+              tooltip="NONE 不限制；CONFIRM 写操作需二次确认；READ_ONLY 禁止任何写操作"
+            >
+              <Select
+                options={[
+                  { value: 'NONE', label: 'NONE 不限制' },
+                  { value: 'CONFIRM', label: 'CONFIRM 写需二次确认' },
+                  { value: 'READ_ONLY', label: 'READ_ONLY 只读' },
+                ]}
+              />
+            </Form.Item>
+          )}
+          {/* @AI-End Fm5Ev 20260625 Claude */}
           <Form.Item
             name="dynamicParams"
             label="动态参数配置"

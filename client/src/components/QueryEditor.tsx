@@ -1,4 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+// @AI-Begin ET006 20260626 Claude
+import { useNavigate } from 'react-router-dom';
+// @AI-End ET006 20260626 Claude
 import {
   Card,
   Select,
@@ -27,6 +30,9 @@ import {
 } from 'antd';
 import type { SortOrder } from 'antd/es/table/interface';
 import {
+  // @AI-Begin pR3mX 20260626 Claude
+  HistoryOutlined,
+  // @AI-End pR3mX 20260626 Claude
   PlayCircleOutlined,
   SaveOutlined,
   RollbackOutlined,
@@ -66,12 +72,28 @@ import SqlEditor from './SqlEditor';
 import AIChatPanel from './AIChatPanel';
 import { useAuth } from '../contexts/AuthContext';
 import { useAIConfig } from '../contexts/AIConfigContext';
+// @AI-Begin Qx1Ev 20260625 Claude
+import { useTransaction } from '../contexts/TransactionContext';
+// @AI-End Qx1Ev 20260625 Claude
+// @AI-Begin hK7nZ 20260626 Claude
+import QueryHistoryComponent from './QueryHistory';
+// @AI-End hK7nZ 20260626 Claude
+// @AI-Begin Zp4Fn 20260626 Claude
+import type { MenuProps } from 'antd';
+import { StarOutlined } from '@ant-design/icons';
+// @AI-End Zp4Fn 20260626 Claude
 
 const { TextArea } = Input;
 
 const QueryEditor: React.FC = () => {
   const { hasAnyRole, user } = useAuth();
   const { aiEnabled, features, auditEnforceOnExecute, insightsMaxTablesWithoutSelection } = useAIConfig();
+  // @AI-Begin Qx2Ev 20260625 Claude
+  const { updateTx } = useTransaction();
+  // @AI-Begin ET007 20260626 Claude
+  const navigate = useNavigate();
+  // @AI-End ET007 20260626 Claude
+  // @AI-End Qx2Ev 20260625 Claude
   const sqlGenerationAvailable = aiEnabled && features.sqlGeneration;
   const sqlOptimizationAvailable = aiEnabled && features.sqlOptimization;
   const sqlAuditAvailable = aiEnabled && features.sqlAudit;
@@ -147,6 +169,9 @@ const QueryEditor: React.FC = () => {
   const [errorFixPayload, setErrorFixPayload] = useState<SQLErrorFixRequest | null>(null);
   const [copilotDrawerVisible, setCopilotDrawerVisible] = useState(false);
   const [insightsSetupVisible, setInsightsSetupVisible] = useState(false);
+  // @AI-Begin Yd8Nw 20260626 Claude
+  const [snippets, setSnippets] = useState<Array<{ id: number; name: string; content: string }>>([]);
+  // @AI-End Yd8Nw 20260626 Claude
   const [insightsTargetTables, setInsightsTargetTables] = useState<string[]>([]);
   const [availableInsightTables, setAvailableInsightTables] = useState<string[]>([]);
   const [insightsSetupLoading, setInsightsSetupLoading] = useState(false);
@@ -166,7 +191,19 @@ const QueryEditor: React.FC = () => {
 
   useEffect(() => {
     loadConnections();
+    // @AI-Begin Qb6Jm 20260626 Claude
+    loadSnippets();
+    // @AI-End Qb6Jm 20260626 Claude
   }, []);
+
+  // @AI-Begin Lv1Ce 20260626 Claude
+  const loadSnippets = async () => {
+    try {
+      const res = await api.get('/sql-snippets');
+      setSnippets(res.data || []);
+    } catch (_) {}
+  };
+  // @AI-End Lv1Ce 20260626 Claude
 
   const loadConnections = async () => {
     try {
@@ -471,6 +508,9 @@ const QueryEditor: React.FC = () => {
     try {
       const result = await api.get(`/connection/${selectedConnectionId}`);
       setAutoCommit(result.data?.autoCommit ?? true);
+      // @AI-Begin Qx7Ev 20260625 Claude
+      updateTx({ connectionId: selectedConnectionId, connectionName: result.data?.name, autoCommit: result.data?.autoCommit ?? true, hasUncommitted: false });
+      // @AI-End Qx7Ev 20260625 Claude
     } catch (error: any) {
       message.error('加载连接信息失败: ' + error.message);
     }
@@ -807,6 +847,14 @@ const QueryEditor: React.FC = () => {
       return;
     }
 
+    // @AI-Begin Qp4Ev 20260625 Claude
+    // 危险操作前置预检：只读连接直接拦截，命中危险规则需二次确认
+    const dangerConfirmed = await ensureDangerConfirmed(sqlStatements);
+    if (!dangerConfirmed) {
+      return;
+    }
+    // @AI-End Qp4Ev 20260625 Claude
+
     setLoading(true);
     const results: Array<{ sql: string; result: QueryResult | null; error?: string }> = [];
     let totalAffectedRows = 0;
@@ -827,6 +875,11 @@ const QueryEditor: React.FC = () => {
           if (selectedConnection?.databaseType === 'redis') {
             requestData.databaseIndex = redisDatabase;
           }
+
+          // @AI-Begin Qr5Ev 20260625 Claude
+          // 已通过前置预检（含二次确认），回带确认标记放行后端 guard
+          requestData.confirmed = true;
+          // @AI-End Qr5Ev 20260625 Claude
 
           // 执行更新同样可能是长事务，这里禁用前端超时，让后端决定超时策略。
           const result = await api.post('/query/update', requestData, { timeout: 0 });
@@ -868,6 +921,12 @@ const QueryEditor: React.FC = () => {
       // 显示执行结果摘要
       const successCount = results.filter(r => r.result !== null).length;
       const failCount = results.filter(r => r.error).length;
+      // @AI-Begin Qx6Ev 20260625 Claude
+      // 手动提交模式下成功写入即标记存在未提交事务
+      if (!autoCommit && successCount > 0) {
+        updateTx({ connectionId: selectedConnectionId, connectionName: selectedConnection?.name, autoCommit, hasUncommitted: true });
+      }
+      // @AI-End Qx6Ev 20260625 Claude
       if (failCount === 0) {
         message.success(`所有更新执行成功，总影响行数: ${totalAffectedRows}`);
       } else {
@@ -890,6 +949,9 @@ const QueryEditor: React.FC = () => {
     try {
       await api.post(`/query/${selectedConnectionId}/autocommit?autoCommit=${checked}`);
       setAutoCommit(checked);
+      // @AI-Begin Qx3Ev 20260625 Claude
+      updateTx({ connectionId: selectedConnectionId, connectionName: selectedConnection?.name, autoCommit: checked, hasUncommitted: false });
+      // @AI-End Qx3Ev 20260625 Claude
       message.success(`已${checked ? '开启' : '关闭'}自动提交`);
     } catch (error: any) {
       message.error('设置失败: ' + error.message);
@@ -900,6 +962,9 @@ const QueryEditor: React.FC = () => {
     if (!selectedConnectionId) return;
     try {
       await api.post(`/query/${selectedConnectionId}/commit`);
+      // @AI-Begin Qx4Ev 20260625 Claude
+      updateTx({ hasUncommitted: false });
+      // @AI-End Qx4Ev 20260625 Claude
       message.success('提交成功');
     } catch (error: any) {
       message.error('提交失败: ' + error.message);
@@ -910,6 +975,9 @@ const QueryEditor: React.FC = () => {
     if (!selectedConnectionId) return;
     try {
       await api.post(`/query/${selectedConnectionId}/rollback`);
+      // @AI-Begin Qx5Ev 20260625 Claude
+      updateTx({ hasUncommitted: false });
+      // @AI-End Qx5Ev 20260625 Claude
       message.success('回滚成功');
     } catch (error: any) {
       message.error('回滚失败: ' + error.message);
@@ -978,6 +1046,43 @@ const QueryEditor: React.FC = () => {
 
   const performExport = async (format: string, tableName: string | null, primaryKeys: string[], sqlForExport: string, scope: 'CURRENT_PAGE' | 'ALL' = 'CURRENT_PAGE') => {
     if (!selectedConnectionId) return;
+
+    // @AI-Begin ET008 20260626 Claude
+    // 全量导出走异步任务队列，避免 OOM 和 HTTP 超时
+    if (scope === 'ALL') {
+      setExportLoading(true);
+      try {
+        // @AI-Begin ET018 20260626 Claude
+        await api.post('/export-tasks', {
+          connectionId: selectedConnectionId,
+          sql: sqlForExport,
+          format,
+          tableName: tableName || undefined,
+          primaryKeys: primaryKeys?.length ? primaryKeys : undefined,
+        });
+        // @AI-End ET018 20260626 Claude
+        message.success({
+          content: (
+            <span>
+              导出任务已提交，后台处理中。
+              <a
+                style={{ marginLeft: 8 }}
+                onClick={() => navigate('/export-tasks')}
+              >
+                查看导出任务
+              </a>
+            </span>
+          ),
+          duration: 6,
+        });
+      } catch (err: any) {
+        message.error('提交导出任务失败：' + (err.response?.data?.message || err.message));
+      } finally {
+        setExportLoading(false);
+      }
+      return;
+    }
+    // @AI-End ET008 20260626 Claude
 
     setExportLoading(true);
     // 使用 ref 来保存 hideLoading 函数，以便在进度回调中更新
@@ -1400,6 +1505,80 @@ const QueryEditor: React.FC = () => {
     }
     return true;
   };
+
+  // @AI-Begin Qd6Ev 20260625 Claude
+  /**
+   * 危险操作前置预检：调用 /query/inspect，只读连接拦截，命中危险规则弹二次确认。
+   * Redis 连接不走静态 SQL 预检。
+   */
+  const ensureDangerConfirmed = async (statements: string[]): Promise<boolean> => {
+    if (!selectedConnectionId || selectedConnection?.databaseType === 'redis') {
+      return true;
+    }
+
+    const flagged: Array<{ sql: string; rules: string[]; rows: number | null }> = [];
+    for (const statement of statements) {
+      try {
+        const result = await api.post('/query/inspect', {
+          connectionId: selectedConnectionId,
+          sql: statement,
+        });
+        const guard = result.data as {
+          blocked?: boolean;
+          needConfirm?: boolean;
+          hitRules?: string[];
+          estimatedRows?: number | null;
+        };
+        if (!guard) {
+          continue;
+        }
+        if (guard.blocked) {
+          message.error(`只读连接禁止写操作（${(guard.hitRules || []).join(', ')}）：${statement.substring(0, 120)}`);
+          return false;
+        }
+        if (guard.needConfirm) {
+          flagged.push({
+            sql: statement,
+            rules: guard.hitRules || [],
+            rows: guard.estimatedRows ?? null,
+          });
+        }
+      } catch (error: any) {
+        // 预检失败不阻断（交由后端 guard 兜底），仅记录
+        console.warn('危险操作预检失败:', error?.message || error);
+      }
+    }
+
+    if (flagged.length === 0) {
+      return true;
+    }
+
+    const summary = flagged
+      .map((f) => {
+        const rulesText = f.rules.length ? f.rules.join('、') : '写操作';
+        const rowsText = f.rows != null ? `，预估影响约 ${f.rows} 行` : '';
+        return `· [${rulesText}${rowsText}] ${f.sql.substring(0, 100)}`;
+      })
+      .join('\n');
+
+    return await new Promise<boolean>((resolve) => {
+      Modal.confirm({
+        title: '危险操作确认',
+        width: 600,
+        content: (
+          <div style={{ whiteSpace: 'pre-wrap', maxHeight: 320, overflow: 'auto' }}>
+            {`以下 ${flagged.length} 条语句命中危险规则，请确认是否继续执行：\n\n${summary}`}
+          </div>
+        ),
+        okText: '确认执行',
+        okButtonProps: { danger: true },
+        cancelText: '取消',
+        onOk: () => resolve(true),
+        onCancel: () => resolve(false),
+      });
+    });
+  };
+  // @AI-End Qd6Ev 20260625 Claude
 
   const executeAnalysis = async (payload: QueryAnalysisRequest) => {
     setAnalysisLoading(true);
@@ -2249,7 +2428,8 @@ const QueryEditor: React.FC = () => {
     });
   };
 
-  return (
+  // @AI-Begin wN2qV 20260626 Claude
+  const sqlExecuteContent = (
     <div>
       <Card style={{ marginBottom: 16 }}>
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
@@ -2313,6 +2493,16 @@ const QueryEditor: React.FC = () => {
               </>
             )}
           </Space>
+          {/* @AI-Begin PD001 20260626 Claude */}
+          {selectedConnection?.env === 'PROD' && (
+            <Alert
+              type="error"
+              showIcon
+              banner
+              message={`⚠️ 生产环境连接：${selectedConnection.name}，请谨慎操作，误操作将直接影响线上数据！`}
+            />
+          )}
+          {/* @AI-End PD001 20260626 Claude */}
           <SqlEditor
             value={sql}
             onChange={setSql}
@@ -2388,6 +2578,26 @@ const QueryEditor: React.FC = () => {
             >
               AI助手
             </Button>
+            {/* @AI-Begin Fx3Tn 20260626 Claude */}
+            <Dropdown
+              trigger={['click']}
+              onOpenChange={(open) => { if (open) loadSnippets(); }}
+              menu={{
+                items: snippets.length === 0
+                  ? [{ key: 'empty', label: <span style={{ color: '#999' }}>暂无收藏</span>, disabled: true }]
+                  : snippets.map((s) => ({
+                      key: String(s.id),
+                      label: <Tooltip title={s.content} placement="right"><span>{s.name}</span></Tooltip>,
+                    })) as MenuProps['items'],
+                onClick: ({ key }) => {
+                  const s = snippets.find((x) => String(x.id) === key);
+                  if (s) { setSql(s.content); message.success(`已应用：${s.name}`); }
+                },
+              }}
+            >
+              <Button icon={<StarOutlined />}>我的收藏</Button>
+            </Dropdown>
+            {/* @AI-End Fx3Tn 20260626 Claude */}
           </Space>
         </Space>
       </Card>
@@ -4092,6 +4302,25 @@ const QueryEditor: React.FC = () => {
       </Drawer>
     </div>
   );
+
+  return (
+    <Tabs
+      defaultActiveKey="sql"
+      items={[
+        {
+          key: 'sql',
+          label: 'SQL执行',
+          children: sqlExecuteContent,
+        },
+        {
+          key: 'history',
+          label: <><HistoryOutlined /> 执行记录</>,
+          children: <QueryHistoryComponent />,
+        },
+      ]}
+    />
+  );
+  // @AI-End wN2qV 20260626 Claude
 };
 
 export default QueryEditor;

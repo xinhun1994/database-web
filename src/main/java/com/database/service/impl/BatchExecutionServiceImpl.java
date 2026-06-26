@@ -1517,6 +1517,10 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
      */
     @Transactional
     public void deleteRecord(Long id) {
+        if (id == null || !recordRepository.existsById(id)) {
+            log.warn("删除执行记录失败，记录不存在: id={}", id);
+            return;
+        }
         recordRepository.deleteById(id);
         log.info("删除执行记录: id={}", id);
     }
@@ -1526,7 +1530,11 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
      */
     @Transactional
     public void deleteRecords(List<Long> ids) {
-        recordRepository.deleteAllById(ids);
+        if (ids == null || ids.isEmpty()) {
+            return;
+        }
+        // 使用批量删除，避免对不存在的 id 抛出 EmptyResultDataAccessException 导致整体回滚
+        recordRepository.deleteAllByIdInBatch(ids);
         log.info("批量删除执行记录: count={}", ids.size());
     }
     

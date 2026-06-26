@@ -2228,8 +2228,15 @@ const BatchExecution: React.FC = () => {
       });
     });
 
-    return [...pendingLiveRecords, ...merged];
-  }, [historyRecords, executionStatuses]);
+    let result = [...pendingLiveRecords, ...merged];
+
+    // 合并实时状态后再次按当前筛选条件过滤，避免实时任务/状态覆盖导致筛选结果不符
+    if (historyStatusFilter) {
+      result = result.filter(record => record.status === historyStatusFilter);
+    }
+
+    return result;
+  }, [historyRecords, executionStatuses, historyStatusFilter]);
 
   // 历史记录列定义
   const historyColumns = [
@@ -2420,11 +2427,39 @@ const BatchExecution: React.FC = () => {
     loadHistoryRecords(1, historyPagination.pageSize);
   };
 
+  // 从内存中的实时状态里移除指定任务，避免已删除记录被实时数据重新合并显示
+  const purgeLiveTaskStatuses = (taskIds: string[]) => {
+    if (taskIds.length === 0) return;
+    const taskIdSet = new Set(taskIds);
+    setExecutionStatuses(prev => {
+      let changed = false;
+      const newMap = new Map(prev);
+      taskIdSet.forEach(taskId => {
+        if (newMap.delete(taskId)) {
+          changed = true;
+        }
+      });
+      return changed ? newMap : prev;
+    });
+    taskIdSet.forEach(taskId => {
+      notifiedTerminalTasksRef.current.delete(taskId);
+      if (currentTaskId === taskId) {
+        localStorage.removeItem(BATCH_EXEC_STORAGE_KEY);
+        setCurrentTaskId(null);
+      }
+    });
+  };
+
   // 删除单条记录
   const handleDeleteRecord = async (id: number) => {
     try {
+      const taskId = historyRecords.find(r => r.id === id)?.taskId;
       await api.delete(`/batch-execution/records/${id}`);
       message.success('删除成功');
+      if (taskId) {
+        purgeLiveTaskStatuses([taskId]);
+      }
+      setSelectedRecordIds(prev => prev.filter(rid => rid !== id));
       loadHistoryRecords();
     } catch (error: any) {
       message.error('删除失败: ' + (error.message || '未知错误'));
@@ -2438,8 +2473,16 @@ const BatchExecution: React.FC = () => {
       return;
     }
     try {
-      await api.delete('/batch-execution/records', { data: selectedRecordIds });
+      const taskIds = displayHistoryRecords
+        .filter(r => selectedRecordIds.includes(r.id))
+        .map(r => r.taskId);
+      // 仅向后端提交已入库的真实记录（id 为正数），合成的实时任务行无需删库
+      const persistedIds = selectedRecordIds.filter(id => id > 0);
+      if (persistedIds.length > 0) {
+        await api.delete('/batch-execution/records', { data: persistedIds });
+      }
       message.success('批量删除成功');
+      purgeLiveTaskStatuses(taskIds);
       setSelectedRecordIds([]);
       loadHistoryRecords();
     } catch (error: any) {
@@ -2452,6 +2495,11 @@ const BatchExecution: React.FC = () => {
     try {
       await api.delete('/batch-execution/records/all');
       message.success('清除成功');
+      setExecutionStatuses(new Map());
+      notifiedTerminalTasksRef.current.clear();
+      localStorage.removeItem(BATCH_EXEC_STORAGE_KEY);
+      setCurrentTaskId(null);
+      setSelectedRecordIds([]);
       loadHistoryRecords();
     } catch (error: any) {
       message.error('清除失败: ' + (error.message || '未知错误'));

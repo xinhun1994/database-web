@@ -9,6 +9,10 @@ export interface ConnectionConfig {
   password: string;
   schema?: string;
   autoCommit?: boolean;
+  // @AI-Begin Ts8Ev 20260625 Claude
+  env?: 'DEV' | 'TEST' | 'STAGING' | 'PROD';
+  writeProtection?: 'NONE' | 'CONFIRM' | 'READ_ONLY';
+  // @AI-End Ts8Ev 20260625 Claude
   dynamicParams?: Record<string, string> | string; // 可以是对象或JSON字符串
 }
 

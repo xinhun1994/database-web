@@ -6,19 +6,29 @@ import com.database.enums.DatabaseType;
 import com.database.model.ConnectionConfig;
 import com.database.kafka.KafkaClientPropertiesFactory;
 import com.database.kafka.KafkaConnectionManager;
+import com.database.model.SystemUser;
+import com.database.model.UserConnectionGrant;
 import com.database.repository.ConnectionConfigRepository;
+import com.database.repository.SystemUserRepository;
+import com.database.repository.UserConnectionGrantRepository;
+import com.database.service.AuthorizationService;
 import com.database.service.ConnectionService;
 import com.database.util.ConnectionManager;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -29,6 +39,11 @@ public class ConnectionServiceImpl implements ConnectionService {
     private final ConnectionManager connectionManager;
     private final KafkaConnectionManager kafkaConnectionManager;
     private final ObjectMapper objectMapper = new ObjectMapper();
+    // @AI-Begin Ba7Sv 20260625 Claude
+    private final AuthorizationService authorizationService;
+    private final SystemUserRepository userRepository;
+    private final UserConnectionGrantRepository grantRepository;
+    // @AI-End Ba7Sv 20260625 Claude
     
     @Override
     @Transactional
@@ -36,7 +51,12 @@ public class ConnectionServiceImpl implements ConnectionService {
         validateConnectionDTO(dto);
         ConnectionConfig config = new ConnectionConfig();
         convertDtoToEntity(dto, config);
-        return repository.save(config);
+        ConnectionConfig saved = repository.save(config);
+        // @AI-Begin Ba8Sv 20260625 Claude
+        // 创建者自动获得该连接的 WRITE 资源授权，避免新建后无法访问
+        grantCreatorAccess(saved.getId());
+        // @AI-End Ba8Sv 20260625 Claude
+        return saved;
     }
     
     @Override
@@ -66,8 +86,49 @@ public class ConnectionServiceImpl implements ConnectionService {
     
     @Override
     public List<ConnectionConfig> findAll() {
-        return repository.findAll();
+        // @AI-Begin Ba9Sv 20260625 Claude
+        List<ConnectionConfig> all = repository.findAll();
+        List<Long> visible = authorizationService.visibleConnectionIds(currentUsername());
+        if (visible == null) {
+            return all; // ADMIN 可见全部
+        }
+        Set<Long> visibleSet = new HashSet<>(visible);
+        return all.stream()
+                .filter(c -> visibleSet.contains(c.getId()))
+                .collect(Collectors.toList());
+        // @AI-End Ba9Sv 20260625 Claude
     }
+
+    // @AI-Begin Bb1Sv 20260625 Claude
+    /**
+     * 为当前用户对指定连接授予 WRITE 资源权限（幂等）。
+     */
+    private void grantCreatorAccess(Long connectionId) {
+        String username = currentUsername();
+        if (username == null) {
+            return;
+        }
+        SystemUser user = userRepository.findByUsername(username).orElse(null);
+        if (user == null) {
+            return;
+        }
+        if (grantRepository.existsByUserIdAndTargetTypeAndTargetId(
+                user.getId(), "CONNECTION", connectionId)) {
+            return;
+        }
+        UserConnectionGrant grant = new UserConnectionGrant();
+        grant.setUserId(user.getId());
+        grant.setTargetType("CONNECTION");
+        grant.setTargetId(connectionId);
+        grant.setPermission("WRITE");
+        grantRepository.save(grant);
+    }
+
+    private String currentUsername() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        return auth != null ? auth.getName() : null;
+    }
+    // @AI-End Bb1Sv 20260625 Claude
     
     @Override
     public ConnectionTestResult testConnection(ConnectionDTO dto) {
@@ -91,6 +152,11 @@ public class ConnectionServiceImpl implements ConnectionService {
     }
 
     private void validateConnectionDTO(ConnectionDTO dto) {
+        // @AI-Begin Cv2Ev 20260625 Claude
+        // 校验环境与写保护取值合法（非法值会抛出 IllegalArgumentException）
+        com.database.enums.ConnectionEnv.fromName(dto.getEnv());
+        com.database.enums.WriteProtection.fromName(dto.getWriteProtection());
+        // @AI-End Cv2Ev 20260625 Claude
         DatabaseType dbType = DatabaseType.fromCode(dto.getDatabaseType());
         if (dbType == DatabaseType.REDIS || dbType == DatabaseType.KAFKA) {
             if (dto.getHost() == null || dto.getHost().trim().isEmpty()) {
@@ -130,7 +196,13 @@ public class ConnectionServiceImpl implements ConnectionService {
         config.setPassword(dto.getPassword() != null ? dto.getPassword() : "");
         config.setSchema(dto.getSchema());
         config.setAutoCommit(dto.getAutoCommit() != null ? dto.getAutoCommit() : true);
-        
+
+        // @AI-Begin Ce4Ev 20260625 Claude
+        // 归一化后写入，保证存储为枚举的标准大写名称
+        config.setEnv(com.database.enums.ConnectionEnv.fromName(dto.getEnv()).name());
+        config.setWriteProtection(com.database.enums.WriteProtection.fromName(dto.getWriteProtection()).name());
+        // @AI-End Ce4Ev 20260625 Claude
+
         // 转换动态参数：Map -> JSON字符串
         if (dto.getDynamicParams() != null && !dto.getDynamicParams().isEmpty()) {
             try {
@@ -160,7 +232,12 @@ public class ConnectionServiceImpl implements ConnectionService {
         dto.setPassword(config.getPassword());
         dto.setSchema(config.getSchema());
         dto.setAutoCommit(config.getAutoCommit());
-        
+
+        // @AI-Begin Cd8Ev 20260625 Claude
+        dto.setEnv(config.getEnv() != null ? config.getEnv() : "DEV");
+        dto.setWriteProtection(config.getWriteProtection() != null ? config.getWriteProtection() : "NONE");
+        // @AI-End Cd8Ev 20260625 Claude
+
         // 转换动态参数：JSON字符串 -> Map
         if (config.getDynamicParams() != null && !config.getDynamicParams().trim().isEmpty()) {
             try {

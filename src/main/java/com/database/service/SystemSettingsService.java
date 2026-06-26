@@ -28,5 +28,12 @@ public interface SystemSettingsService {
 
     long getKafkaLagCriticalThreshold();
     // @AI-End b2N7k 20260512 @@Qoder
+
+    // @AI-Begin Ss5Gl 20260625 Claude
+    /**
+     * 按配置键读取 long 型设置，缺失或格式错误时返回默认值。
+     */
+    long getLong(String key, long defaultValue);
+    // @AI-End Ss5Gl 20260625 Claude
 }
 

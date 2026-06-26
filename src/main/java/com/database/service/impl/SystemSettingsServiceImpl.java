@@ -93,6 +93,13 @@ public class SystemSettingsServiceImpl implements SystemSettingsService {
         return getSettingValue(KEY_KAFKA_LAG_CRITICAL_THRESHOLD, DEFAULT_KAFKA_LAG_CRITICAL_THRESHOLD);
     }
     // @AI-End f7T2w 20260512 @@Qoder
+
+    // @AI-Begin Si5Gl 20260625 Claude
+    @Override
+    public long getLong(String key, long defaultValue) {
+        return getSettingValue(key, defaultValue);
+    }
+    // @AI-End Si5Gl 20260625 Claude
     
     private void saveOrUpdateSetting(String key, String value, String description) {
         Optional<SystemSettings> optional = repository.findByConfigKey(key);

@@ -6,7 +6,9 @@ import {
   SearchOutlined,
   UsergroupAddOutlined,
   LinkOutlined,
-  HistoryOutlined,
+  // @AI-Begin fG2pS 20260626 Claude
+  // HistoryOutlined 已移除（执行记录导航已删除）
+  // @AI-End fG2pS 20260626 Claude
   UserOutlined,
   LogoutOutlined,
   LockOutlined,
@@ -14,9 +16,26 @@ import {
   FileTextOutlined,
   SettingOutlined,
   BarChartOutlined,
+  // @AI-Begin Li2Ev 20260625 Claude
+  ThunderboltOutlined,
+  // @AI-End Li2Ev 20260625 Claude
+  // @AI-Begin AC004 20260626 Claude
+  AuditOutlined,
+  // @AI-End AC004 20260626 Claude
+  // @AI-Begin ET004 20260626 Claude
+  CloudDownloadOutlined,
+  // @AI-End ET004 20260626 Claude
 } from '@ant-design/icons';
 import { useAuth } from '../contexts/AuthContext';
 import { useAIConfig } from '../contexts/AIConfigContext';
+// @AI-Begin Lt5Ev 20260625 Claude
+import { useTheme } from '../contexts/ThemeContext';
+import { useTransaction } from '../contexts/TransactionContext';
+import { BulbOutlined, GlobalOutlined } from '@ant-design/icons';
+import { Tag } from 'antd';
+import { useTranslation } from 'react-i18next';
+import OnboardingGuide from './OnboardingGuide';
+// @AI-End Lt5Ev 20260625 Claude
 import api from '../utils/api';
 import md5 from 'md5';
 
@@ -31,6 +50,16 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
   const navigate = useNavigate();
   const { user, logout, hasRole, token } = useAuth();
   const { aiEnabled } = useAIConfig();
+  // @AI-Begin Lt6Ev 20260625 Claude
+  const { isDark, toggleTheme } = useTheme();
+  const tx = useTransaction();
+  const { i18n } = useTranslation();
+  const toggleLang = () => {
+    const next = i18n.language === 'zh' ? 'en' : 'zh';
+    i18n.changeLanguage(next);
+    localStorage.setItem('app-lang', next);
+  };
+  // @AI-End Lt6Ev 20260625 Claude
   const [changePasswordVisible, setChangePasswordVisible] = useState(false);
   const [changePasswordForm] = Form.useForm();
 
@@ -50,16 +79,26 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
       icon: <SearchOutlined />,
       label: <Link to="/query">SQL查询</Link>,
     },
-    {
-      key: '/query-history',
-      icon: <HistoryOutlined />,
-      label: <Link to="/query-history">执行记录</Link>,
-    },
+    // @AI-Begin tJ5kL 20260626 Claude
+    // 执行记录已嵌入SQL查询页签，移除独立导航
+    // @AI-End tJ5kL 20260626 Claude
     {
       key: '/statistics-query',
       icon: <BarChartOutlined />,
       label: <Link to="/statistics-query">统计查询</Link>,
     },
+    // @AI-Begin Lm1Ev 20260625 Claude
+    {
+      key: '/dashboard',
+      icon: <BarChartOutlined />,
+      label: <Link to="/dashboard">数据看板</Link>,
+    },
+    ...(hasRole('ADMIN') || hasRole('EXECUTE') ? [{
+      key: '/performance',
+      icon: <ThunderboltOutlined />,
+      label: <Link to="/performance">性能分析</Link>,
+    }] : []),
+    // @AI-End Lm1Ev 20260625 Claude
     {
       key: '/redis',
       icon: <DatabaseOutlined />,
@@ -75,11 +114,49 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
       icon: <FileTextOutlined />,
       label: <Link to="/batch-execution">批量执行</Link>,
     }] : []),
-    ...(aiEnabled ? [{
-      key: '/ai-chat',
+    // @AI-Begin Lm4Ev 20260625 Claude
+    ...(aiEnabled && (hasRole('ADMIN') || hasRole('EXECUTE')) ? [{
+      key: '/copilot',
       icon: <RobotOutlined />,
-      label: <Link to="/ai-chat">AI 智能问答</Link>,
+      label: <Link to="/copilot">AI Copilot</Link>,
     }] : []),
+    ...(hasRole('ADMIN') ? [{
+      key: '/ai-usage',
+      icon: <BarChartOutlined />,
+      label: <Link to="/ai-usage">AI 用量</Link>,
+    }] : []),
+    // @AI-End Lm4Ev 20260625 Claude
+    // @AI-Begin Lm3Ev 20260625 Claude
+    {
+      key: '/sql-snippets',
+      icon: <FileTextOutlined />,
+      label: <Link to="/sql-snippets">我的 SQL</Link>,
+    },
+    // @AI-Begin ET005 20260626 Claude
+    {
+      key: '/export-tasks',
+      icon: <CloudDownloadOutlined />,
+      label: <Link to="/export-tasks">导出任务</Link>,
+    },
+    // @AI-End ET005 20260626 Claude
+    ...(hasRole('ADMIN') ? [{
+      key: '/masking-rules',
+      icon: <LockOutlined />,
+      label: <Link to="/masking-rules">脱敏规则</Link>,
+    }] : []),
+    ...(hasRole('ADMIN') ? [{
+      key: '/grants',
+      icon: <LinkOutlined />,
+      label: <Link to="/grants">连接授权</Link>,
+    }] : []),
+    // @AI-End Lm3Ev 20260625 Claude
+    // @AI-Begin AC005 20260626 Claude
+    ...(hasRole('ADMIN') ? [{
+      key: '/audit',
+      icon: <AuditOutlined />,
+      label: <Link to="/audit">审计中心</Link>,
+    }] : []),
+    // @AI-End AC005 20260626 Claude
     ...(hasRole('ADMIN') ? [{
       key: '/user',
       icon: <UsergroupAddOutlined />,
@@ -133,6 +210,29 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
     }, {
       type: 'divider' as const,
     }] : []),
+    // @AI-Begin Lt7Ev 20260625 Claude
+    {
+      key: 'toggleTheme',
+      label: (
+        <span>
+          <BulbOutlined /> {isDark ? '切换到亮色' : '切换到暗色'}
+        </span>
+      ),
+      onClick: toggleTheme,
+    },
+    {
+      key: 'toggleLang',
+      label: (
+        <span>
+          <GlobalOutlined /> 语言 / Language
+        </span>
+      ),
+      onClick: toggleLang,
+    },
+    {
+      type: 'divider' as const,
+    },
+    // @AI-End Lt7Ev 20260625 Claude
     {
       key: 'changePassword',
       label: (
@@ -177,6 +277,21 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
             style={{ flex: 1, minWidth: 0 }}
           />
         </div>
+        {/* @AI-Begin Lt8Ev 20260625 Claude */}
+        {tx.connectionId != null && (
+          <Space style={{ marginRight: 16 }} size={4}>
+            <Tag color={tx.autoCommit ? 'green' : 'gold'}>
+              {tx.connectionName ? `${tx.connectionName} · ` : ''}
+              {tx.autoCommit ? '自动提交' : '手动提交'}
+            </Tag>
+            {!tx.autoCommit && (
+              <Tag color={tx.hasUncommitted ? 'red' : 'default'}>
+                {tx.hasUncommitted ? '有未提交事务' : '无未提交更改'}
+              </Tag>
+            )}
+          </Space>
+        )}
+        {/* @AI-End Lt8Ev 20260625 Claude */}
         <Dropdown menu={{ items: userMenuItems }} placement="bottomRight">
           <Button type="text" style={{ color: '#fff' }}>
             <Space>
@@ -187,6 +302,12 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
         </Dropdown>
       </Header>
       <Content className="content-container">{children}</Content>
+      {/* @AI-Begin Lt9Ev 20260625 Claude */}
+      <OnboardingGuide
+        onChangePassword={() => { setChangePasswordVisible(true); changePasswordForm.resetFields(); }}
+        onGoConnections={() => navigate('/connection')}
+      />
+      {/* @AI-End Lt9Ev 20260625 Claude */}
       <Modal
         title="修改密码"
         open={changePasswordVisible}

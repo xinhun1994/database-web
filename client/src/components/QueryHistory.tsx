@@ -13,6 +13,7 @@ import {
   Tooltip,
   DatePicker,
   Checkbox,
+  Form,
 } from 'antd';
 import {
   DeleteOutlined,
@@ -21,6 +22,9 @@ import {
   CheckCircleOutlined,
   CloseCircleOutlined,
   SearchOutlined,
+  // @AI-Begin Rk7Wq 20260626 Claude
+  StarOutlined,
+  // @AI-End Rk7Wq 20260626 Claude
 } from '@ant-design/icons';
 import api from '../utils/api';
 import { QueryHistory as QueryHistoryType, ConnectionConfig } from '../types';
@@ -47,6 +51,12 @@ const QueryHistoryComponent: React.FC = () => {
   const [clearAll, setClearAll] = useState(false);
   const [clearLoading, setClearLoading] = useState(false);
   const [clearRange, setClearRange] = useState<[Dayjs | null, Dayjs | null] | null>(null);
+  // @AI-Begin mT3Xp 20260626 Claude
+  const [favoriteModalVisible, setFavoriteModalVisible] = useState(false);
+  const [favoriteSql, setFavoriteSql] = useState<string>('');
+  const [favoriteLoading, setFavoriteLoading] = useState(false);
+  const [favoriteForm] = Form.useForm();
+  // @AI-End mT3Xp 20260626 Claude
 
   useEffect(() => {
     loadConnections();
@@ -180,6 +190,28 @@ const QueryHistoryComponent: React.FC = () => {
     }
   };
 
+  // @AI-Begin nP5Lz 20260626 Claude
+  const openFavoriteModal = (sql: string) => {
+    setFavoriteSql(sql);
+    favoriteForm.resetFields();
+    setFavoriteModalVisible(true);
+  };
+
+  const handleSaveFavorite = async () => {
+    const values = await favoriteForm.validateFields();
+    setFavoriteLoading(true);
+    try {
+      await api.post('/sql-snippets', { name: values.name, content: favoriteSql, shared: false });
+      message.success('已收藏到"我的SQL"');
+      setFavoriteModalVisible(false);
+    } catch (e: any) {
+      message.error(`收藏失败: ${e.message || e}`);
+    } finally {
+      setFavoriteLoading(false);
+    }
+  };
+  // @AI-End nP5Lz 20260626 Claude
+
   const formatExecutionTime = (ms?: number) => {
     if (!ms) return '-';
     if (ms < 1000) {
@@ -304,7 +336,9 @@ const QueryHistoryComponent: React.FC = () => {
     {
       title: '操作',
       key: 'action',
-      width: 100,
+      // @AI-Begin Jp2Rv 20260626 Claude
+      width: 230,
+      // @AI-End Jp2Rv 20260626 Claude
       fixed: 'right' as const,
       render: (_: any, record: QueryHistoryType) => (
         <Space>
@@ -316,6 +350,18 @@ const QueryHistoryComponent: React.FC = () => {
           >
             查看
           </Button>
+          {/* @AI-Begin Wc9Bv 20260626 Claude */}
+          <Tooltip title="收藏到我的SQL">
+            <Button
+              type="link"
+              size="small"
+              icon={<StarOutlined />}
+              onClick={() => openFavoriteModal(record.sql)}
+            >
+              收藏
+            </Button>
+          </Tooltip>
+          {/* @AI-End Wc9Bv 20260626 Claude */}
           <Popconfirm
             title="确定要删除这条记录吗？"
             onConfirm={() => handleDelete(record.id!)}
@@ -402,7 +448,9 @@ const QueryHistoryComponent: React.FC = () => {
         dataSource={histories}
         rowKey="id"
         loading={loading}
-        scroll={{ x: 1400 }}
+        // @AI-Begin Tp8Qr 20260626 Claude
+        scroll={{ x: 1530 }}
+        // @AI-End Tp8Qr 20260626 Claude
         pagination={{
           current,
           pageSize: size,
@@ -468,6 +516,28 @@ const QueryHistoryComponent: React.FC = () => {
           style={{ fontFamily: 'monospace' }}
         />
       </Modal>
+
+      {/* @AI-Begin Hv2Ks 20260626 Claude */}
+      <Modal
+        title="收藏到我的SQL"
+        open={favoriteModalVisible}
+        onOk={handleSaveFavorite}
+        onCancel={() => setFavoriteModalVisible(false)}
+        confirmLoading={favoriteLoading}
+        okText="收藏"
+        cancelText="取消"
+        destroyOnClose
+      >
+        <Form form={favoriteForm} layout="vertical">
+          <Form.Item name="name" label="收藏名称" rules={[{ required: true, message: '请输入收藏名称' }]}>
+            <Input placeholder="为这条SQL起个名字" />
+          </Form.Item>
+          <Form.Item label="SQL内容">
+            <TextArea value={favoriteSql} readOnly rows={6} style={{ fontFamily: 'monospace' }} />
+          </Form.Item>
+        </Form>
+      </Modal>
+      {/* @AI-End Hv2Ks 20260626 Claude */}
     </div>
   );
 };

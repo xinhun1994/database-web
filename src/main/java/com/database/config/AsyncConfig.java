@@ -24,5 +24,19 @@ public class AsyncConfig {
         executor.initialize();
         return executor;
     }
+
+    // @AI-Begin Et1Cf 20260625 Claude
+    @Bean(name = "exportExecutor")
+    public Executor exportExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(2);
+        executor.setMaxPoolSize(4);
+        executor.setQueueCapacity(50);
+        executor.setThreadNamePrefix("export-async-");
+        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy());
+        executor.initialize();
+        return executor;
+    }
+    // @AI-End Et1Cf 20260625 Claude
 }
 // @AI-End n8K2q 20260512 @@Qoder

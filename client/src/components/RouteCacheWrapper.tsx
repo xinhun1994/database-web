@@ -6,8 +6,9 @@ import ConnectionManager from './ConnectionManager';
 import DatabaseExplorer from './DatabaseExplorer';
 import QueryEditor from './QueryEditor';
 import UserManagement from './UserManagement';
-import QueryHistory from './QueryHistory';
-import AIChat from './AIChat';
+// @AI-Begin cN6jW 20260626 Claude
+// QueryHistory 已嵌入 QueryEditor，无需独立路由缓存
+// @AI-End cN6jW 20260626 Claude
 import BatchExecution from './BatchExecution';
 import Settings from './Settings';
 import StatisticsQuery from './StatisticsQuery';
@@ -39,16 +40,9 @@ const RouteCacheWrapper: React.FC = () => {
       component: QueryEditor,
       requiredRoles: ['ADMIN', 'EXECUTE', 'QUERY'],
     },
-    {
-      path: '/query-history',
-      component: QueryHistory,
-      requiredRoles: ['ADMIN', 'EXECUTE', 'QUERY'],
-    },
-    {
-      path: '/ai-chat',
-      component: AIChat,
-      requiredRoles: ['ADMIN', 'EXECUTE', 'QUERY'],
-    },
+    // @AI-Begin bX9mQ 20260626 Claude
+    // /query-history 路由已移除，执行记录嵌入 QueryEditor
+    // @AI-End bX9mQ 20260626 Claude
     {
       path: '/batch-execution',
       component: BatchExecution,

@@ -1,9 +1,12 @@
 package com.database.controller;
 
+import com.database.annotation.Audited;
+import com.database.annotation.RequireResourceAccess;
 import com.database.annotation.RequireRole;
 import com.database.common.PageResult;
 import com.database.common.Result;
 import com.database.dto.ExportDTO;
+import com.database.dto.GuardResult;
 import com.database.dto.QueryDTO;
 import com.database.dto.UpdateDTO;
 import com.database.service.ExportService;
@@ -26,49 +29,94 @@ public class QueryController {
     // 执行查询：管理员、执行角色、查询角色都可以
     @PostMapping("/execute")
     @RequireRole({"ADMIN", "EXECUTE", "QUERY"})
+    // @AI-Begin Az4Ct 20260625 Claude
+    @RequireResourceAccess(permission = "READ")
+    // @AI-End Az4Ct 20260625 Claude
+    // @AI-Begin Rq1Xx 20260626 Claude
+    @Audited(action = "READ_SQL")
+    // @AI-End Rq1Xx 20260626 Claude
     public Result<PageResult<Map<String, Object>>> executeQuery(@Valid @RequestBody QueryDTO dto) {
         return Result.success(queryService.executeQuery(dto));
     }
-    
+
     // 执行更新：只有管理员和执行角色可以
     @PostMapping("/update")
     @RequireRole({"ADMIN", "EXECUTE"})
+    // @AI-Begin Au9Ct 20260625 Claude
+    @Audited(action = "WRITE_SQL")
+    // @AI-End Au9Ct 20260625 Claude
+    // @AI-Begin Az5Ct 20260625 Claude
+    @RequireResourceAccess(permission = "WRITE")
+    // @AI-End Az5Ct 20260625 Claude
     public Result<Integer> executeUpdate(@Valid @RequestBody QueryDTO dto) {
         return Result.success(queryService.executeUpdate(dto));
     }
-    
+
+    // @AI-Begin Qc1Ep 20260625 Claude
+    // 执行前安全预检：返回是否拦截/需确认/命中规则/预估影响行数
+    @PostMapping("/inspect")
+    @RequireRole({"ADMIN", "EXECUTE"})
+    // @AI-Begin Az6Ct 20260625 Claude
+    @RequireResourceAccess(permission = "READ")
+    // @AI-End Az6Ct 20260625 Claude
+    public Result<GuardResult> inspect(@Valid @RequestBody QueryDTO dto) {
+        return Result.success(queryService.inspect(dto));
+    }
+    // @AI-End Qc1Ep 20260625 Claude
+
     // 更新记录：只有管理员和执行角色可以
     @PostMapping("/update-record")
     @RequireRole({"ADMIN", "EXECUTE"})
+    // @AI-Begin Az7Ct 20260625 Claude
+    @RequireResourceAccess(permission = "WRITE")
+    // @AI-End Az7Ct 20260625 Claude
+    // @AI-Begin Rq2Xx 20260626 Claude
+    @Audited(action = "WRITE_SQL")
+    // @AI-End Rq2Xx 20260626 Claude
     public Result<Void> updateRecord(@Valid @RequestBody UpdateDTO dto) {
         queryService.updateRecord(dto);
         return Result.success(null);
     }
-    
+
     @PostMapping("/{connectionId}/autocommit")
     @RequireRole({"ADMIN", "EXECUTE", "QUERY"})
+    // @AI-Begin Az8Ct 20260625 Claude
+    @RequireResourceAccess(permission = "WRITE")
+    // @AI-End Az8Ct 20260625 Claude
     public Result<Void> setAutoCommit(@PathVariable Long connectionId, @RequestParam Boolean autoCommit) {
         queryService.setAutoCommit(connectionId, autoCommit);
         return Result.success(null);
     }
-    
+
     @PostMapping("/{connectionId}/commit")
     @RequireRole({"ADMIN", "EXECUTE"})
+    // @AI-Begin Az9Ct 20260625 Claude
+    @RequireResourceAccess(permission = "WRITE")
+    // @AI-End Az9Ct 20260625 Claude
     public Result<Void> commit(@PathVariable Long connectionId) {
         queryService.commit(connectionId);
         return Result.success(null);
     }
-    
+
     @PostMapping("/{connectionId}/rollback")
     @RequireRole({"ADMIN", "EXECUTE"})
+    // @AI-Begin Ba1Ct 20260625 Claude
+    @RequireResourceAccess(permission = "WRITE")
+    // @AI-End Ba1Ct 20260625 Claude
     public Result<Void> rollback(@PathVariable Long connectionId) {
         queryService.rollback(connectionId);
         return Result.success(null);
     }
-    
+
     // 导出查询结果
     @PostMapping("/export")
     @RequireRole({"ADMIN", "EXECUTE", "QUERY"})
+    // @AI-Begin Ab1Ct 20260625 Claude
+    @Audited(action = "EXPORT")
+    // @AI-End Ab1Ct 20260625 Claude
+    // @AI-Begin Ba2Ct 20260625 Claude
+    @RequireResourceAccess(permission = "READ")
+    // @AI-End Ba2Ct 20260625 Claude
     public void export(@Valid @RequestBody ExportDTO dto, HttpServletResponse response) {
         QueryDTO queryDTO = new QueryDTO();
         queryDTO.setConnectionId(dto.getConnectionId());

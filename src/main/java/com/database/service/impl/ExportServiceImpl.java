@@ -6,8 +6,11 @@ import com.database.enums.DatabaseType;
 import com.database.model.ConnectionConfig;
 import com.database.repository.ConnectionConfigRepository;
 import com.database.service.ExportService;
+import com.database.service.MaskingService;
 import com.database.service.QueryService;
 import com.database.util.ConnectionManager;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -29,6 +32,9 @@ public class ExportServiceImpl implements ExportService {
     private final ConnectionManager connectionManager;
     private final QueryService queryService;
     private final ObjectMapper objectMapper;
+    // @AI-Begin Ex7Mk 20260625 Claude
+    private final MaskingService maskingService;
+    // @AI-End Ex7Mk 20260625 Claude
     
     @Override
     public void exportAsInsertSql(QueryDTO dto, String tableName, List<String> primaryKeys, 
@@ -542,10 +548,13 @@ public class ExportServiceImpl implements ExportService {
                 records.add(record);
             }
         }
-        
+
+        // @AI-Begin Ex8Mk 20260625 Claude
+        maskingService.mask(records, getCurrentRole());
+        // @AI-End Ex8Mk 20260625 Claude
         return records;
     }
-    
+
     /**
      * 分批查询数据（用于大数据量导出）
      */
@@ -577,6 +586,9 @@ public class ExportServiceImpl implements ExportService {
                 if (batch.isEmpty()) {
                     hasMore = false;
                 } else {
+                    // @AI-Begin Ex9Mk 20260625 Claude
+                    maskingService.mask(batch, getCurrentRole());
+                    // @AI-End Ex9Mk 20260625 Claude
                     processor.process(batch);
                     hasMore = batch.size() == batchSize; // 如果返回的数据少于批次大小，说明没有更多数据了
                     currentPage++;
@@ -1017,10 +1029,35 @@ public class ExportServiceImpl implements ExportService {
                 records.add(row);
             }
         }
-        
+
+        // @AI-Begin Ea1Mk 20260625 Claude
+        maskingService.mask(records, getCurrentRole());
+        // @AI-End Ea1Mk 20260625 Claude
         return records;
     }
-    
+
+    // @AI-Begin Eb2Mk 20260625 Claude
+    /**
+     * 获取当前用户角色（取 ROLE_ 前缀的权限并去前缀），用于导出脱敏。
+     */
+    private String getCurrentRole() {
+        try {
+            Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+            if (authentication != null && authentication.getAuthorities() != null) {
+                return authentication.getAuthorities().stream()
+                        .map(a -> a.getAuthority())
+                        .filter(a -> a != null && a.startsWith("ROLE_"))
+                        .map(a -> a.substring("ROLE_".length()))
+                        .findFirst()
+                        .orElse(null);
+            }
+        } catch (Exception e) {
+            log.warn("获取当前用户角色失败", e);
+        }
+        return null;
+    }
+    // @AI-End Eb2Mk 20260625 Claude
+
     /**
      * 转换ResultSet中的值（复用StatisticsQueryServiceImpl的逻辑）
      */

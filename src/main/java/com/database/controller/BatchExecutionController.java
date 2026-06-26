@@ -1,5 +1,6 @@
 package com.database.controller;
 
+import com.database.annotation.Audited;
 import com.database.annotation.RequireRole;
 import com.database.common.PageResult;
 import com.database.common.Result;
@@ -325,6 +326,9 @@ public class BatchExecutionController {
      */
     @PostMapping("/start")
     @RequireRole({"ADMIN", "EXECUTE"})
+    // @AI-Begin Rq3Xx 20260626 Claude
+    @Audited(action = "BATCH_SQL")
+    // @AI-End Rq3Xx 20260626 Claude
     public Result<StartExecutionResponse> startExecution(@Valid @RequestBody BatchExecutionRequest request) {
         try {
             String taskId = batchExecutionService.startBatchExecution(request);

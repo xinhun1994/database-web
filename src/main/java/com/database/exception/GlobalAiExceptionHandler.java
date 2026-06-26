@@ -1,6 +1,7 @@
 package com.database.exception;
 
 import com.database.common.Result;
+import com.database.dto.GuardResult;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
@@ -57,6 +58,16 @@ public class GlobalAiExceptionHandler {
         return ResponseEntity.badRequest().body(body);
     }
     
+    // @AI-Begin Ge2Ex 20260625 Claude
+    @ExceptionHandler(ConfirmRequiredException.class)
+    public ResponseEntity<Result<GuardResult>> handleConfirmRequiredException(ConfirmRequiredException ex) {
+        log.warn("危险操作需二次确认: {}", ex.getGuardResult().getHitRules());
+        Result<GuardResult> body = Result.error(409, ex.getMessage());
+        body.setData(ex.getGuardResult());
+        return ResponseEntity.status(409).body(body);
+    }
+    // @AI-End Ge2Ex 20260625 Claude
+
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Result<Void>> handleIllegalArgumentException(IllegalArgumentException ex) {
         Result<Void> body = Result.error(400, ex.getMessage());

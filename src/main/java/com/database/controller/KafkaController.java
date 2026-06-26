@@ -1,5 +1,6 @@
 package com.database.controller;
 
+import com.database.annotation.RequireResourceAccess;
 import com.database.annotation.RequireRole;
 import com.database.common.Result;
 import com.database.dto.kafka.*;
@@ -18,6 +19,10 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/kafka")
 @RequiredArgsConstructor
+// @AI-Begin Bd1Ct 20260625 Claude
+// 类级资源授权：各连接维度方法首参为 connectionId，默认 READ；写操作方法另声明 WRITE
+@RequireResourceAccess(permission = "READ")
+// @AI-End Bd1Ct 20260625 Claude
 public class KafkaController {
 
     private final KafkaService kafkaService;
@@ -38,6 +43,9 @@ public class KafkaController {
 
     @PostMapping("/{connectionId}/topics")
     @RequireRole({"ADMIN", "EXECUTE"})
+    // @AI-Begin Bd2Ct 20260625 Claude
+    @RequireResourceAccess(permission = "WRITE")
+    // @AI-End Bd2Ct 20260625 Claude
     public Result<Void> createTopic(@PathVariable long connectionId,
                                     @Valid @RequestBody KafkaTopicRequest request) {
         kafkaService.createTopic(connectionId, request);
@@ -46,6 +54,9 @@ public class KafkaController {
 
     @PutMapping("/{connectionId}/topics/{topicName}")
     @RequireRole({"ADMIN", "EXECUTE"})
+    // @AI-Begin Bd3Ct 20260625 Claude
+    @RequireResourceAccess(permission = "WRITE")
+    // @AI-End Bd3Ct 20260625 Claude
     public Result<Void> updateTopic(@PathVariable long connectionId,
                                     @PathVariable String topicName,
                                     @Valid @RequestBody KafkaTopicRequest request) {
@@ -55,6 +66,9 @@ public class KafkaController {
 
     @DeleteMapping("/{connectionId}/topics/{topicName}")
     @RequireRole({"ADMIN", "EXECUTE"})
+    // @AI-Begin Bd4Ct 20260625 Claude
+    @RequireResourceAccess(permission = "WRITE")
+    // @AI-End Bd4Ct 20260625 Claude
     public Result<Void> deleteTopic(@PathVariable long connectionId,
                                      @PathVariable String topicName) {
         kafkaService.deleteTopic(connectionId, topicName);
@@ -109,6 +123,9 @@ public class KafkaController {
 
     @PostMapping("/{connectionId}/topics/{topic}/messages")
     @RequireRole({"ADMIN", "EXECUTE"})
+    // @AI-Begin Bd5Ct 20260625 Claude
+    @RequireResourceAccess(permission = "WRITE")
+    // @AI-End Bd5Ct 20260625 Claude
     public Result<KafkaProduceBatchResponseDto> produceMessages(
         @PathVariable long connectionId,
         @PathVariable String topic,
@@ -118,6 +135,9 @@ public class KafkaController {
 
     @DeleteMapping("/{connectionId}/topics/{topic}/messages")
     @RequireRole({"ADMIN", "EXECUTE"})
+    // @AI-Begin Bd6Ct 20260625 Claude
+    @RequireResourceAccess(permission = "WRITE")
+    // @AI-End Bd6Ct 20260625 Claude
     public Result<Void> deleteMessages(
         @PathVariable long connectionId,
         @PathVariable String topic,
@@ -128,6 +148,9 @@ public class KafkaController {
 
     @PostMapping("/{connectionId}/messages/resend")
     @RequireRole({"ADMIN", "EXECUTE"})
+    // @AI-Begin Bd7Ct 20260625 Claude
+    @RequireResourceAccess(permission = "WRITE")
+    // @AI-End Bd7Ct 20260625 Claude
     public Result<Void> resendMessages(
         @PathVariable long connectionId,
         @Valid @RequestBody KafkaResendBatchRequest request) {

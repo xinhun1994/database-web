@@ -1,5 +1,6 @@
 package com.database.controller;
 
+import com.database.annotation.RequireResourceAccess;
 import com.database.annotation.RequireRole;
 import com.database.common.Result;
 import com.database.dto.TableExportRequest;
@@ -26,6 +27,10 @@ import java.util.stream.Collectors;
 @RequestMapping("/api/object")
 @RequiredArgsConstructor
 @Slf4j
+// @AI-Begin Ba3Ct 20260625 Claude
+// 类级资源授权：本控制器各方法首参均为 connectionId，默认要求 READ；写方法另行声明 WRITE
+@RequireResourceAccess(permission = "READ")
+// @AI-End Ba3Ct 20260625 Claude
 public class DatabaseObjectController {
     
     private final DatabaseObjectService objectService;
@@ -119,6 +124,9 @@ public class DatabaseObjectController {
     
     @PostMapping("/{connectionId}/update-table-structure")
     @RequireRole({"ADMIN", "EXECUTE"})
+    // @AI-Begin Ba4Ct 20260625 Claude
+    @RequireResourceAccess(permission = "WRITE")
+    // @AI-End Ba4Ct 20260625 Claude
     public Result<Void> updateTableStructure(@PathVariable Long connectionId,
             @RequestParam(required = false) String schema,
             @Valid @RequestBody com.database.dto.UpdateTableStructureRequest request) {
