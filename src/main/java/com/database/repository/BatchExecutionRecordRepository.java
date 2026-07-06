@@ -33,6 +33,9 @@ public interface BatchExecutionRecordRepository extends JpaRepository<BatchExecu
      */
     @Query("SELECT r FROM BatchExecutionRecord r WHERE " +
            "r.taskId LIKE %:keyword% OR " +
+           // @AI-Begin K8mN2 20260706 Claude
+           "r.fileName LIKE %:keyword% OR " +
+           // @AI-End K8mN2 20260706 Claude
            "r.errorMessage LIKE %:keyword% " +
            "ORDER BY r.createTime DESC")
     Page<BatchExecutionRecord> search(@Param("keyword") String keyword, Pageable pageable);
@@ -42,10 +45,12 @@ public interface BatchExecutionRecordRepository extends JpaRepository<BatchExecu
      */
     @Query("SELECT r FROM BatchExecutionRecord r WHERE " +
            "(:status IS NULL OR r.status = :status) AND " +
-           "(:keyword IS NULL OR r.taskId LIKE %:keyword% OR r.errorMessage LIKE %:keyword%) " +
+           // @AI-Begin M3pT5 20260706 Claude
+           "(:keyword IS NULL OR r.taskId LIKE %:keyword% OR r.fileName LIKE %:keyword% OR r.errorMessage LIKE %:keyword%) " +
+           // @AI-End M3pT5 20260706 Claude
            "ORDER BY r.createTime DESC")
-    Page<BatchExecutionRecord> searchByStatus(@Param("status") String status, 
-                                               @Param("keyword") String keyword, 
+    Page<BatchExecutionRecord> searchByStatus(@Param("status") String status,
+                                               @Param("keyword") String keyword,
                                                Pageable pageable);
 }
 

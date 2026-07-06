@@ -52,7 +52,11 @@ public class BatchExecutionResponse {
      * 错误信息
      */
     private String errorMessage;
-    
+
+    // @AI-Begin pQ9rT 20260701 Claude
+    /** 文件名 */
+    private String fileName;
+    // @AI-End pQ9rT 20260701 Claude
     /**
      * 脚本执行结果
      */

@@ -60,6 +60,10 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
     private static final int MAX_RESULTS_JSON_SIZE = 1024 * 1024;
     /** 结果列表中单条 SQL 文本最大保留长度 */
     private static final int MAX_SQL_PREVIEW_LENGTH = 500;
+    // @AI-Begin aB3dE 20260701 Claude
+    /** 批量执行分块大小：每执行完此数量的 SQL 后立即更新进度并续传批次 */
+    private static final int BATCH_CHUNK_SIZE = 200;
+    // @AI-End aB3dE 20260701 Claude
 
     private final ConnectionConfigRepository connectionRepository;
     private final ConnectionManager connectionManager;
@@ -327,21 +331,35 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         return false;
     }
 
-    /**
-     * 快速估算 SQL 条数（分号计数，仅作启发式判断）
-     */
+    // @AI-Begin hT2qP 20260701 Claude
+    /** 通过 INSERT 关键字和分号综合估算 SQL 条数，取较小的作为更保守的估计 */
     private int estimateSqlStatementCount(String content) {
         if (content == null || content.isEmpty()) {
             return 0;
         }
-        int count = 0;
+        // 分号计数
+        int semicolonCount = 0;
         for (int i = 0; i < content.length(); i++) {
             if (content.charAt(i) == ';') {
-                count++;
+                semicolonCount++;
             }
         }
-        return count;
+        // INSERT 关键字计数（不区分大小写）
+        int insertCount = 0;
+        int idx = 0;
+        String lower = content.toLowerCase();
+        int insertLen = "insert".length();
+        while ((idx = lower.indexOf("insert", idx)) != -1) {
+            insertCount++;
+            idx += insertLen;
+        }
+        // insert 为 0 直接用分号；否则取两者较小值作为保守估计
+        if (insertCount == 0) {
+            return semicolonCount;
+        }
+        return Math.min(insertCount, semicolonCount);
     }
+    // @AI-End hT2qP 20260701 Claude
 
     /**
      * 获取文件内容预览（供前端查看，限制长度避免 OOM）
@@ -1152,36 +1170,17 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
     @Override
     public String startBatchExecution(BatchExecutionRequest request) {
         String taskId = UUID.randomUUID().toString();
-        
+
         List<ScriptExecutionItem> executionItems = Collections.synchronizedList(new ArrayList<>());
         Set<Long> uniqueConnectionIds = new LinkedHashSet<>();
         List<StreamingFileWork> streamingWorks = new ArrayList<>();
-        
+
         for (BatchExecutionRequest.ScriptFileInfo fileInfo : request.getScriptFiles()) {
             ScriptFile file = fileStorage.get(fileInfo.getFileId());
             if (file == null) {
                 throw new RuntimeException("文件不存在: " + fileInfo.getFileId());
             }
-            
             List<ParsedSqlStatement> statements = file.getParsedStatements();
-            
-            if (fileInfo.getContent() != null && !fileInfo.getContent().isEmpty()
-                    && !fileInfo.getContent().equals(file.getContent())) {
-                log.info("检测到文件内容已修改，重新解析: fileId={}", fileInfo.getFileId());
-                String editedContent = fileInfo.getContent();
-                statements = shouldSkipPreParse(editedContent.length(), editedContent)
-                    ? null
-                    : sqlScriptParser.parseScript(editedContent);
-                fileStorage.put(fileInfo.getFileId(),
-                    new ScriptFile(fileInfo.getFileId(), fileInfo.getFileName(), editedContent, statements));
-            } else if (statements != null) {
-                // 已有解析结果，使用
-            } else {
-                // 未解析的文件：边解析边执行模式
-                log.info("文件未预解析，将边解析边执行: fileId={}", fileInfo.getFileId());
-                statements = null;
-            }
-            
             List<Long> targetConnectionIds = resolveConnectionIds(fileInfo);
             if (targetConnectionIds.isEmpty()) {
                 throw new RuntimeException("文件未分配数据源: " + fileInfo.getFileName());
@@ -1211,26 +1210,97 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
                 }
             }
         }
-        
+        List<Long> taskConnectionIds = buildTaskConnectionIds(request, uniqueConnectionIds);
+        return launchFromItems(taskId, executionItems, taskConnectionIds, streamingWorks, request);
+    }
+
+    // @AI-Begin pQ9rT 20260701 Claude
+    @Override
+    public List<String> startBatchExecutionPerFile(BatchExecutionRequest request) {
+        List<String> taskIds = new ArrayList<>();
+        for (BatchExecutionRequest.ScriptFileInfo fileInfo : request.getScriptFiles()) {
+            ScriptFile file = fileStorage.get(fileInfo.getFileId());
+            if (file == null) {
+                throw new RuntimeException("文件不存在: " + fileInfo.getFileId());
+            }
+            List<Long> targetConnectionIds = resolveConnectionIds(fileInfo);
+            if (targetConnectionIds.isEmpty()) {
+                throw new RuntimeException("文件未分配数据源: " + fileInfo.getFileName());
+            }
+            List<ParsedSqlStatement> statements = file.getParsedStatements();
+            List<ScriptExecutionItem> executionItems = Collections.synchronizedList(new ArrayList<>());
+            List<StreamingFileWork> streamingWorks = new ArrayList<>();
+            int order = fileInfo.getOrder() != null ? fileInfo.getOrder() : 0;
+
+            if (statements != null) {
+                for (Long connectionId : targetConnectionIds) {
+                    for (int i = 0; i < statements.size(); i++) {
+                        ParsedSqlStatement stmt = statements.get(i);
+                        ScriptExecutionItem item = new ScriptExecutionItem();
+                        item.setFileId(fileInfo.getFileId());
+                        item.setFileName(fileInfo.getFileName());
+                        item.setScriptIndex(i);
+                        item.setSql(stmt.getSql());
+                        item.setConnectionId(connectionId);
+                        item.setOrder(order);
+                        item.setIsBlockStatement(stmt.isBlockStatement());
+                        executionItems.add(item);
+                    }
+                }
+            } else {
+                for (Long connectionId : targetConnectionIds) {
+                    streamingWorks.add(new StreamingFileWork(connectionId, fileInfo.getFileId(),
+                        fileInfo.getFileName(), order));
+                }
+            }
+            List<Long> connIds = new ArrayList<>(targetConnectionIds);
+            String taskId = launchFromItems(UUID.randomUUID().toString(), executionItems, connIds, streamingWorks, request);
+            taskIds.add(taskId);
+        }
+        return taskIds;
+    }
+
+    private List<Long> buildTaskConnectionIds(BatchExecutionRequest request, Set<Long> uniqueConnectionIds) {
+        List<Long> taskConnectionIds = request.getConnectionIds();
+        if (taskConnectionIds == null || taskConnectionIds.isEmpty()) {
+            taskConnectionIds = new ArrayList<>(uniqueConnectionIds);
+        }
+        return taskConnectionIds;
+    }
+
+    private String launchFromItems(String taskId, List<ScriptExecutionItem> executionItems,
+                                    List<Long> taskConnectionIds, List<StreamingFileWork> streamingWorks,
+                                    BatchExecutionRequest request) {
         executionItems.sort(Comparator
             .comparing(ScriptExecutionItem::getOrder)
             .thenComparing(ScriptExecutionItem::getFileId)
             .thenComparing(ScriptExecutionItem::getConnectionId)
             .thenComparing(ScriptExecutionItem::getScriptIndex));
-        
-        List<Long> taskConnectionIds = request.getConnectionIds();
-        if (taskConnectionIds == null || taskConnectionIds.isEmpty()) {
-            taskConnectionIds = new ArrayList<>(uniqueConnectionIds);
-        }
+    // @AI-End pQ9rT 20260701 Claude
         ExecutionTask task = new ExecutionTask(taskId, executionItems, taskConnectionIds);
         task.setStreamingWorks(streamingWorks);
         task.setStreamingMode(!streamingWorks.isEmpty());
         task.setContinueOnError(Boolean.TRUE.equals(request.getContinueOnError()));
         task.setThreadCount(request.getThreadCount() != null ? request.getThreadCount() : 1);
+        // @AI-Begin gK7xW 20260701 Claude
+        // 流式模式预估 SQL 总数（基于 INSERT+分号计数），用于前端显示有意义的进度条
+        if (!streamingWorks.isEmpty()) {
+            int estimated = 0;
+            for (StreamingFileWork w : streamingWorks) {
+                ScriptFile sf = fileStorage.get(w.getFileId());
+                if (sf != null) {
+                    estimated += estimateSqlStatementCount(sf.getContent());
+                }
+            }
+            task.setEstimatedTotalSql(estimated);
+        }
+        // @AI-End gK7xW 20260701 Claude
         launchExecutionTask(task);
-        
-        log.info("开始批量执行: taskId={}, 预解析项={}, 流式(边解析边执行)数={}", 
+
+        // @AI-Begin pQ9rT 20260701 Claude
+        log.info("创建执行任务: taskId={}, 预解析项={}, 流式(边解析边执行)数={}",
             taskId, executionItems.size(), streamingWorks.size());
+        // @AI-End pQ9rT 20260701 Claude
         return taskId;
     }
 
@@ -1563,6 +1633,9 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         dto.setErrorMessage(record.getErrorMessage());
         dto.setCreateTime(record.getCreateTime());
         dto.setCompleteTime(record.getCompleteTime());
+        // @AI-Begin pQ9rT 20260701 Claude
+        dto.setFileName(record.getFileName());
+        // @AI-End pQ9rT 20260701 Claude
 
         // 解析connectionIds
         if (record.getConnectionIds() != null && !record.getConnectionIds().isEmpty()) {
@@ -1806,7 +1879,14 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
                 .orElseGet(BatchExecutionRecord::new);
             record.setTaskId(task.getTaskId());
             record.setStatus(task.getStatus().name());
-            
+            // @AI-Begin pQ9rT 20260701 Claude
+            // 保存文件名（从第一个 work 或 executionItem 提取）
+            if (!task.getStreamingWorks().isEmpty()) {
+                record.setFileName(task.getStreamingWorks().get(0).getFileName());
+            } else if (!task.getExecutionItems().isEmpty()) {
+                record.setFileName(task.getExecutionItems().get(0).getFileName());
+            }
+            // @AI-End pQ9rT 20260701 Claude
             // 总脚本数：预解析的executionItems + 流式执行标记
             int totalScripts = task.getExecutionItems().size();
             if (totalScripts == 0 && !task.getStreamingWorks().isEmpty()) {
@@ -2108,40 +2188,109 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
      */
     private void executeStreamingFile(ExecutionTask task, Connection conn, StreamingFileWork work,
             ConnectionConfig config, DatabaseType dbType) throws Exception {
-        // 批量缓冲大小：增加到500条，减少提交次数
-        final int BATCH_BUFFER_SIZE = 500;
+        // @AI-Begin eF7hK 20260701 Claude
+        // 降低缓冲大小从 500 到 100，使首个批次更快执行，前端更早看到进度变化;
+        // 每执行完一批立即通知进度快照
+        final int BATCH_BUFFER_SIZE = 100;
+        // @AI-End eF7hK 20260701 Claude
 
         List<ScriptExecutionItem> buffer = new ArrayList<>(BATCH_BUFFER_SIZE);
         final String scriptContent = resolveStreamingContent(work);
 
-        // 使用 forEachStatement 解析 SQL，同时收集到缓冲区
-        sqlScriptParser.forEachStatement(scriptContent, stmt -> {
+        // @AI-Begin eF7hK 20260701 Claude
+        // 使用快速分号分割代替 SqlScriptParser.forEachStatement，
+        // 避免 O(n²) 逐字符 PL/SQL 关键字检测阻塞 36MB 大文件的解析进度
+        fastSplitStatements(scriptContent, (index, sql) -> {
             if (task.isCancelled()) throw new RuntimeException("任务已取消");
+            if (sql.trim().isEmpty()) return;
 
             ScriptExecutionItem item = new ScriptExecutionItem();
             item.setFileId(work.getFileId());
             item.setFileName(work.getFileName());
-            item.setScriptIndex(stmt.getIndex());
-            item.setSql(stmt.getSql());
+            item.setScriptIndex(index);
+            item.setSql(sql);
             item.setConnectionId(work.getConnectionId());
             item.setOrder(work.getOrder());
-            item.setIsBlockStatement(stmt.isBlockStatement());
+            item.setIsBlockStatement(false);
             buffer.add(item);
 
-            // 缓冲区满时批量执行
             if (buffer.size() >= BATCH_BUFFER_SIZE) {
                 flushBuffer(task, conn, buffer, dbType, config, work);
+                notifyExecutionProgress(task);
                 buffer.clear();
             }
         });
+        // @AI-End eF7hK 20260701 Claude
 
         // 执行剩余缓冲区中的 SQL
         if (!buffer.isEmpty()) {
             flushBuffer(task, conn, buffer, dbType, config, work);
+            // @AI-Begin eF7hK 20260701 Claude
+            notifyExecutionProgress(task);
+            // @AI-End eF7hK 20260701 Claude
             buffer.clear();
         }
     }
 
+    // @AI-Begin eF7hK 20260701 Claude
+    /** 快速分号分割 SQL 语句，跳过字符串和块注释中的分号，用于大文件流式执行 */
+    private void fastSplitStatements(String script, java.util.function.BiConsumer<Integer, String> consumer) {
+        if (script == null || script.isEmpty() || consumer == null) return;
+        script = script.replace("\r\n", "\n").replace("\r", "\n");
+        int start = 0;
+        int idx = 0;
+        int len = script.length();
+        boolean inString = false;
+        boolean inBlockComment = false;
+        // @AI-Begin mN5vK 20260701 Claude
+        boolean inLineComment = false;
+        // @AI-End mN5vK 20260701 Claude
+
+        while (idx < len) {
+            char c = script.charAt(idx);
+            char n = idx + 1 < len ? script.charAt(idx + 1) : 0;
+
+            // @AI-Begin mN5vK 20260701 Claude
+            // 单行注释 -- 从当前字符到行尾
+            if (!inBlockComment && !inString && !inLineComment && c == '-' && n == '-') {
+                inLineComment = true; idx += 2; continue;
+            }
+            if (inLineComment) {
+                if (c == '\n') { inLineComment = false; }
+                idx++; continue;
+            }
+            // @AI-End mN5vK 20260701 Claude
+
+            if (!inBlockComment && !inString && c == '/' && n == '*') {
+                inBlockComment = true; idx += 2; continue;
+            }
+            if (inBlockComment && c == '*' && n == '/') {
+                inBlockComment = false; idx += 2; continue;
+            }
+
+            if (!inBlockComment && c == '\'') {
+                inString = !inString;
+                if (inString && n == '\'') { idx += 2; continue; } // 转义单引号
+            }
+
+            if (!inBlockComment && !inString && c == ';') {
+                String sql = script.substring(start, idx).trim();
+                if (!sql.isEmpty()) {
+                    consumer.accept(idx, sql);
+                }
+                start = idx + 1;
+            }
+            idx++;
+        }
+        // 最后一条（可能没有分号结尾）
+        if (start < len) {
+            String sql = script.substring(start).trim();
+            if (!sql.isEmpty()) {
+                consumer.accept(idx, sql);
+            }
+        }
+    }
+    // @AI-End eF7hK 20260701 Claude
     /**
      * 刷新缓冲区：批量执行缓冲区中的 SQL
      */
@@ -2391,108 +2540,115 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
                 }
             }
 
-            // 2. 批量执行可批量执行的 SQL
+            // 2. 分块批量执行 SQL，每块执行完立即刷新进度，使前端可以实时看到插入条数
             if (!batchableItems.isEmpty()) {
-                log.info("开始批量执行: total={}, batchSize={}", items.size(), batchableItems.size());
+                // @AI-Begin aB3dE 20260701 Claude
+                log.info("开始批量执行: total={}, batchableItems={}, chunkSize={}",
+                    items.size(), batchableItems.size(), BATCH_CHUNK_SIZE);
 
-                List<int[]> updateCounts = new ArrayList<>();
-                int successCount = 0;
-                int failCount = 0;
+                int totalSuccess = 0;
+                int totalFail = 0;
+                int fromIndex = 0;
 
-                for (ScriptExecutionItem item : batchableItems) {
-                    if (task.isCancelled()) {
-                        break;
-                    }
+                while (fromIndex < batchableItems.size() && !task.isCancelled()) {
+                    int toIndex = Math.min(fromIndex + BATCH_CHUNK_SIZE, batchableItems.size());
+                    List<ScriptExecutionItem> chunk = batchableItems.subList(fromIndex, toIndex);
 
-                    try {
-                        // 替换动态参数
-                        String sql = replaceDynamicParams(item.getSql(), config);
-                        sql = sql.trim();
-
-                        // 移除末尾分隔符
-                        if (sql.endsWith("/")) {
-                            sql = sql.substring(0, sql.length() - 1).trim();
-                        } else if (sql.endsWith(";")) {
-                            sql = sql.substring(0, sql.length() - 1).trim();
+                    for (ScriptExecutionItem item : chunk) {
+                        if (task.isCancelled()) {
+                            break;
                         }
-
-                        if (!sql.isEmpty()) {
-                            stmt.addBatch(sql);
-                        }
-
-                        item.setStatus(ExecutionStatus.RUNNING);
-                    } catch (Exception e) {
-                        item.setStatus(ExecutionStatus.FAILED);
-                        item.setErrorMessage(e.getMessage());
-                        task.getExecutedCount().incrementAndGet();
-                        task.getFailedCount().incrementAndGet();
-                        failCount++;
-
-                        if (!task.getContinueOnError()) {
-                            throw e;
-                        }
-                    }
-                }
-
-                // 执行批量
-                try {
-                    int[] counts = stmt.executeBatch();
-                    updateCounts.add(counts);
-
-                    // 统计成功/失败
-                    for (int i = 0; i < batchableItems.size(); i++) {
-                        ScriptExecutionItem item = batchableItems.get(i);
-                        if (item.getStatus() == ExecutionStatus.RUNNING) {
-                            // 检查对应的 update count
-                            int idx = i;
-                            int count = (counts != null && idx < counts.length) ? counts[idx] : -1;
-
-                            item.setStatus(ExecutionStatus.SUCCESS);
-                            item.setAffectedRows(count);
-                            item.setErrorMessage(null);
-                            successCount++;
+                        try {
+                            String sql = replaceDynamicParams(item.getSql(), config);
+                            sql = sql.trim();
+                            if (sql.endsWith("/")) {
+                                sql = sql.substring(0, sql.length() - 1).trim();
+                            } else if (sql.endsWith(";")) {
+                                sql = sql.substring(0, sql.length() - 1).trim();
+                            }
+                            if (!sql.isEmpty()) {
+                                stmt.addBatch(sql);
+                            }
+                            item.setStatus(ExecutionStatus.RUNNING);
+                        } catch (Exception e) {
+                            item.setStatus(ExecutionStatus.FAILED);
+                            item.setErrorMessage(e.getMessage());
                             task.getExecutedCount().incrementAndGet();
-                            task.getSuccessCount().incrementAndGet();
-                        }
-                    }
-
-                    log.info("批量执行完成: success={}, failed={}, time={}ms",
-                        successCount, failCount, System.currentTimeMillis() - batchStartTime);
-
-                } catch (BatchUpdateException e) {
-                    // 批量执行部分失败
-                    int[] counts = e.getUpdateCounts();
-                    log.error("批量执行部分失败: {}", e.getMessage());
-
-                    for (int i = 0; i < batchableItems.size(); i++) {
-                        ScriptExecutionItem item = batchableItems.get(i);
-                        if (item.getStatus() == ExecutionStatus.RUNNING) {
-                            if (counts != null && i < counts.length && counts[i] >= 0) {
-                                item.setStatus(ExecutionStatus.SUCCESS);
-                                item.setAffectedRows(counts[i]);
-                                successCount++;
-                                task.getExecutedCount().incrementAndGet();
-                                task.getSuccessCount().incrementAndGet();
-                            } else {
-                                item.setStatus(ExecutionStatus.FAILED);
-                                item.setErrorMessage("批量执行失败: " + e.getMessage());
-                                failCount++;
-                                task.getExecutedCount().incrementAndGet();
-                                task.getFailedCount().incrementAndGet();
+                            task.getFailedCount().incrementAndGet();
+                            totalFail++;
+                            if (!task.getContinueOnError()) {
+                                throw e;
                             }
                         }
                     }
 
-                    if (!task.getContinueOnError() && failCount > 0) {
-                        throw e;
+                    // 执行当前分块
+                    try {
+                        int[] counts = stmt.executeBatch();
+                        int chunkSuccess = 0;
+                        int chunkFail = 0;
+
+                        for (int i = 0; i < chunk.size(); i++) {
+                            ScriptExecutionItem item = chunk.get(i);
+                            if (item.getStatus() == ExecutionStatus.RUNNING) {
+                                int count = (counts != null && i < counts.length) ? counts[i] : -1;
+                                item.setStatus(ExecutionStatus.SUCCESS);
+                                item.setAffectedRows(count);
+                                item.setErrorMessage(null);
+                                chunkSuccess++;
+                                task.getExecutedCount().incrementAndGet();
+                                task.getSuccessCount().incrementAndGet();
+                            }
+                        }
+
+                        totalSuccess += chunkSuccess;
+                        totalFail += chunkFail;
+
+                        log.debug("批量执行分块完成: {}/{}, chunk={}/{}, 累计已执行={}",
+                            fromIndex + 1, Math.min(fromIndex + BATCH_CHUNK_SIZE, batchableItems.size()),
+                            chunkSuccess, chunk.size(), task.getExecutedCount().get());
+
+                    } catch (BatchUpdateException e) {
+                        int[] counts = e.getUpdateCounts();
+                        log.warn("批量执行分块部分失败: {}", e.getMessage());
+
+                        for (int i = 0; i < chunk.size(); i++) {
+                            ScriptExecutionItem item = chunk.get(i);
+                            if (item.getStatus() == ExecutionStatus.RUNNING) {
+                                if (counts != null && i < counts.length && counts[i] >= 0) {
+                                    item.setStatus(ExecutionStatus.SUCCESS);
+                                    item.setAffectedRows(counts[i]);
+                                    totalSuccess++;
+                                    task.getExecutedCount().incrementAndGet();
+                                    task.getSuccessCount().incrementAndGet();
+                                } else {
+                                    item.setStatus(ExecutionStatus.FAILED);
+                                    item.setErrorMessage("批量执行失败: " + e.getMessage());
+                                    totalFail++;
+                                    task.getExecutedCount().incrementAndGet();
+                                    task.getFailedCount().incrementAndGet();
+                                }
+                            }
+                        }
+                        if (!task.getContinueOnError() && totalFail > 0) {
+                            throw e;
+                        }
                     }
+
+                    // 清除当前分块批量状态，准备下一分块
+                    stmt.clearBatch();
+
+                    // 每个分块执行完立即通知进度，前端可实时看到已插入条数
+                    notifyExecutionProgress(task);
+
+                    fromIndex = toIndex;
                 }
 
-                // 清除批量状态
-                stmt.clearBatch();
+                log.info("批量执行完成: success={}, failed={}, total={}, time={}ms",
+                    totalSuccess, totalFail, batchableItems.size(),
+                    System.currentTimeMillis() - batchStartTime);
+                // @AI-End aB3dE 20260701 Claude
             }
-
-            notifyExecutionProgress(task);
 
         } catch (Exception e) {
             log.error("批量执行失败: {}", e.getMessage(), e);
@@ -2795,7 +2951,11 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         private int threadCount = 1; // 并发执行线程数
         private boolean streamingMode = false;
         private final AtomicLong lastProgressSaveMs = new AtomicLong(0);
-        
+        // @AI-Begin gK7xW 20260701 Claude
+        /** 流式模式下预估的 SQL 总条数（基于分号计数），仅用于进度展示 */
+        private int estimatedTotalSql = 0;
+        // @AI-End gK7xW 20260701 Claude
+
         private ExecutionStatus status = ExecutionStatus.PENDING;
         private String errorMessage;
         
@@ -2826,6 +2986,16 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             this.streamingMode = streamingMode;
         }
 
+        // @AI-Begin gK7xW 20260701 Claude
+        public void setEstimatedTotalSql(int estimatedTotalSql) {
+            this.estimatedTotalSql = estimatedTotalSql;
+        }
+
+        public int getEstimatedTotalSql() {
+            return estimatedTotalSql;
+        }
+        // @AI-End gK7xW 20260701 Claude
+
         public boolean isStreamingMode() {
             return streamingMode;
         }
@@ -2850,30 +3020,62 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             BatchExecutionResponse response = new BatchExecutionResponse();
             response.setTaskId(taskId);
             response.setStatus(status.name());
-            
-            // 总脚本数：预解析的executionItems + 流式执行标记
+            // @AI-Begin pQ9rT 20260701 Claude
+            // 提取文件名
+            if (!streamingWorks.isEmpty()) {
+                response.setFileName(streamingWorks.get(0).getFileName());
+            } else if (!executionItems.isEmpty()) {
+                response.setFileName(executionItems.get(0).getFileName());
+            }
+            // @AI-End pQ9rT 20260701 Claude
+
+            // @AI-Begin gK7xW 20260701 Claude
+            // 总脚本数：流式模式使用预估 SQL 条数，预解析模式使用实际 executionItems.size()
             int totalScripts = executionItems.size();
             if (streamingMode || (totalScripts == 0 && !streamingWorks.isEmpty())) {
-                // 流式执行模式：无法预知总脚本数，以已执行数为参考
-                totalScripts = Math.max(executedCount.get(), 1);
+                totalScripts = Math.max(executedCount.get(), Math.max(estimatedTotalSql, 1));
             }
+            // @AI-End gK7xW 20260701 Claude
             response.setTotalScripts(totalScripts);
             response.setExecutedScripts(executedCount.get());
             response.setSuccessScripts(successCount.get());
             response.setFailedScripts(failedCount.get());
-            
-            int progress = totalScripts == 0 ? 100 :
-                Math.min(99, executedCount.get() * 100 / totalScripts);
-            if (!streamingMode && executedCount.get() >= totalScripts && totalScripts > 0) {
+
+            // @AI-Begin gK7xW 20260701 Claude
+            // 进度计算：流式模式用预估总数推算，任务完成时强制 100%
+            int progress;
+            if (totalScripts == 0) {
+                progress = 100;
+            } else {
+                progress = executedCount.get() * 100 / totalScripts;
+                if (streamingMode && progress < 1 && executedCount.get() > 0) {
+                    progress = Math.max(1, progress); // 至少 1%，避免始终显示 0%
+                }
+            }
+            if ((!streamingMode && executedCount.get() >= totalScripts) || status == ExecutionStatus.COMPLETED) {
                 progress = 100;
             }
+            // @AI-End gK7xW 20260701 Claude
             response.setProgress(progress);
             response.setErrorMessage(errorMessage);
-            
+
+            // @AI-Begin cD5fG 20260701 Claude
+            // 运行时只返回有限条结果作为实时预览，避免 10k+ 条结果导致轮询响应过大
+            int maxPreviewResults = status == ExecutionStatus.RUNNING
+                ? Math.min(executionItems.size(), MAX_EXECUTION_RESULTS_IN_MEMORY)
+                : executionItems.size();
+            // @AI-End cD5fG 20260701 Claude
+
             // 转换执行结果
             List<BatchExecutionResponse.ScriptExecutionResult> results = new ArrayList<>();
+            // @AI-Begin cD5fG 20260701 Claude
+            int resultCount = 0;
+            // @AI-End cD5fG 20260701 Claude
             for (ScriptExecutionItem item : executionItems) {
-                BatchExecutionResponse.ScriptExecutionResult result = 
+                // @AI-Begin cD5fG 20260701 Claude
+                if (resultCount >= maxPreviewResults) break;
+                // @AI-End cD5fG 20260701 Claude
+                BatchExecutionResponse.ScriptExecutionResult result =
                     new BatchExecutionResponse.ScriptExecutionResult();
                 result.setFileId(item.getFileId());
                 result.setFileName(item.getFileName());
@@ -2889,6 +3091,9 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
                 result.setAffectedRows(item.getAffectedRows());
                 result.setConnectionId(item.getConnectionId());
                 results.add(result);
+                // @AI-Begin cD5fG 20260701 Claude
+                resultCount++;
+                // @AI-End cD5fG 20260701 Claude
             }
             response.setResults(results);
             

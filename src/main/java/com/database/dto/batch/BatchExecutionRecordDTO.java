@@ -22,5 +22,8 @@ public class BatchExecutionRecordDTO {
     private LocalDateTime createTime;
     private LocalDateTime completeTime;
     private List<Long> connectionIds;
+    // @AI-Begin pQ9rT 20260701 Claude
+    private String fileName;
+    // @AI-End pQ9rT 20260701 Claude
 }
 

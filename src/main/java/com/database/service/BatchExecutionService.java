@@ -49,7 +49,16 @@ public interface BatchExecutionService {
      * @return 执行任务ID
      */
     String startBatchExecution(BatchExecutionRequest request);
-    
+
+    // @AI-Begin pQ9rT 20260701 Claude
+    /**
+     * 每个文件单独创建一个执行任务
+     * @param request 执行请求（包含多个文件）
+     * @return 任务ID列表
+     */
+    List<String> startBatchExecutionPerFile(BatchExecutionRequest request);
+    // @AI-End pQ9rT 20260701 Claude
+
     /**
      * 获取执行进度
      * @param taskId 任务ID

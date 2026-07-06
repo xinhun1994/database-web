@@ -81,12 +81,18 @@ public class BatchExecutionRecord {
      */
     @Column(name = "create_time")
     private LocalDateTime createTime;
-    
+
     /**
      * 完成时间
      */
     @Column(name = "complete_time")
     private LocalDateTime completeTime;
+
+    // @AI-Begin pQ9rT 20260701 Claude
+    /** 文件名 */
+    @Column(name = "file_name", length = 500)
+    private String fileName;
+    // @AI-End pQ9rT 20260701 Claude
     
     @PrePersist
     protected void onCreate() {

@@ -331,11 +331,17 @@ public class BatchExecutionController {
     // @AI-End Rq3Xx 20260626 Claude
     public Result<StartExecutionResponse> startExecution(@Valid @RequestBody BatchExecutionRequest request) {
         try {
-            String taskId = batchExecutionService.startBatchExecution(request);
-            
+            // @AI-Begin pQ9rT 20260701 Claude
+            // 每个文件单独创建任务
+            List<String> taskIds = batchExecutionService.startBatchExecutionPerFile(request);
+
             StartExecutionResponse response = new StartExecutionResponse();
-            response.setTaskId(taskId);
-            
+            response.setTaskIds(taskIds);
+            if (!taskIds.isEmpty()) {
+                response.setTaskId(taskIds.get(0));
+            }
+            // @AI-End pQ9rT 20260701 Claude
+
             return Result.success(response);
         } catch (Exception e) {
             log.error("开始批量执行失败", e);
@@ -682,9 +688,16 @@ public class BatchExecutionController {
      */
     public static class StartExecutionResponse {
         private String taskId;
-        
+        // @AI-Begin pQ9rT 20260701 Claude
+        private List<String> taskIds;
+        // @AI-End pQ9rT 20260701 Claude
+
         public String getTaskId() { return taskId; }
         public void setTaskId(String taskId) { this.taskId = taskId; }
+        // @AI-Begin pQ9rT 20260701 Claude
+        public List<String> getTaskIds() { return taskIds; }
+        public void setTaskIds(List<String> taskIds) { this.taskIds = taskIds; }
+        // @AI-End pQ9rT 20260701 Claude
     }
     
     /**

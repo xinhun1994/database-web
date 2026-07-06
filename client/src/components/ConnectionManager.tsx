@@ -34,6 +34,9 @@ const ConnectionManager: React.FC = () => {
   const [form] = Form.useForm();
   const [databaseType, setDatabaseType] = useState<'oracle' | 'mysql' | 'dm' | 'gaussdb' | 'redis' | 'kafka' | undefined>();
   const [redisClusterMode, setRedisClusterMode] = useState<boolean>(false);
+  // @AI-Begin K8jR2 20260706 Claude
+  const [testLoading, setTestLoading] = useState(false);
+  // @AI-End K8jR2 20260706 Claude
 
   // 分组管理相关状态
   const [groups, setGroups] = useState<ConnectionGroupDetail[]>([]);
@@ -78,7 +81,9 @@ const ConnectionManager: React.FC = () => {
       env: 'DEV',
       writeProtection: 'NONE',
       // @AI-End Fd7Ev 20260625 Claude
-      dynamicParams: [{ key: '', value: '' }],
+      // @AI-Begin Pq3Mn 20260706 Claude
+      dynamicParams: [],
+      // @AI-End Pq3Mn 20260706 Claude
       username: '',
       password: '',
       database: '',
@@ -134,12 +139,14 @@ const ConnectionManager: React.FC = () => {
       ...record,
       redisClusterMode: redisClusterMode,
       redisClusterNodes: redisClusterNodes,
-      dynamicParams: record.databaseType === 'redis' ? undefined : (paramsArray.length > 0 ? paramsArray : [{ key: '', value: '' }]),
+      // @AI-Begin Rt7Ws 20260706 Claude
+      dynamicParams: record.databaseType === 'redis' ? undefined : paramsArray,
+      // @AI-End Rt7Ws 20260706 Claude
     });
     setModalVisible(true);
   };
 
-  // 复制连接：以当前记录为模板，打开“新建连接”弹窗
+  // 复制连接：以当前记录为模板，打开”新建连接”弹窗
   const handleCopy = (record: ConnectionConfig) => {
     setEditingId(undefined);
     setDatabaseType(record.databaseType);
@@ -186,7 +193,9 @@ const ConnectionManager: React.FC = () => {
       name: `${record.name}_副本`,
       redisClusterMode,
       redisClusterNodes,
-      dynamicParams: record.databaseType === 'redis' ? undefined : (paramsArray.length > 0 ? paramsArray : [{ key: '', value: '' }]),
+      // @AI-Begin Xy9Zb 20260706 Claude
+      dynamicParams: record.databaseType === 'redis' ? undefined : paramsArray,
+      // @AI-End Xy9Zb 20260706 Claude
     });
     setModalVisible(true);
   };
@@ -425,6 +434,145 @@ const ConnectionManager: React.FC = () => {
       message.error('操作失败: ' + error.message);
     }
   };
+
+  // @AI-Begin L5mN9 20260706 Claude
+  const handleFormTest = async () => {
+    setTestLoading(true);
+    try {
+      const rawValues = form.getFieldsValue();
+
+      // 基本校验：数据库类型必填
+      if (!rawValues.databaseType) {
+        message.warning('请先选择数据库类型');
+        return;
+      }
+
+      const values = { ...rawValues };
+
+      // Redis 类型处理
+      if (values.databaseType === 'redis') {
+        values.database = values.database || '';
+        values.username = values.username || '';
+        values.schema = undefined;
+        values.autoCommit = undefined;
+
+        if (values.redisClusterMode && values.redisClusterNodes) {
+          if (!values.host || values.host.trim() === '') {
+            values.host = 'cluster';
+          }
+          if (!values.port) {
+            values.port = 6379;
+          }
+          if (!values.dynamicParams || Array.isArray(values.dynamicParams)) {
+            values.dynamicParams = {};
+          }
+          values.dynamicParams.redisClusterMode = 'true';
+          values.dynamicParams.redisClusterNodes = values.redisClusterNodes;
+        }
+        delete values.redisClusterMode;
+        delete values.redisClusterNodes;
+      }
+
+      // Kafka 类型处理
+      if (values.databaseType === 'kafka') {
+        values.database = values.database || '';
+        values.username = values.username || '';
+        values.password = values.password || '';
+        values.schema = undefined;
+        values.autoCommit = undefined;
+      }
+
+      // 动态参数：数组转对象
+      if (values.dynamicParams && Array.isArray(values.dynamicParams)) {
+        const paramsObj: Record<string, string> = {};
+        values.dynamicParams.forEach((item: { key: string; value: string }) => {
+          if (item.key && item.key.trim()) {
+            paramsObj[item.key.trim()] = item.value || '';
+          }
+        });
+        values.dynamicParams = Object.keys(paramsObj).length > 0 ? paramsObj : undefined;
+      }
+
+      // 剔除连接表非连接字段，保留后端需要的字段
+      delete values.name;
+      delete values.env;
+      delete values.writeProtection;
+      delete values.groupId;
+
+      const result = await api.post('/connection/test', values) as Result<{success: boolean, message: string}>;
+
+      if (result.code === 200 && result.data?.success === true) {
+        const dbTypeMap: Record<string, string> = {
+          oracle: 'Oracle',
+          mysql: 'MySQL',
+          dm: '达梦 (DM)',
+          gaussdb: 'GaussDB（华为高斯）',
+          redis: 'Redis',
+          kafka: 'Kafka',
+        };
+        const dbTypeName = dbTypeMap[values.databaseType] || values.databaseType;
+
+        notification.success({
+          message: (
+            <span style={{ fontSize: '16px', fontWeight: 500, color: '#52c41a' }}>
+              <CheckCircleOutlined style={{ color: '#52c41a', marginRight: 8 }} />
+              连接成功
+            </span>
+          ),
+          description: (
+            <div style={{ marginTop: 8 }}>
+              <Typography.Text strong style={{ fontSize: '14px' }}>连接信息：</Typography.Text>
+              <div style={{
+                marginTop: 12,
+                padding: '12px',
+                backgroundColor: '#f6ffed',
+                borderRadius: '4px',
+                border: '1px solid #b7eb8f',
+                lineHeight: '24px',
+                fontSize: '13px'
+              }}>
+                <div style={{ marginBottom: 6 }}>
+                  <Typography.Text type="secondary" style={{ fontSize: '12px' }}>数据库类型：</Typography.Text>
+                  <Typography.Text strong style={{ marginLeft: 8 }}>{dbTypeName}</Typography.Text>
+                </div>
+                <div style={{ marginBottom: 6 }}>
+                  <Typography.Text type="secondary" style={{ fontSize: '12px' }}>主机地址：</Typography.Text>
+                  <Typography.Text strong style={{ marginLeft: 8 }}>
+                    {values.databaseType === 'gaussdb' ? values.host : `${values.host}:${values.port}`}
+                  </Typography.Text>
+                </div>
+                {values.database && (
+                  <div style={{ marginBottom: 6 }}>
+                    <Typography.Text type="secondary" style={{ fontSize: '12px' }}>数据库：</Typography.Text>
+                    <Typography.Text strong style={{ marginLeft: 8 }}>{values.database}</Typography.Text>
+                  </div>
+                )}
+                {values.username && (
+                  <div>
+                    <Typography.Text type="secondary" style={{ fontSize: '12px' }}>用户名：</Typography.Text>
+                    <Typography.Text strong style={{ marginLeft: 8 }}>{values.username}</Typography.Text>
+                  </div>
+                )}
+              </div>
+            </div>
+          ),
+          duration: 5,
+          placement: 'topRight',
+          style: {
+            borderLeft: '4px solid #52c41a',
+          },
+        });
+      } else {
+        const errorMsg = result.data?.message || result.message || '连接测试失败';
+        message.error(errorMsg);
+      }
+    } catch (error: any) {
+      message.error('连接测试失败: ' + error.message);
+    } finally {
+      setTestLoading(false);
+    }
+  };
+  // @AI-End L5mN9 20260706 Claude
 
   const columns = [
     {
@@ -926,13 +1074,31 @@ const ConnectionManager: React.FC = () => {
       <Modal
         title={editingId ? '编辑连接' : '新建连接'}
         open={modalVisible}
-        onOk={handleSubmit}
         onCancel={() => {
           setModalVisible(false);
           setDatabaseType(undefined);
           setRedisClusterMode(false);
         }}
         width={600}
+        footer={
+          // @AI-Begin V7dP3 20260706 Claude
+          [
+            <Button key="test" onClick={handleFormTest} loading={testLoading}>
+              测试连接
+            </Button>,
+            <Button key="cancel" onClick={() => {
+              setModalVisible(false);
+              setDatabaseType(undefined);
+              setRedisClusterMode(false);
+            }}>
+              取消
+            </Button>,
+            <Button key="submit" type="primary" onClick={handleSubmit}>
+              确定
+            </Button>,
+          ]
+          // @AI-End V7dP3 20260706 Claude
+        }
       >
         <Form form={form} layout="vertical">
           <Form.Item

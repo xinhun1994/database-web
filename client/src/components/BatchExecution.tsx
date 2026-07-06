@@ -95,6 +95,9 @@ interface BatchExecutionRecord {
   createTime: string;
   completeTime?: string;
   connectionIds?: number[];
+  // @AI-Begin xY2wL 20260701 Claude
+  fileName?: string;
+  // @AI-End xY2wL 20260701 Claude
 }
 
 interface ParseProgressData {
@@ -1408,7 +1411,7 @@ const BatchExecution: React.FC = () => {
       };
 
       const result: any = await api.post('/batch-execution/start', request);
-      
+
       // 检查响应格式 - 后端返回Result格式：{code, message, data}
       if (!result) {
         message.error('开始执行失败: 服务器未返回数据');
@@ -1427,53 +1430,65 @@ const BatchExecution: React.FC = () => {
         return;
       }
 
-      const taskId = result.data.taskId;
-      if (!taskId) {
+      // @AI-Begin xY2wL 20260701 Claude
+      // 支持多文件 => 多任务
+      const taskIds: string[] = result.data.taskIds || (result.data.taskId ? [result.data.taskId] : []);
+      // @AI-End xY2wL 20260701 Claude
+      if (taskIds.length === 0) {
         message.error('开始执行失败: 未获取到任务ID');
         return;
       }
 
-      setCurrentTaskId(taskId);
-      setActiveTaskId(taskId);
-      localStorage.setItem(BATCH_EXEC_STORAGE_KEY, taskId);
+      // @AI-Begin xY2wL 20260701 Claude
+      const firstTaskId = taskIds[0];
+      setCurrentTaskId(firstTaskId);
+      setActiveTaskId(firstTaskId);
+      localStorage.setItem(BATCH_EXEC_STORAGE_KEY, firstTaskId);
 
-      // 添加到任务列表，支持多任务并行
+      // 将每个文件的任务添加到状态
       setExecutionStatuses(prev => {
         const newMap = new Map(prev);
-        newMap.set(taskId, {
-          taskId,
-          status: 'RUNNING',
-          totalScripts: 0,
-          executedScripts: 0,
-          successScripts: 0,
-          failedScripts: 0,
-          progress: 0,
-          results: [],
+        taskIds.forEach(tid => {
+          newMap.set(tid, {
+            taskId: tid,
+            status: 'RUNNING',
+            totalScripts: 0,
+            executedScripts: 0,
+            successScripts: 0,
+            failedScripts: 0,
+            progress: 0,
+            results: [],
+          });
         });
         return newMap;
       });
 
-      // 立即获取一次状态（异步执行已在服务端启动，此处仅拉取进度）
-      try {
-        const statusResult: unknown = await api.get(`/batch-execution/progress/${taskId}`);
-        const progressData = parseApiResult<BatchExecutionResponse>(statusResult);
-        if (progressData) {
-          setExecutionStatuses(prev => {
-            const newMap = new Map(prev);
-            newMap.set(taskId, progressData);
-            return newMap;
-          });
+      // 立即获取每个任务的状态
+      for (const tid of taskIds) {
+        try {
+          const statusResult: unknown = await api.get(`/batch-execution/progress/${tid}`);
+          const progressData = parseApiResult<BatchExecutionResponse>(statusResult);
+          if (progressData) {
+            setExecutionStatuses(prev => {
+              const newMap = new Map(prev);
+              newMap.set(tid, progressData);
+              return newMap;
+            });
+          }
+        } catch (statusError: unknown) {
+          console.warn('获取执行状态失败，将在轮询中获取', statusError);
         }
-      } catch (statusError: unknown) {
-        console.warn('获取执行状态失败，将在轮询中获取', statusError);
       }
+      // @AI-End xY2wL 20260701 Claude
 
+      // @AI-Begin xY2wL 20260701 Claude
       // 创建执行进度后，清空脚本文件列表（用户可以继续上传新文件）
       setScriptFiles([]);
 
-      message.success(`开始执行批量脚本 (任务ID: ${taskId.substring(0, 8)}...)`);
+      message.success(`已创建 ${taskIds.length} 个执行任务 (首个任务ID: ${firstTaskId.substring(0, 8)}...)`);
 
       // 刷新历史列表并跳转到第 1 页，确保新任务立即可见
+      // @AI-End xY2wL 20260701 Claude
       await loadHistoryRecords(1, historyPagination.pageSize);
     } catch (error: any) {
       message.error('开始执行失败: ' + (error.message || '未知错误'));
@@ -2252,6 +2267,20 @@ const BatchExecution: React.FC = () => {
         </Text>
       ),
     },
+    // @AI-Begin xY2wL 20260701 Claude
+    {
+      title: '文件名',
+      dataIndex: 'fileName',
+      key: 'fileName',
+      width: 200,
+      ellipsis: true,
+      render: (fileName: string) => fileName ? (
+        <Text ellipsis={{ tooltip: fileName }} style={{ maxWidth: 180 }}>
+          {fileName}
+        </Text>
+      ) : '-',
+    },
+    // @AI-End xY2wL 20260701 Claude
     {
       title: '状态',
       dataIndex: 'status',
@@ -2618,7 +2647,9 @@ const BatchExecution: React.FC = () => {
               <Row gutter={16}>
                 <Col span={8}>
                   <Input
-                    placeholder="搜索任务ID或错误信息"
+                    // @AI-Begin R7xW4 20260706 Claude
+                    placeholder="搜索任务ID、文件名或错误信息"
+                    // @AI-End R7xW4 20260706 Claude
                     prefix={<SearchOutlined />}
                     value={historySearchKeyword}
                     onChange={(e) => setHistorySearchKeyword(e.target.value)}
