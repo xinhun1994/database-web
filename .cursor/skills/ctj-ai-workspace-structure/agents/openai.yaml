@@ -1,4 +1,0 @@
-interface:
-  display_name: "CTJ AI 工作空间结构"
-  short_description: "按 CTJ 规范审计、规划和整改 AI 工作空间结构。"
-  default_prompt: "使用该技能按 M0-M5 门禁审计和整改 CTJ AI 工作空间结构：先识别根目录并只读审计，再输出迁移计划和固定确认块；用户确认后只执行确认范围，最后用真实命令完成验证闭环。"
