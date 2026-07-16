@@ -28,7 +28,9 @@ const Login: React.FC = () => {
     setLoading(true);
     try {
       await login(values.username, md5(values.password));
-      navigate('/explorer');
+      // @AI-Begin LGRED 20260710 xuderong
+      navigate('/query');
+      // @AI-End LGRED
     } catch {
       // 错误已在 AuthContext 中处理
     } finally {

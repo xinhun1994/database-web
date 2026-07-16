@@ -8,6 +8,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -52,5 +53,23 @@ public interface BatchExecutionRecordRepository extends JpaRepository<BatchExecu
     Page<BatchExecutionRecord> searchByStatus(@Param("status") String status,
                                                @Param("keyword") String keyword,
                                                Pageable pageable);
+
+    // @AI-Begin R5tYw 20260707 Claude
+    /**
+     * 综合搜索：状态 + 关键字 + 日期范围
+     * 所有参数均可为 null，为 null 时不参与过滤
+     */
+    @Query("SELECT r FROM BatchExecutionRecord r WHERE " +
+           "(:status IS NULL OR r.status = :status) AND " +
+           "(:keyword IS NULL OR r.taskId LIKE %:keyword% OR r.fileName LIKE %:keyword% OR r.errorMessage LIKE %:keyword%) AND " +
+           "(:startDate IS NULL OR r.createTime >= :startDate) AND " +
+           "(:endDate IS NULL OR r.createTime <= :endDate) " +
+           "ORDER BY r.createTime DESC")
+    Page<BatchExecutionRecord> searchWithFilters(@Param("status") String status,
+                                                  @Param("keyword") String keyword,
+                                                  @Param("startDate") LocalDateTime startDate,
+                                                  @Param("endDate") LocalDateTime endDate,
+                                                  Pageable pageable);
+    // @AI-End R5tYw 20260707 Claude
 }
 

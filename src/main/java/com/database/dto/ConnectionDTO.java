@@ -39,6 +39,11 @@ public class ConnectionDTO {
     private String writeProtection = "NONE";
     // @AI-End Dt6Ev 20260625 Claude
 
+    // @AI-Begin V7xPq 20260708 Claude
+    /** Oracle连接方式：SID 或 SERVICE_NAME，默认 SID */
+    private String connectType = "SID";
+    // @AI-End V7xPq 20260708 Claude
+
     /**
      * 动态参数配置（Map格式）
      * 格式：{"param1": "value1", "param2": "value2"}

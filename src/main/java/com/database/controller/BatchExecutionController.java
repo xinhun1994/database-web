@@ -331,16 +331,14 @@ public class BatchExecutionController {
     // @AI-End Rq3Xx 20260626 Claude
     public Result<StartExecutionResponse> startExecution(@Valid @RequestBody BatchExecutionRequest request) {
         try {
-            // @AI-Begin pQ9rT 20260701 Claude
-            // 每个文件单独创建任务
-            List<String> taskIds = batchExecutionService.startBatchExecutionPerFile(request);
+            // @AI-Begin M3vKp 20260707 Claude
+            // 多个文件合并到一个任务中执行
+            String taskId = batchExecutionService.startBatchExecution(request);
 
             StartExecutionResponse response = new StartExecutionResponse();
-            response.setTaskIds(taskIds);
-            if (!taskIds.isEmpty()) {
-                response.setTaskId(taskIds.get(0));
-            }
-            // @AI-End pQ9rT 20260701 Claude
+            response.setTaskId(taskId);
+            response.setTaskIds(Collections.singletonList(taskId));
+            // @AI-End M3vKp 20260707 Claude
 
             return Result.success(response);
         } catch (Exception e) {
@@ -449,9 +447,25 @@ public class BatchExecutionController {
     @RequireRole({"ADMIN", "EXECUTE"})
     public Result<StartExecutionResponse> retryFromRecord(
             @PathVariable String taskId,
-            @RequestParam(value = "onlyFailed", defaultValue = "true") boolean onlyFailed) {
+            @RequestParam(value = "onlyFailed", defaultValue = "true") boolean onlyFailed,
+            // @AI-Begin H7xKp 20260707 Claude
+            @RequestBody(required = false) RetryExecutionRequest request) {
+        // @AI-End H7xKp 20260707 Claude
         try {
-            String newTaskId = batchExecutionService.retryFromRecord(taskId, onlyFailed);
+            // @AI-Begin H7xKp 20260707 Claude
+            List<BatchExecutionService.ScriptUpdate> updates = null;
+            if (request != null && request.getScriptUpdates() != null) {
+                updates = new ArrayList<>();
+                for (ScriptUpdateInfo info : request.getScriptUpdates()) {
+                    updates.add(new BatchExecutionService.ScriptUpdate(
+                        info.getFileId(),
+                        info.getScriptIndex(),
+                        info.getNewSql()
+                    ));
+                }
+            }
+            String newTaskId = batchExecutionService.retryFromRecord(taskId, onlyFailed, updates);
+            // @AI-End H7xKp 20260707 Claude
 
             StartExecutionResponse response = new StartExecutionResponse();
             response.setTaskId(newTaskId);
@@ -508,10 +522,24 @@ public class BatchExecutionController {
             @RequestParam(defaultValue = "1") Integer current,
             @RequestParam(defaultValue = "10") Integer size,
             @RequestParam(required = false) String status,
-            @RequestParam(required = false) String keyword) {
+            @RequestParam(required = false) String keyword,
+            // @AI-Begin R5tYw 20260707 Claude
+            @RequestParam(required = false) String startDate,
+            @RequestParam(required = false) String endDate) {
+        // @AI-End R5tYw 20260707 Claude
         try {
+            // @AI-Begin R5tYw 20260707 Claude
+            java.time.LocalDateTime startDateTime = null;
+            java.time.LocalDateTime endDateTime = null;
+            if (startDate != null && !startDate.isEmpty()) {
+                startDateTime = java.time.LocalDate.parse(startDate).atStartOfDay();
+            }
+            if (endDate != null && !endDate.isEmpty()) {
+                endDateTime = java.time.LocalDate.parse(endDate).atTime(23, 59, 59);
+            }
             PageResult<BatchExecutionRecordDTO> result = batchExecutionServiceImpl.queryRecords(
-                current, size, status, keyword);
+                current, size, status, keyword, startDateTime, endDateTime);
+            // @AI-End R5tYw 20260707 Claude
             return Result.success(result);
         } catch (Exception e) {
             log.error("查询执行记录失败", e);

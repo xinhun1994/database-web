@@ -327,24 +327,52 @@ public class ExportTaskExecutor {
         return path;
     }
 
+    // @AI-Begin M7nR3 20260715 Claude
+    // 使用 entrySet 进行 key-value 配对，消除列顺序依赖，防止达梦等数据库的系统隐藏列导致列值错位
     private void writeInsertStatement(PrintWriter w, Map<String, Object> row,
                                       Set<String> columns, DatabaseType dbType, String tableName) {
+        // 已知的数据库系统列名
+        java.util.Set<String> systemCols = new java.util.HashSet<>();
+        systemCols.add("RN");
+        systemCols.add("ROWID");
+        systemCols.add("ROWNUM");
+        systemCols.add("ORA_ROWSCN");
+        systemCols.add("TRXID");
+        systemCols.add("ROW_ID");
+
+        // 从 entrySet 收集列名和值，保证 key-value 原子绑定
+        java.util.List<String> filteredCols = new java.util.ArrayList<>();
+        java.util.List<String> filteredVals = new java.util.ArrayList<>();
+
+        for (Map.Entry<String, Object> entry : row.entrySet()) {
+            String col = entry.getKey();
+            // 过滤数据库系统列
+            if (systemCols.contains(col.toUpperCase())) {
+                continue;
+            }
+            filteredCols.add(quoteId(dbType, col));
+            filteredVals.add(fmtVal(entry.getValue(), dbType));
+        }
+
         w.write("INSERT INTO " + quoteId(dbType, tableName) + " (");
-        boolean first = true;
-        for (String col : columns) {
-            if (!first) w.write(", ");
-            w.write(quoteId(dbType, col));
-            first = false;
+
+        // 写入列名
+        for (int i = 0; i < filteredCols.size(); i++) {
+            if (i > 0) w.write(", ");
+            w.write(filteredCols.get(i));
         }
+
         w.write(") VALUES (");
-        first = true;
-        for (String col : columns) {
-            if (!first) w.write(", ");
-            w.write(fmtVal(row.get(col), dbType));
-            first = false;
+
+        // 写入值 — 与列名严格一一对应
+        for (int i = 0; i < filteredVals.size(); i++) {
+            if (i > 0) w.write(", ");
+            w.write(filteredVals.get(i));
         }
+
         w.write(");\n");
     }
+    // @AI-End M7nR3 20260715 Claude
 
     private void writeUpdateStatement(PrintWriter w, Map<String, Object> row,
                                       Set<String> columns, Set<String> pks,

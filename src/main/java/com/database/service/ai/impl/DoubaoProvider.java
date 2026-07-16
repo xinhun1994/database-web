@@ -11,6 +11,7 @@ import com.database.service.AIModelConfigService;
 import com.database.service.ai.LLMProvider;
 import com.database.service.ai.OpenAICompatibleModelsApi;
 import com.database.service.impl.AIModelConfigServiceImpl;
+import com.database.util.OkHttpSslUtils;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
@@ -21,6 +22,7 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
+import javax.net.ssl.X509TrustManager;
 import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
@@ -60,12 +62,17 @@ public class DoubaoProvider implements LLMProvider {
         if (httpClient == null || fingerprint != clientFingerprint) {
             synchronized (this) {
                 if (httpClient == null || fingerprint != clientFingerprint) {
+                    // @AI-Begin R5tYw 20260707 Claude
+                    X509TrustManager trustManager = OkHttpSslUtils.getTrustAllManager();
                     httpClient = new OkHttpClient.Builder()
                             .connectTimeout(cfg.getConnectTimeout(), TimeUnit.MILLISECONDS)
                             .readTimeout(cfg.getReadTimeout(), TimeUnit.MILLISECONDS)
                             .writeTimeout(cfg.getWriteTimeout(), TimeUnit.MILLISECONDS)
                             .retryOnConnectionFailure(true)
+                            .sslSocketFactory(OkHttpSslUtils.getTrustAllSslContext().getSocketFactory(), trustManager)
+                            .hostnameVerifier((hostname, session) -> true)
                             .build();
+                    // @AI-End R5tYw 20260707 Claude
                     clientFingerprint = fingerprint;
                 }
             }

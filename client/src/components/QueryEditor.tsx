@@ -282,8 +282,11 @@ const QueryEditor: React.FC = () => {
     // 移除可能的注释和空白，获取第一个单词
     const firstWord = upperSql.split(/\s+/)[0];
     
-    if (firstWord === 'SELECT') {
+    // @AI-Begin T9kP6 20260715 Claude
+    // 支持 WITH ... SELECT ... 的 CTE 查询语句
+    if (firstWord === 'SELECT' || firstWord === 'WITH') {
       return 'SELECT';
+    // @AI-End T9kP6 20260715 Claude
     } else if (firstWord === 'INSERT') {
       return 'INSERT';
     } else if (firstWord === 'UPDATE') {
@@ -313,24 +316,16 @@ const QueryEditor: React.FC = () => {
   // 解析SQL语句，支持分号分隔的多个SQL，正确处理PL/SQL块
   const parseSqlStatements = (sqlText: string): string[] => {
     if (!sqlText.trim()) return [];
-    
-    // 检查是否有选中的文本
-    if (selectedSqlText && selectedSqlText.trim()) {
-      // 有选中的文本，只执行选中的部分
-      let selectedText = selectedSqlText.trim();
-      // 移除末尾的分号
-      if (selectedText.endsWith(';')) {
-        selectedText = selectedText.slice(0, -1).trim();
-      }
-      if (selectedText) {
-        return [selectedText];
-      }
-    }
-    
-    // 没有选中文本，智能解析SQL语句
-    // 需要识别多个独立的PL/SQL块，每个块以 / 结尾
+
+    // @AI-Begin X9kL2 20260706 Claude
+    // 有选中文本时使用选中文本，没有时使用全文；统一走分号拆分逻辑
+    const hasSelection = selectedSqlText && selectedSqlText.trim();
+    const sourceText = hasSelection ? selectedSqlText.trim() : sqlText.trim();
+    // @AI-End X9kL2 20260706 Claude
+
+    // 智能解析SQL语句，需要识别多个独立的PL/SQL块，每个块以 / 结尾
     const statements: string[] = [];
-    const trimmedSql = sqlText.trim();
+    const trimmedSql = sourceText;
     
     // 状态变量
     let inSingleQuote = false;
@@ -943,6 +938,211 @@ const QueryEditor: React.FC = () => {
       setLoading(false);
     }
   };
+
+  // @AI-Begin K3mP9 20260706 Claude
+  const handleExecute = async () => {
+    if (!selectedConnectionId) {
+      message.warning('请先选择连接');
+      return;
+    }
+    if (!sql.trim()) {
+      message.warning('请输入SQL语句');
+      return;
+    }
+
+    const sqlStatements = parseSqlStatements(sql);
+    if (sqlStatements.length === 0) {
+      message.warning('没有可执行的SQL语句');
+      return;
+    }
+
+    const fileReferences: string[] = [];
+    sqlStatements.forEach((stmt, index) => {
+      const sqlType = detectSqlType(stmt);
+      if (sqlType === 'FILE_REFERENCE') {
+        fileReferences.push(`第 ${index + 1} 条: ${stmt}`);
+      }
+    });
+
+    if (fileReferences.length > 0) {
+      message.error(
+        `检测到文件引用格式，请输入实际的SQL语句：\n${fileReferences.join('\n')}\n如需执行SQL文件，请使用"批量执行SQL脚本"功能。`
+      );
+      return;
+    }
+
+    const allSelect = sqlStatements.every((stmt) => isSelectQuery(stmt));
+
+    if (!allSelect && !canExecuteUpdate) {
+      const nonSelectList = sqlStatements
+        .map((stmt, i) => ({ stmt, i }))
+        .filter(({ stmt }) => !isSelectQuery(stmt))
+        .map(({ stmt, i }) => `第 ${i + 1} 条: ${detectSqlType(stmt)} 语句`);
+      message.error(
+        `当前用户无更新权限，以下语句需要 EXECUTE 角色：\n${nonSelectList.join('\n')}`
+      );
+      return;
+    }
+
+    const auditPassed = await ensureAuditPassed(sqlStatements);
+    if (!auditPassed) {
+      return;
+    }
+
+    if (!allSelect) {
+      const dangerConfirmed = await ensureDangerConfirmed(sqlStatements);
+      if (!dangerConfirmed) {
+        return;
+      }
+    }
+
+    if (allSelect) {
+      await doExecuteQuery(sqlStatements);
+    } else {
+      await doExecuteUpdate(sqlStatements);
+    }
+  };
+  // @AI-End K3mP9 20260706 Claude
+
+  // @AI-Begin K4nQ8 20260706 Claude
+  const doExecuteQuery = async (sqlStatements: string[]) => {
+    setLoading(true);
+    const results: Array<{ sql: string; result: QueryResult | null; error?: string }> = [];
+
+    try {
+      for (let i = 0; i < sqlStatements.length; i++) {
+        const sqlStatement = sqlStatements[i];
+        try {
+          message.info(`正在执行查询 ${i + 1}/${sqlStatements.length}`);
+
+          const requestData: any = {
+            connectionId: selectedConnectionId,
+            sql: sqlStatement,
+            current: 1,
+            size,
+          };
+
+          if (selectedConnection?.databaseType === 'redis') {
+            requestData.databaseIndex = redisDatabase;
+          }
+
+          const result = await api.post('/query/execute', requestData, { timeout: 0 });
+          results.push({
+            sql: sqlStatement,
+            result: result.data,
+          });
+
+          const tabKey = String(i);
+          setSearchTexts(prev => ({ ...prev, [tabKey]: '' }));
+          setFilteredRecords(prev => ({ ...prev, [tabKey]: result.data?.records || [] }));
+          setLocalPagination(prev => ({ ...prev, [tabKey]: { current: 1, pageSize: size } }));
+          setSelectedColumns(prev => ({ ...prev, [tabKey]: [] }));
+        } catch (error: any) {
+          results.push({
+            sql: sqlStatement,
+            result: null,
+            error: error.message,
+          });
+        }
+      }
+
+      setQueryResults(results);
+      if (results.length > 0) {
+        setActiveTab('0');
+      }
+
+      const successCount = results.filter(r => r.result !== null).length;
+      const failCount = results.filter(r => r.error).length;
+      if (failCount === 0) {
+        message.success(`所有查询执行成功 (${successCount}/${sqlStatements.length})`);
+      } else {
+        message.warning(`执行完成: 成功 ${successCount} 个, 失败 ${failCount} 个`);
+      }
+    } catch (error: any) {
+      message.error('执行查询失败: ' + error.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+  // @AI-End K4nQ8 20260706 Claude
+
+  // @AI-Begin L5pR9 20260706 Claude
+  const doExecuteUpdate = async (sqlStatements: string[]) => {
+    setLoading(true);
+    const results: Array<{ sql: string; result: QueryResult | null; error?: string }> = [];
+    let totalAffectedRows = 0;
+
+    try {
+      for (let i = 0; i < sqlStatements.length; i++) {
+        const sqlStatement = sqlStatements[i];
+        try {
+          message.info(`正在执行更新 ${i + 1}/${sqlStatements.length}`);
+
+          const requestData: any = {
+            connectionId: selectedConnectionId,
+            sql: sqlStatement,
+            confirmed: true,
+          };
+
+          if (selectedConnection?.databaseType === 'redis') {
+            requestData.databaseIndex = redisDatabase;
+          }
+
+          const result = await api.post('/query/update', requestData, { timeout: 0 });
+          const affectedRows = result.data || 0;
+          totalAffectedRows += affectedRows;
+
+          const resultData: QueryResult = {
+            records: [{
+              '__type': 'UPDATE_RESULT',
+              '__affectedRows': affectedRows,
+              '__message': `SQL执行成功，影响行数: ${affectedRows}`,
+              '__sqlType': detectSqlType(sqlStatement),
+            }],
+            total: 1,
+            current: 1,
+            size: 1,
+          };
+          results.push({
+            sql: sqlStatement,
+            result: resultData,
+          });
+        } catch (error: any) {
+          results.push({
+            sql: sqlStatement,
+            result: null,
+            error: error.message,
+          });
+        }
+      }
+
+      setQueryResults(results);
+      if (results.length > 0) {
+        setActiveTab('0');
+      }
+
+      if (!autoCommit && results.some(r => r.result !== null)) {
+        updateTx({ connectionId: selectedConnectionId, connectionName: selectedConnection?.name, autoCommit, hasUncommitted: true });
+      }
+
+      const successCount = results.filter(r => r.result !== null).length;
+      const failCount = results.filter(r => r.error).length;
+      if (failCount === 0) {
+        message.success(`所有更新执行成功，总影响行数: ${totalAffectedRows}`);
+      } else {
+        message.warning(`执行完成: 成功 ${successCount} 个, 失败 ${failCount} 个`);
+      }
+    } catch (error: any) {
+      message.error('执行更新失败: ' + error.message);
+      if (results.length > 0) {
+        setQueryResults(results);
+        setActiveTab('0');
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+  // @AI-End L5pR9 20260706 Claude
 
   const handleAutoCommitChange = async (checked: boolean) => {
     if (!selectedConnectionId) return;
@@ -1899,13 +2099,14 @@ const QueryEditor: React.FC = () => {
   };
 
   // 生成INSERT语句
+  // @AI-Begin W5rT9 20260715 Claude
+  // 使用 Object.entries() 进行 key-value 配对，消除列顺序依赖，防止达梦等数据库的系统隐藏列导致列值错位
   const generateInsertStatements = async (records: Record<string, any>[], tableName: string, databaseType?: string) => {
     if (!records || records.length === 0) {
       message.warning('没有可复制的数据');
       return;
     }
 
-    const columns = Object.keys(records[0]);
     const insertStatements: string[] = [];
 
     // 移除表名中的引号
@@ -1914,94 +2115,94 @@ const QueryEditor: React.FC = () => {
     // 判断是否使用TO_DATE函数（Oracle和DM）
     const useToDate = databaseType === 'oracle' || databaseType === 'dm';
 
-    for (const record of records) {
-      // 移除字段名中的引号
-      const cleanColumns = columns.map(col => col.replace(/["'`]/g, ''));
-      
-      const values = cleanColumns.map((col, index) => {
-        const value = record[columns[index]];
-        if (value === null || value === undefined) {
-          return 'NULL';
-        }
-        
-        // 处理数字类型（整数和浮点数）
-        if (typeof value === 'number') {
-          return String(value);
-        }
-        
-        // 处理布尔类型
-        if (typeof value === 'boolean') {
-          return value ? '1' : '0';
-        }
-        
-        // 格式化日期值的辅助函数
-        const formatDateValue = (dateStr: string, dateFormat: string): string => {
-          if (useToDate) {
-            return `TO_DATE('${dateStr}', '${dateFormat}')`;
-          } else {
-            return `'${dateStr}'`;
-          }
-        };
-        
-        // 处理日期类型
-        if (value instanceof Date) {
-          const year = value.getFullYear();
-          const month = String(value.getMonth() + 1).padStart(2, '0');
-          const day = String(value.getDate()).padStart(2, '0');
-          const hours = String(value.getHours()).padStart(2, '0');
-          const minutes = String(value.getMinutes()).padStart(2, '0');
-          const seconds = String(value.getSeconds()).padStart(2, '0');
-          const dateStr = `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
+    // 已知的数据库系统列名，需要在 INSERT 生成时过滤
+    const SYSTEM_COLUMNS = new Set(['RN', 'ROWID', 'ROWNUM', 'ORA_ROWSCN', 'TRXID', 'ROW_ID']);
+
+    // 格式化日期值的辅助函数（提取到循环外部，避免重复创建）
+    const formatDateValue = (dateStr: string, dateFormat: string): string => {
+      if (useToDate) {
+        return `TO_DATE('${dateStr}', '${dateFormat}')`;
+      } else {
+        return `'${dateStr}'`;
+      }
+    };
+
+    // 格式化单个值的辅助函数（提取到循环外部，避免重复创建）
+    const formatValue = (value: any): string => {
+      if (value === null || value === undefined) {
+        return 'NULL';
+      }
+
+      // 处理数字类型（整数和浮点数）
+      if (typeof value === 'number') {
+        return String(value);
+      }
+
+      // 处理布尔类型
+      if (typeof value === 'boolean') {
+        return value ? '1' : '0';
+      }
+
+      // 处理日期类型
+      if (value instanceof Date) {
+        const year = value.getFullYear();
+        const month = String(value.getMonth() + 1).padStart(2, '0');
+        const day = String(value.getDate()).padStart(2, '0');
+        const hours = String(value.getHours()).padStart(2, '0');
+        const minutes = String(value.getMinutes()).padStart(2, '0');
+        const seconds = String(value.getSeconds()).padStart(2, '0');
+        const dateStr = `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
+        return formatDateValue(dateStr, 'YYYY-MM-DD HH24:MI:SS');
+      }
+
+      // 处理日期字符串（多种格式）
+      if (typeof value === 'string') {
+        const strValue = value as string;
+
+        // 匹配 ISO 格式: 2024-01-01T12:00:00 或 2024-01-01T12:00:00.000Z
+        const isoMatch = strValue.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(\.\d{3})?(Z|[+-]\d{2}:\d{2})?$/);
+        if (isoMatch) {
+          const dateStr = `${isoMatch[1]} ${isoMatch[2]}`;
           return formatDateValue(dateStr, 'YYYY-MM-DD HH24:MI:SS');
         }
-        
-        // 处理日期字符串（多种格式）
-        if (typeof value === 'string') {
-          const strValue = value as string;
-          
-          // 匹配 ISO 格式: 2024-01-01T12:00:00 或 2024-01-01T12:00:00.000Z
-          const isoMatch = strValue.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(\.\d{3})?(Z|[+-]\d{2}:\d{2})?$/);
-          if (isoMatch) {
-            const dateStr = `${isoMatch[1]} ${isoMatch[2]}`;
-            return formatDateValue(dateStr, 'YYYY-MM-DD HH24:MI:SS');
-          }
-          
-          // 匹配标准日期时间格式: 2024-01-01 12:00:00
-          const dateTimeMatch = strValue.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})/);
-          if (dateTimeMatch) {
-            return formatDateValue(dateTimeMatch[1], 'YYYY-MM-DD HH24:MI:SS');
-          }
-          
-          // 匹配日期格式: 2024-01-01
-          const dateMatch = strValue.match(/^(\d{4}-\d{2}-\d{2})$/);
-          if (dateMatch) {
-            return formatDateValue(dateMatch[1], 'YYYY-MM-DD');
-          }
-          
-          // 匹配时间格式: 12:00:00
-          const timeMatch = strValue.match(/^(\d{2}:\d{2}:\d{2})$/);
-          if (timeMatch) {
-            return formatDateValue(timeMatch[1], 'HH24:MI:SS');
-          }
-          
-          // 尝试解析为日期对象
-          const dateObj = new Date(strValue);
-          if (!isNaN(dateObj.getTime()) && strValue.length >= 10) {
-            const year = dateObj.getFullYear();
-            const month = String(dateObj.getMonth() + 1).padStart(2, '0');
-            const day = String(dateObj.getDate()).padStart(2, '0');
-            const hours = String(dateObj.getHours()).padStart(2, '0');
-            const minutes = String(dateObj.getMinutes()).padStart(2, '0');
-            const seconds = String(dateObj.getSeconds()).padStart(2, '0');
-            const dateStr = `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
-            return formatDateValue(dateStr, 'YYYY-MM-DD HH24:MI:SS');
-          }
+
+        // 匹配标准日期时间格式: 2024-01-01 12:00:00
+        const dateTimeMatch = strValue.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})/);
+        if (dateTimeMatch) {
+          return formatDateValue(dateTimeMatch[1], 'YYYY-MM-DD HH24:MI:SS');
         }
-        
-        // 处理字符串类型：转义单引号
-        const stringValue = String(value).replace(/'/g, "''");
-        return `'${stringValue}'`;
-      });
+
+        // 匹配日期格式: 2024-01-01
+        const dateMatch = strValue.match(/^(\d{4}-\d{2}-\d{2})$/);
+        if (dateMatch) {
+          return formatDateValue(dateMatch[1], 'YYYY-MM-DD');
+        }
+
+        // 匹配时间格式: 12:00:00
+        const timeMatch = strValue.match(/^(\d{2}:\d{2}:\d{2})$/);
+        if (timeMatch) {
+          return formatDateValue(timeMatch[1], 'HH24:MI:SS');
+        }
+        // @AI-Begin K7mQ2 20260716 Claude
+        // 已移除 new Date(strValue) 兜底解析：V8 宽松日期解析会把 'input-button-001' 等非日期字符串
+        // 误判为日期（如 2001-01-01），导致 INSERT 字段值错位；标准日期格式已由上方正则覆盖。
+        // @AI-End K7mQ2 20260716 Claude
+      }
+
+      // 处理字符串类型：转义单引号
+      const stringValue = String(value).replace(/'/g, "''");
+      return `'${stringValue}'`;
+    };
+
+    for (const record of records) {
+      // 使用 Object.entries() 进行 key-value 配对，确保列名和值原子绑定
+      // 同时过滤数据库系统列（RN、ROWID 等），避免达梦等数据库的系统隐藏列导致列值错位
+      const entries = Object.entries(record)
+        .filter(([key]) => !SYSTEM_COLUMNS.has(key.toUpperCase()));
+
+      // 列名和值从同一个 entry 中获取，不依赖数组索引
+      const cleanColumns = entries.map(([key]) => key.replace(/["'`]/g, ''));
+      const values = entries.map(([, value]) => formatValue(value));
 
       insertStatements.push(`INSERT INTO ${cleanTableName} (${cleanColumns.join(', ')}) VALUES (${values.join(', ')});`);
     }
@@ -2014,6 +2215,7 @@ const QueryEditor: React.FC = () => {
       message.error('复制失败，请手动复制');
     }
   };
+  // @AI-End W5rT9 20260715 Claude
 
   // 复制为JSON
   const handleCopyAsJson = async () => {
@@ -2513,23 +2715,16 @@ const QueryEditor: React.FC = () => {
             onSelectionChange={setSelectedSqlText}
           />
           <Space>
+            {/* @AI-Begin M6qS0 20260706 Claude */}
             <Button
               type="primary"
               icon={<PlayCircleOutlined />}
-              onClick={executeQuery}
+              onClick={handleExecute}
               loading={loading}
             >
-              执行查询
+              执行
             </Button>
-            {canExecuteUpdate && (
-              <Button
-                icon={<SaveOutlined />}
-                onClick={executeUpdate}
-                loading={loading}
-              >
-                执行更新
-              </Button>
-            )}
+            {/* @AI-End M6qS0 20260706 Claude */}
             <Button
               icon={<RobotOutlined />}
               onClick={handleOpenGenerationModal}

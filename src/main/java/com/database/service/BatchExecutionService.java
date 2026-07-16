@@ -84,9 +84,12 @@ public interface BatchExecutionService {
      * 从历史记录继续执行失败任务
      * @param taskId 历史记录的任务ID
      * @param onlyFailed 是否只重试失败的任务，false表示重试所有未成功执行的任务
+     * @param scriptUpdates SQL更新列表（可选，用于修改SQL后重试）
      * @return 新的任务ID
      */
-    String retryFromRecord(String taskId, boolean onlyFailed);
+    // @AI-Begin H7xKp 20260707 Claude
+    String retryFromRecord(String taskId, boolean onlyFailed, List<ScriptUpdate> scriptUpdates);
+    // @AI-End H7xKp 20260707 Claude
 
     /**
      * 批量重试执行历史记录中的任务

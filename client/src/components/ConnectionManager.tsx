@@ -8,6 +8,7 @@ import {
   Select,
   InputNumber,
   Switch,
+  Radio,
   message,
   Popconfirm,
   Space,
@@ -84,6 +85,9 @@ const ConnectionManager: React.FC = () => {
       // @AI-Begin Pq3Mn 20260706 Claude
       dynamicParams: [],
       // @AI-End Pq3Mn 20260706 Claude
+      // @AI-Begin L5fGt 20260708 Claude
+      connectType: 'SID',
+      // @AI-End L5fGt 20260708 Claude
       username: '',
       password: '',
       database: '',
@@ -226,6 +230,15 @@ const ConnectionManager: React.FC = () => {
         schema: undefined,
         port: form.getFieldValue('port') || 9092,
       });
+    // @AI-Begin N9cHj 20260708 Claude
+    } else if (value === 'oracle') {
+      form.setFieldsValue({
+        autoCommit: true,
+        redisClusterMode: false,
+        redisClusterNodes: undefined,
+        connectType: 'SID',
+      });
+    // @AI-End N9cHj 20260708 Claude
     } else {
       form.setFieldsValue({
         autoCommit: true,
@@ -493,9 +506,10 @@ const ConnectionManager: React.FC = () => {
         values.dynamicParams = Object.keys(paramsObj).length > 0 ? paramsObj : undefined;
       }
 
-      // 剔除连接表非连接字段，保留后端需要的字段
-      delete values.name;
+      // @AI-Begin K8mP2 20260707 Claude
+      // 剔除连接表非连接字段，保留后端需要的字段（name 是后端必填字段，不能删除）
       delete values.env;
+      // @AI-End K8mP2 20260707 Claude
       delete values.writeProtection;
       delete values.groupId;
 
@@ -1196,18 +1210,35 @@ const ConnectionManager: React.FC = () => {
             <>
               <Form.Item
                 name="database"
-                label={databaseType === 'oracle' ? 'SID/服务名' : databaseType === 'dm' ? 'Schema' : '数据库名'}
-                rules={[{ required: true, message: `请输入${databaseType === 'oracle' ? 'SID/服务名' : databaseType === 'dm' ? 'Schema' : '数据库名'}` }]}
+                // @AI-Begin R5tYg 20260708 Claude
+                label={databaseType === 'oracle' ? '数据库标识' : databaseType === 'dm' ? 'Schema' : '数据库名'}
+                rules={[{ required: true, message: `请输入${databaseType === 'oracle' ? '数据库标识' : databaseType === 'dm' ? 'Schema' : '数据库名'}` }]}
               >
                 <Input
                   placeholder={
-                    databaseType === 'oracle' ? '例如: ORCL 或 XE' :
+                    databaseType === 'oracle' ? '例如: ORCL 或 XEPDB1' :
                     databaseType === 'mysql' ? '例如: testdb' :
                     databaseType === 'dm' ? '例如: SYSDBA' :
                     databaseType === 'gaussdb' ? '例如: zhushuju' : ''
                   }
                 />
               </Form.Item>
+              {/* @AI-Begin U3vWx 20260708 Claude */}
+              {databaseType === 'oracle' && (
+                <Form.Item
+                  name="connectType"
+                  label="连接方式"
+                  rules={[{ required: true, message: '请选择连接方式' }]}
+                  initialValue="SID"
+                >
+                  <Radio.Group>
+                    <Radio value="SID">SID</Radio>
+                    <Radio value="SERVICE_NAME">Service Name</Radio>
+                  </Radio.Group>
+                </Form.Item>
+              )}
+              {/* @AI-End U3vWx 20260708 Claude */}
+              {/* @AI-End R5tYg 20260708 Claude */}
               <Form.Item
                 name="username"
                 label="用户名"

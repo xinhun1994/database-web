@@ -13,6 +13,7 @@ export interface ConnectionConfig {
   env?: 'DEV' | 'TEST' | 'STAGING' | 'PROD';
   writeProtection?: 'NONE' | 'CONFIRM' | 'READ_ONLY';
   // @AI-End Ts8Ev 20260625 Claude
+  connectType?: 'SID' | 'SERVICE_NAME'; // Oracle连接方式
   dynamicParams?: Record<string, string> | string; // 可以是对象或JSON字符串
 }
 

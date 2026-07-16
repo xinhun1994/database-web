@@ -58,8 +58,10 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
     private static final int MAX_EXECUTION_RESULTS_IN_MEMORY = 500;
     /** 持久化到数据库的执行结果 JSON 最大字节数 */
     private static final int MAX_RESULTS_JSON_SIZE = 1024 * 1024;
-    /** 结果列表中单条 SQL 文本最大保留长度 */
-    private static final int MAX_SQL_PREVIEW_LENGTH = 500;
+    // @AI-Begin mP9wQ 20260707 Claude
+    /** 结果列表中单条 SQL 文本最大保留长度（增大的常量值，避免长 SQL 被截断） */
+    private static final int MAX_SQL_PREVIEW_LENGTH = 4000;
+    // @AI-End mP9wQ 20260707 Claude
     // @AI-Begin aB3dE 20260701 Claude
     /** 批量执行分块大小：每执行完此数量的 SQL 后立即更新进度并续传批次 */
     private static final int BATCH_CHUNK_SIZE = 200;
@@ -410,7 +412,14 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             result.setFileId(item.getFileId());
             result.setFileName(item.getFileName());
             result.setScriptIndex(item.getScriptIndex());
-            result.setSql(truncateSql(item.getSql()));
+            // @AI-Begin H7xKp 20260707 Claude
+            // 失败项保留完整 SQL 以便重试，成功项可截断以节省存储空间
+            if (item.getStatus() == ExecutionStatus.FAILED) {
+                result.setSql(item.getSql());
+            } else {
+                result.setSql(truncateSql(item.getSql()));
+            }
+            // @AI-End H7xKp 20260707 Claude
             result.setStatus(item.getStatus().name());
             result.setExecutionTime(item.getExecutionTime());
             result.setErrorMessage(item.getErrorMessage());
@@ -1324,6 +1333,7 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             .orElseThrow(() -> new RuntimeException("任务不存在: " + taskId));
     }
 
+    // @AI-Begin N8pT2 20260706 Claude
     private BatchExecutionResponse buildProgressFromRecord(BatchExecutionRecord record) {
         BatchExecutionResponse response = new BatchExecutionResponse();
         response.setTaskId(record.getTaskId());
@@ -1334,9 +1344,25 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         response.setFailedScripts(record.getFailedScripts() != null ? record.getFailedScripts() : 0);
         response.setProgress(record.getProgress() != null ? record.getProgress() : 0);
         response.setErrorMessage(record.getErrorMessage());
-        response.setResults(Collections.emptyList());
+        response.setFileName(record.getFileName());
+
+        // 解析执行结果详情
+        if (record.getResults() != null && !record.getResults().isEmpty()) {
+            try {
+                List<BatchExecutionResponse.ScriptExecutionResult> results =
+                    objectMapper.readValue(record.getResults(),
+                        new TypeReference<List<BatchExecutionResponse.ScriptExecutionResult>>() {});
+                response.setResults(results);
+            } catch (Exception e) {
+                log.warn("解析执行结果失败: taskId={}", record.getTaskId(), e);
+                response.setResults(Collections.emptyList());
+            }
+        } else {
+            response.setResults(Collections.emptyList());
+        }
         return response;
     }
+    // @AI-End N8pT2 20260706 Claude
 
     /** 节流更新数据库中的执行进度（供列表轮询展示已执行数量） */
     private void notifyExecutionProgress(ExecutionTask task) {
@@ -1393,57 +1419,83 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         if (originalTask == null) {
             throw new RuntimeException("原任务不存在: " + taskId);
         }
-        
+
+        // @AI-Begin nK7bX 20260707 Claude
+        // 守卫：若任务仍在运行中则拒绝重试
+        if (originalTask.getStatus() == ExecutionStatus.RUNNING) {
+            throw new RuntimeException("任务仍在执行中，请等待执行完成或取消后再重试");
+        }
+        // @AI-End nK7bX 20260707 Claude
+
         // 应用SQL更新
         Map<String, Map<Integer, String>> updatesMap = new HashMap<>();
         for (ScriptUpdate update : scriptUpdates) {
             updatesMap.computeIfAbsent(update.getFileId(), k -> new HashMap<>())
                 .put(update.getScriptIndex(), update.getNewSql());
         }
-        
+
         // 创建新的执行任务，从失败点开始
         List<ScriptExecutionItem> newItems = new ArrayList<>();
+        // @AI-Begin nK7bX 20260707 Claude
+        List<ScriptExecutionItem> keptResults = new ArrayList<>();
+        // @AI-End nK7bX 20260707 Claude
         boolean startFromFailure = false;
-        
+
         for (ScriptExecutionItem item : originalTask.getExecutionItems()) {
             // 如果已经成功，跳过
             if (item.getStatus() == ExecutionStatus.SUCCESS) {
+                // @AI-Begin nK7bX 20260707 Claude
+                // 收集已成功的项用于合并结果
+                keptResults.add(item.clone());
+                // @AI-End nK7bX 20260707 Claude
                 continue;
             }
-            
+
             // 从第一个失败、未执行或已执行被回滚的项开始
-            if (item.getStatus() == ExecutionStatus.FAILED || 
+            if (item.getStatus() == ExecutionStatus.FAILED ||
                 item.getStatus() == ExecutionStatus.PENDING ||
                 item.getStatus() == ExecutionStatus.EXECUTED_ROLLED_BACK) {
                 startFromFailure = true;
             }
-            
+
             if (startFromFailure) {
                 ScriptExecutionItem newItem = item.clone();
-                
+
                 // 应用SQL更新
                 Map<Integer, String> fileUpdates = updatesMap.get(item.getFileId());
                 if (fileUpdates != null && fileUpdates.containsKey(item.getScriptIndex())) {
                     newItem.setSql(fileUpdates.get(item.getScriptIndex()));
                 }
-                
+
                 newItem.setStatus(ExecutionStatus.PENDING);
                 newItems.add(newItem);
             }
         }
-        
-        // 创建新任务
-        String newTaskId = UUID.randomUUID().toString();
-        ExecutionTask newTask = new ExecutionTask(newTaskId, newItems, originalTask.getConnectionIds());
+
+        // @AI-Begin nK7bX 20260707 Claude
+        // 复用原 taskId，在原任务上执行（不创建新任务）
+        ExecutionTask newTask = new ExecutionTask(taskId, newItems, originalTask.getConnectionIds());
+        newTask.setResultsFromPreviousRun(keptResults);
         launchExecutionTask(newTask);
-        
-        log.info("重新执行任务: originalTaskId={}, newTaskId={}, remainingScripts={}", 
-            taskId, newTaskId, newItems.size());
-        return newTaskId;
+
+        log.info("在原任务上重新执行: taskId={}, remainingScripts={}, keptSuccess={}",
+            taskId, newItems.size(), keptResults.size());
+        return taskId;
+        // @AI-End nK7bX 20260707 Claude
     }
 
     @Override
-    public String retryFromRecord(String taskId, boolean onlyFailed) {
+    // @AI-Begin H7xKp 20260707 Claude
+    public String retryFromRecord(String taskId, boolean onlyFailed, List<ScriptUpdate> scriptUpdates) {
+    // @AI-End H7xKp 20260707 Claude
+        // @AI-Begin nK7bX 20260707 Claude
+        // 守卫：若任务仍在运行中则拒绝重试，防止并发冲突
+        ExecutionTask running = taskStorage.get(taskId);
+        if (running != null && running.getStatus() == ExecutionStatus.RUNNING) {
+            throw new RuntimeException("任务仍在执行中，请等待执行完成或取消后再重试");
+        }
+        // @AI-End nK7bX 20260707 Claude
+
         // 从数据库获取历史记录
         BatchExecutionRecord record = recordRepository.findByTaskId(taskId)
             .orElseThrow(() -> new RuntimeException("执行记录不存在: " + taskId));
@@ -1457,8 +1509,22 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             throw new RuntimeException("解析执行结果失败: " + e.getMessage());
         }
 
-        // 过滤需要重试的项目
+        // @AI-Begin H7xKp 20260707 Claude
+        // 构建 scriptUpdates 的快速查找映射
+        Map<String, Map<Integer, String>> updatesMap = new HashMap<>();
+        if (scriptUpdates != null) {
+            for (ScriptUpdate update : scriptUpdates) {
+                updatesMap.computeIfAbsent(update.getFileId(), k -> new HashMap<>())
+                    .put(update.getScriptIndex(), update.getNewSql());
+            }
+        }
+        // @AI-End H7xKp 20260707 Claude
+
+        // 过滤需要重试的项目，同时收集已成功的保留项
         List<ScriptExecutionItem> itemsToRetry = new ArrayList<>();
+        // @AI-Begin nK7bX 20260707 Claude
+        List<ScriptExecutionItem> keptResults = new ArrayList<>();
+        // @AI-End nK7bX 20260707 Claude
 
         for (BatchExecutionResponse.ScriptExecutionResult result : results) {
             boolean shouldRetry;
@@ -1472,10 +1538,44 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             }
 
             if (shouldRetry) {
-                // 获取原始SQL内容
-                String sql = result.getSql();
+                // @AI-Begin H7xKp 20260707 Claude
+                // 优先使用 scriptUpdates 中修改后的 SQL
+                String sql = null;
+                Map<Integer, String> fileUpdates = updatesMap.get(result.getFileId());
+                if (fileUpdates != null && fileUpdates.containsKey(result.getScriptIndex())) {
+                    sql = fileUpdates.get(result.getScriptIndex());
+                }
+                // @AI-End H7xKp 20260707 Claude
+
+                // 其次使用结果中保存的 SQL
                 if (sql == null || sql.isEmpty()) {
-                    // 尝试从fileStorage重新解析获取
+                    sql = result.getSql();
+                }
+
+                // @AI-Begin H7xKp 20260707 Claude
+                // 检测 SQL 是否被截断（以 "..." 结尾），被截断时尝试从 fileStorage 获取完整 SQL
+                if (sql != null && sql.endsWith("...") && sql.length() >= MAX_SQL_PREVIEW_LENGTH) {
+                    try {
+                        FileParseInfo parseInfo = getFileParseInfo(result.getFileId());
+                        if (parseInfo != null && parseInfo.getSqlStatements() != null
+                            && result.getScriptIndex() < parseInfo.getSqlStatements().size()) {
+                            String fullSql = parseInfo.getSqlStatements().get(result.getScriptIndex()).getSql();
+                            if (fullSql != null && !fullSql.isEmpty()) {
+                                sql = fullSql;
+                                log.debug("从fileStorage恢复完整SQL: fileId={}, index={}, truncatedLen={}, fullLen={}",
+                                    result.getFileId(), result.getScriptIndex(),
+                                    result.getSql() != null ? result.getSql().length() : 0, fullSql.length());
+                            }
+                        }
+                    } catch (Exception e) {
+                        log.warn("尝试恢复完整SQL失败: fileId={}, index={}, error={}",
+                            result.getFileId(), result.getScriptIndex(), e.getMessage());
+                    }
+                }
+                // @AI-End H7xKp 20260707 Claude
+
+                // 如果结果中 SQL 为空，尝试从 fileStorage 获取
+                if (sql == null || sql.isEmpty()) {
                     try {
                         FileParseInfo parseInfo = getFileParseInfo(result.getFileId());
                         if (parseInfo != null && parseInfo.getSqlStatements() != null
@@ -1496,9 +1596,28 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
                     item.setSql(sql);
                     item.setConnectionId(result.getConnectionId());
                     item.setStatus(ExecutionStatus.PENDING);
+                    // @AI-Begin K2wR9 20260707 Claude
+                    // 设置默认执行顺序（原结果中未持久化 order，重试时用 0 兜底，后续按 fileId + scriptIndex 排序）
+                    item.setOrder(0);
+                    // @AI-End K2wR9 20260707 Claude
                     itemsToRetry.add(item);
                 }
+            // @AI-Begin nK7bX 20260707 Claude
+            } else if ("SUCCESS".equals(result.getStatus())) {
+                // 收集已成功的项，后续与重试结果合并写入 DB
+                ScriptExecutionItem kept = new ScriptExecutionItem();
+                kept.setFileId(result.getFileId());
+                kept.setFileName(result.getFileName());
+                kept.setScriptIndex(result.getScriptIndex());
+                kept.setSql(result.getSql());
+                kept.setConnectionId(result.getConnectionId());
+                kept.setStatus(ExecutionStatus.SUCCESS);
+                kept.setExecutionTime(result.getExecutionTime());
+                kept.setAffectedRows(result.getAffectedRows());
+                kept.setOrder(0);
+                keptResults.add(kept);
             }
+            // @AI-End nK7bX 20260707 Claude
         }
 
         if (itemsToRetry.isEmpty()) {
@@ -1512,14 +1631,23 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             .collect(Collectors.toSet());
         List<Long> connectionIds = new ArrayList<>(connectionIdSet);
 
-        // 创建新任务
-        String newTaskId = UUID.randomUUID().toString();
-        ExecutionTask newTask = new ExecutionTask(newTaskId, itemsToRetry, connectionIds);
+        // @AI-Begin nK7bX 20260707 Claude
+        // 复用原 taskId，在原任务上执行（不创建新任务）
+        ExecutionTask newTask = new ExecutionTask(taskId, itemsToRetry, connectionIds);
+        // 设置上一次运行已成功的保留结果，供 saveExecutionRecord 合并
+        newTask.setResultsFromPreviousRun(keptResults);
+        // @AI-End nK7bX 20260707 Claude
+        // @AI-Begin H7xKp 20260707 Claude
+        // 重试时默认设置为遇到错误继续执行，避免单条 SQL 失败阻塞全部后续项
+        newTask.setContinueOnError(true);
+        // @AI-End H7xKp 20260707 Claude
         launchExecutionTask(newTask);
 
-        log.info("从历史记录重新执行: originalTaskId={}, newTaskId={}, retryCount={}, onlyFailed={}",
-            taskId, newTaskId, itemsToRetry.size(), onlyFailed);
-        return newTaskId;
+        // @AI-Begin H7xKp 20260707 Claude
+        log.info("从历史记录在原任务上重新执行: taskId={}, retryCount={}, keptCount={}, onlyFailed={}, hasUpdates={}, continueOnError=true",
+            taskId, itemsToRetry.size(), keptResults.size(), onlyFailed, scriptUpdates != null && !scriptUpdates.isEmpty());
+        // @AI-End H7xKp 20260707 Claude
+        return taskId;
     }
 
     @Override
@@ -1529,7 +1657,9 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
 
         for (String taskId : taskIds) {
             try {
-                String newTaskId = retryFromRecord(taskId, true);
+                // @AI-Begin H7xKp 20260707 Claude
+                String newTaskId = retryFromRecord(taskId, true, null);
+                // @AI-End H7xKp 20260707 Claude
                 newTaskIds.add(newTaskId);
             } catch (Exception e) {
                 errors.add(taskId + ": " + e.getMessage());
@@ -1553,23 +1683,23 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
     /**
      * 查询执行记录（分页）
      */
-    public PageResult<BatchExecutionRecordDTO> queryRecords(Integer current, Integer size, 
-                                                              String status, String keyword) {
+    // @AI-Begin R5tYw 20260707 Claude
+    public PageResult<BatchExecutionRecordDTO> queryRecords(Integer current, Integer size,
+                                                              String status, String keyword,
+                                                              LocalDateTime startDate, LocalDateTime endDate) {
+    // @AI-End R5tYw 20260707 Claude
         Pageable pageable = PageRequest.of(current - 1, size);
         Page<BatchExecutionRecord> page;
-        
-        if (status != null && !status.isEmpty()) {
-            page = recordRepository.searchByStatus(status, keyword, pageable);
-        } else if (keyword != null && !keyword.isEmpty()) {
-            page = recordRepository.search(keyword, pageable);
-        } else {
-            page = recordRepository.findAllByOrderByCreateTimeDesc(pageable);
-        }
-        
+
+        // @AI-Begin R5tYw 20260707 Claude
+        // 统一使用综合查询，null 参数会被 JPQL 忽略
+        page = recordRepository.searchWithFilters(status, keyword, startDate, endDate, pageable);
+        // @AI-End R5tYw 20260707 Claude
+
         List<BatchExecutionRecordDTO> dtos = page.getContent().stream()
             .map(this::convertToDTO)
             .collect(Collectors.toList());
-        
+
         return new PageResult<>(dtos, page.getTotalElements(), current, size);
     }
     
@@ -1651,10 +1781,34 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         // 解析执行结果详情
         if (record.getResults() != null && !record.getResults().isEmpty()) {
             try {
-                List<BatchExecutionResponse.ScriptExecutionResult> results = 
-                    objectMapper.readValue(record.getResults(), 
+                List<BatchExecutionResponse.ScriptExecutionResult> results =
+                    objectMapper.readValue(record.getResults(),
                         new TypeReference<List<BatchExecutionResponse.ScriptExecutionResult>>() {});
                 dto.setResults(results);
+
+                // @AI-Begin M3vKp 20260707 Claude
+                // 按文件分组计算汇总，用于前端层级展示
+                Map<String, BatchExecutionRecordDTO.FileSummary> fileMap = new LinkedHashMap<>();
+                for (BatchExecutionResponse.ScriptExecutionResult r : results) {
+                    String fid = r.getFileId() != null ? r.getFileId() : "__unknown__";
+                    BatchExecutionRecordDTO.FileSummary fs = fileMap.computeIfAbsent(fid, k -> {
+                        BatchExecutionRecordDTO.FileSummary s = new BatchExecutionRecordDTO.FileSummary();
+                        s.setFileId(k);
+                        s.setFileName(r.getFileName());
+                        s.setTotalScripts(0);
+                        s.setSuccessScripts(0);
+                        s.setFailedScripts(0);
+                        return s;
+                    });
+                    fs.setTotalScripts(fs.getTotalScripts() + 1);
+                    if ("SUCCESS".equals(r.getStatus())) {
+                        fs.setSuccessScripts(fs.getSuccessScripts() + 1);
+                    } else if ("FAILED".equals(r.getStatus())) {
+                        fs.setFailedScripts(fs.getFailedScripts() + 1);
+                    }
+                }
+                dto.setFiles(new ArrayList<>(fileMap.values()));
+                // @AI-End M3vKp 20260707 Claude
             } catch (Exception e) {
                 log.warn("解析执行结果失败: taskId=" + record.getTaskId(), e);
             }
@@ -1709,10 +1863,12 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         
         for (Long connectionId : task.getConnectionIds()) {
             List<ScriptExecutionItem> items = itemsByConnection.getOrDefault(connectionId, new ArrayList<>());
+            // @AI-Begin K2wR9 20260707 Claude
             items.sort(Comparator
-                .comparing(ScriptExecutionItem::getOrder)
+                .comparing(ScriptExecutionItem::getOrder, Comparator.nullsLast(Comparator.naturalOrder()))
                 .thenComparing(ScriptExecutionItem::getFileId)
                 .thenComparing(ScriptExecutionItem::getScriptIndex));
+            // @AI-End K2wR9 20260707 Claude
             List<StreamingFileWork> streamWorks = streamingByConnection.getOrDefault(connectionId, new ArrayList<>());
             
             CompletableFuture<Void> future;
@@ -1786,49 +1942,56 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
 
             log.debug("并发执行准备完成，开始分区: taskId={}, connectionId={}", task.getTaskId(), connectionId);
 
-            // 1. 处理预解析的SQL项 - 分区并发执行
+            // @AI-Begin e4KwL 20260707 Claude
+            // 1. 处理预解析的SQL项 - 按文件分组并发执行（每个文件一个连接一个事务）
             if (!items.isEmpty()) {
-                // 将SQL项分成threadCount组
-                List<List<ScriptExecutionItem>> partitions = new ArrayList<>();
-                int partitionSize = Math.max(1, items.size() / threadCount);
-                for (int i = 0; i < items.size(); i += partitionSize) {
-                    partitions.add(items.subList(i, Math.min(i + partitionSize, items.size())));
-                }
-                
-                for (List<ScriptExecutionItem> partition : partitions) {
-                    final List<ScriptExecutionItem> partitionItems = partition;
+                // 按文件ID分组，保证同一文件的SQL在同一个连接和事务中执行
+                Map<String, List<ScriptExecutionItem>> itemsByFile = items.stream()
+                    .collect(Collectors.groupingBy(ScriptExecutionItem::getFileId, LinkedHashMap::new, Collectors.toList()));
+
+                for (Map.Entry<String, List<ScriptExecutionItem>> entry : itemsByFile.entrySet()) {
+                    final List<ScriptExecutionItem> fileItems = entry.getValue();
+                    fileItems.sort(Comparator.comparing(ScriptExecutionItem::getScriptIndex));
                     final Long connId = connectionId;
                     CompletableFuture<Void> pf = CompletableFuture.runAsync(() -> {
-                        // 使用连接池获取连接
                         Connection conn = null;
                         try {
                             conn = getNewConnection(connId, config, dbType);
                             conn.setAutoCommit(false);
 
-                            for (ScriptExecutionItem item : partitionItems) {
+                            for (ScriptExecutionItem item : fileItems) {
                                 if (task.isCancelled()) break;
                                 executeScriptItem(task, conn, item, dbType, config);
                             }
                             if (conn != null && !conn.isClosed()) conn.commit();
                         } catch (Exception e) {
                             try { if (conn != null && !conn.isClosed()) conn.rollback(); } catch (SQLException ignored) {}
-                            log.error("分区并发执行失败: taskId={}, partitionSize={}, continueOnError={}",
-                                task.getTaskId(), partitionItems.size(), task.getContinueOnError(), e);
-                            for (ScriptExecutionItem item : partitionItems) {
-                                if (item.getStatus() == ExecutionStatus.PENDING) {
+                            log.error("文件执行失败: taskId={}, fileId={}, fileName={}, continueOnError={}",
+                                task.getTaskId(), entry.getKey(),
+                                fileItems.isEmpty() ? "UNKNOWN" : fileItems.get(0).getFileName(),
+                                task.getContinueOnError(), e);
+                            for (ScriptExecutionItem item : fileItems) {
+                                if (item.getStatus() == ExecutionStatus.SUCCESS) {
+                                    // 已成功执行的非DDL语句需要标记为已回滚（DDL隐式提交不可回滚）
+                                    if (!isDdlStatement(item.getSqlType())) {
+                                        item.setStatus(ExecutionStatus.EXECUTED_ROLLED_BACK);
+                                        task.getSuccessCount().decrementAndGet();
+                                        task.getFailedCount().incrementAndGet();
+                                    }
+                                } else if (item.getStatus() == ExecutionStatus.PENDING) {
                                     item.setStatus(ExecutionStatus.FAILED);
                                     item.setErrorMessage(e.getMessage());
                                     task.getFailedCount().incrementAndGet();
                                 }
                             }
                         } finally {
-                            // 归还连接到连接池
                             returnNewConnection(connId, conn, config, dbType);
                         }
                     }, parallelSqlExecutor);
                     partitionFutures.add(pf);
                 }
             }
+            // @AI-End e4KwL 20260707 Claude
 
             // 2. 处理流式执行的文件 - 并发执行
             if (!streamWorks.isEmpty()) {
@@ -1907,10 +2070,39 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             
             record.setErrorMessage(task.getErrorMessage());
 
+            // @AI-Begin nK7bX 20260707 Claude
             // 保存执行结果详情（JSON格式，大任务截断）
+            // 重试时合并上一次运行已成功的结果，保证 DB 中记录完整
             try {
                 List<BatchExecutionResponse.ScriptExecutionResult> results =
                     buildResultsForPersistence(task);
+                // 合并上一次运行中已成功保留的结果（重试时跳过不执行的成功项）
+                List<ScriptExecutionItem> keptFromPrevious = task.getResultsFromPreviousRun();
+                if (keptFromPrevious != null && !keptFromPrevious.isEmpty()) {
+                    List<BatchExecutionResponse.ScriptExecutionResult> keptResults = new ArrayList<>();
+                    for (ScriptExecutionItem item : keptFromPrevious) {
+                        BatchExecutionResponse.ScriptExecutionResult r =
+                            new BatchExecutionResponse.ScriptExecutionResult();
+                        r.setFileId(item.getFileId());
+                        r.setFileName(item.getFileName());
+                        r.setScriptIndex(item.getScriptIndex());
+                        r.setSql(truncateSql(item.getSql()));
+                        r.setStatus(item.getStatus().name());
+                        r.setExecutionTime(item.getExecutionTime());
+                        r.setErrorMessage(item.getErrorMessage());
+                        r.setAffectedRows(item.getAffectedRows());
+                        r.setConnectionId(item.getConnectionId());
+                        keptResults.add(r);
+                    }
+                    // 将保留的结果合并到本次结果中，按 fileId + scriptIndex 排序
+                    results.addAll(keptResults);
+                    results.sort(Comparator
+                        .comparing(BatchExecutionResponse.ScriptExecutionResult::getFileId, Comparator.nullsLast(String::compareTo))
+                        .thenComparing(BatchExecutionResponse.ScriptExecutionResult::getScriptIndex, Comparator.nullsLast(Integer::compareTo)));
+                    // 更新 totalScripts 为合并后的总数
+                    record.setTotalScripts(results.size());
+                }
+                // @AI-End nK7bX 20260707 Claude
                 String resultsJson = objectMapper.writeValueAsString(results);
                 if (resultsJson.length() > MAX_RESULTS_JSON_SIZE) {
                     log.warn("执行结果 JSON 过大，仅保留失败项: taskId={}, size={}",
@@ -2005,7 +2197,9 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
                 for (Map.Entry<String, List<ScriptExecutionItem>> e : itemsByFile.entrySet()) {
                     List<ScriptExecutionItem> fl = e.getValue();
                     if (!fl.isEmpty()) {
-                        int ord = fl.get(0).getOrder();
+                        // @AI-Begin K2wR9 20260707 Claude
+                        int ord = fl.get(0).getOrder() != null ? fl.get(0).getOrder() : 0;
+                        // @AI-End K2wR9 20260707 Claude
                         workUnits.add(new Object[] { ord, e.getKey(), "pre", fl });
                     }
                 }
@@ -2048,7 +2242,10 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
                             List<ScriptExecutionItem> fileItems = (List<ScriptExecutionItem>) arr[3];
                             for (ScriptExecutionItem item : fileItems) {
                                 if (item.getStatus() == ExecutionStatus.SUCCESS) {
-                                    if (!isDdlStatement(item.getSqlType()) && !isDmlStatement(item.getSqlType())) {
+                                    // @AI-Begin d8FpQ 20260707 Claude
+                                    // 只排除DDL（隐式提交不可回滚），DML/SELECT等都应标记为已回滚
+                                    if (!isDdlStatement(item.getSqlType())) {
+                                    // @AI-End d8FpQ 20260707 Claude
                                         item.setStatus(ExecutionStatus.EXECUTED_ROLLED_BACK);
                                         task.getSuccessCount().decrementAndGet();
                                         task.getFailedCount().incrementAndGet();
@@ -2111,8 +2308,11 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         // 移除可能的注释和空白
         String firstWord = upperSql.split("\\s+")[0];
         
-        if (firstWord.startsWith("SELECT")) {
+        // @AI-Begin U3nW8 20260715 Claude
+        // 支持 WITH ... SELECT ... 的 CTE 查询语句
+        if (firstWord.startsWith("SELECT") || firstWord.startsWith("WITH")) {
             return "SELECT";
+        // @AI-End U3nW8 20260715 Claude
         } else if (firstWord.startsWith("INSERT")) {
             return "INSERT";
         } else if (firstWord.startsWith("UPDATE")) {
@@ -2958,6 +3158,10 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
 
         private ExecutionStatus status = ExecutionStatus.PENDING;
         private String errorMessage;
+        // @AI-Begin nK7bX 20260707 Claude
+        /** 重试时保留的上一次运行中已成功的项（不在本次重试范围内），用于合并写回 DB */
+        private List<ScriptExecutionItem> resultsFromPreviousRun;
+        // @AI-End nK7bX 20260707 Claude
         
         public ExecutionTask(String taskId, List<ScriptExecutionItem> executionItems, 
                            List<Long> connectionIds) {
@@ -3113,6 +3317,12 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         public void setErrorMessage(String errorMessage) { this.errorMessage = errorMessage; }
         public Boolean getContinueOnError() { return continueOnError.get(); }
         public void setContinueOnError(Boolean continueOnError) { this.continueOnError.set(continueOnError); }
+        // @AI-Begin nK7bX 20260707 Claude
+        public List<ScriptExecutionItem> getResultsFromPreviousRun() { return resultsFromPreviousRun; }
+        public void setResultsFromPreviousRun(List<ScriptExecutionItem> resultsFromPreviousRun) {
+            this.resultsFromPreviousRun = resultsFromPreviousRun;
+        }
+        // @AI-End nK7bX 20260707 Claude
     }
 }
 

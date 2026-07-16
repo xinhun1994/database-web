@@ -64,6 +64,34 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
   const [changePasswordForm] = Form.useForm();
 
   const menuItems = [
+    // @AI-Begin Xk9Lm 20260706 Claude
+    // 核心功能页签置于最左侧：SQL查询、统计查询、批量执行、Redis管理、Kafka管理
+    {
+      key: '/query',
+      icon: <SearchOutlined />,
+      label: <Link to="/query">SQL查询</Link>,
+    },
+    {
+      key: '/statistics-query',
+      icon: <BarChartOutlined />,
+      label: <Link to="/statistics-query">统计查询</Link>,
+    },
+    ...(hasRole('ADMIN') || hasRole('EXECUTE') ? [{
+      key: '/batch-execution',
+      icon: <FileTextOutlined />,
+      label: <Link to="/batch-execution">批量执行</Link>,
+    }] : []),
+    {
+      key: '/redis',
+      icon: <DatabaseOutlined />,
+      label: <Link to="/redis">Redis管理</Link>,
+    },
+    ...(hasRole('ADMIN') || hasRole('EXECUTE') ? [{
+      key: '/kafka',
+      icon: <DatabaseOutlined />,
+      label: <Link to="/kafka">Kafka管理</Link>,
+    }] : []),
+    // @AI-End Xk9Lm 20260706 Claude
     ...(hasRole('ADMIN') ? [{
       key: '/connection',
       icon: <LinkOutlined />,
@@ -74,19 +102,9 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
       icon: <DatabaseOutlined />,
       label: <Link to="/explorer">数据库对象</Link>,
     },
-    {
-      key: '/query',
-      icon: <SearchOutlined />,
-      label: <Link to="/query">SQL查询</Link>,
-    },
     // @AI-Begin tJ5kL 20260626 Claude
     // 执行记录已嵌入SQL查询页签，移除独立导航
     // @AI-End tJ5kL 20260626 Claude
-    {
-      key: '/statistics-query',
-      icon: <BarChartOutlined />,
-      label: <Link to="/statistics-query">统计查询</Link>,
-    },
     // @AI-Begin Lm1Ev 20260625 Claude
     {
       key: '/dashboard',
@@ -99,21 +117,6 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
       label: <Link to="/performance">性能分析</Link>,
     }] : []),
     // @AI-End Lm1Ev 20260625 Claude
-    {
-      key: '/redis',
-      icon: <DatabaseOutlined />,
-      label: <Link to="/redis">Redis管理</Link>,
-    },
-    ...(hasRole('ADMIN') || hasRole('EXECUTE') ? [{
-      key: '/kafka',
-      icon: <DatabaseOutlined />,
-      label: <Link to="/kafka">Kafka管理</Link>,
-    }] : []),
-    ...(hasRole('ADMIN') || hasRole('EXECUTE') ? [{
-      key: '/batch-execution',
-      icon: <FileTextOutlined />,
-      label: <Link to="/batch-execution">批量执行</Link>,
-    }] : []),
     // @AI-Begin Lm4Ev 20260625 Claude
     ...(aiEnabled && (hasRole('ADMIN') || hasRole('EXECUTE')) ? [{
       key: '/copilot',

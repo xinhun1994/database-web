@@ -1,4 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+// @AI-Begin R5tYw 20260707 Claude
+import dayjs, { Dayjs } from 'dayjs';
+// @AI-End R5tYw 20260707 Claude
 import {
   Card,
   Upload,
@@ -22,6 +25,9 @@ import {
   Checkbox,
   Collapse,
   Switch,
+  // @AI-Begin R5tYw 20260707 Claude
+  DatePicker,
+  // @AI-End R5tYw 20260707 Claude
 } from 'antd';
 import {
   UploadOutlined,
@@ -35,6 +41,7 @@ import {
   SearchOutlined,
   EyeOutlined,
   MenuOutlined,
+  EditOutlined,
 } from '@ant-design/icons';
 import type { UploadProps } from 'antd/es/upload';
 import api from '../utils/api';
@@ -79,6 +86,9 @@ interface BatchExecutionResponse {
   progress: number;
   results: ScriptExecutionResult[];
   errorMessage?: string;
+  // @AI-Begin xY2wL 20260706 Claude
+  fileName?: string;
+  // @AI-End xY2wL 20260706 Claude
 }
 
 interface BatchExecutionRecord {
@@ -98,6 +108,9 @@ interface BatchExecutionRecord {
   // @AI-Begin xY2wL 20260701 Claude
   fileName?: string;
   // @AI-End xY2wL 20260701 Claude
+  // @AI-Begin M3vKp 20260707 Claude
+  files?: Array<{ fileId: string; fileName: string; totalScripts: number; successScripts: number; failedScripts: number }>;
+  // @AI-End M3vKp 20260707 Claude
 }
 
 interface ParseProgressData {
@@ -128,12 +141,24 @@ function parseApiResult<T>(result: unknown): T | null {
 interface BatchExecutionDetailModalProps {
   record: BatchExecutionRecord;
   resultColumns: any[];
+  // @AI-Begin Xk9Lm 20260706 Claude
+  onRetry?: (taskId: string, scriptUpdates: Array<{fileId: string, scriptIndex: number, newSql: string}>) => void;
+  // @AI-End Xk9Lm 20260706 Claude
+  // @AI-Begin M3vKp 20260707 Claude
+  onContinue?: (taskId: string) => void;
+  // @AI-End M3vKp 20260707 Claude
 }
 
-const BatchExecutionDetailModal: React.FC<BatchExecutionDetailModalProps> = ({ record, resultColumns }) => {
+const BatchExecutionDetailModal: React.FC<BatchExecutionDetailModalProps> = ({ record, resultColumns, onRetry, onContinue }) => {
   const [detailStatusFilter, setDetailStatusFilter] = useState<string | undefined>(undefined);
   const [detailFileFilter, setDetailFileFilter] = useState<string | undefined>(undefined);
   const [detailSqlSearch, setDetailSqlSearch] = useState<string>('');
+  // @AI-Begin Xk9Lm 20260706 Claude
+  const [editSqlModalVisible, setEditSqlModalVisible] = useState(false);
+  const [editingResult, setEditingResult] = useState<ScriptExecutionResult | null>(null);
+  const [editingSql, setEditingSql] = useState('');
+  const [modifiedSqlMap, setModifiedSqlMap] = useState<Map<string, string>>(new Map());
+  // @AI-End Xk9Lm 20260706 Claude
 
   const results = record.results || [];
 
@@ -158,6 +183,53 @@ const BatchExecutionDetailModal: React.FC<BatchExecutionDetailModalProps> = ({ r
     }
     return filtered;
   }, [results, detailStatusFilter, detailFileFilter, detailSqlSearch]);
+
+  // @AI-Begin Yt3Rp 20260706 Claude
+  // 构建带操作列的详情表格列定义（非成功状态显示编辑按钮）
+  const detailColumns = useMemo(() => {
+    return [
+      ...resultColumns,
+      {
+        title: '操作',
+        key: 'action',
+        width: 120,
+        fixed: 'right' as const,
+        render: (_: any, r: ScriptExecutionResult) => {
+          if (r.status === 'SUCCESS') return null;
+          const key = `${r.fileId}-${r.scriptIndex}`;
+          const isModified = modifiedSqlMap.has(key);
+          return (
+            <Button
+              type="link"
+              size="small"
+              icon={<EditOutlined />}
+              onClick={() => {
+                setEditingResult(r);
+                setEditingSql(modifiedSqlMap.get(key) || r.sql);
+                setEditSqlModalVisible(true);
+              }}
+            >
+              {isModified ? '已编辑' : '编辑SQL'}
+            </Button>
+          );
+        },
+      },
+    ];
+  }, [resultColumns, modifiedSqlMap]);
+
+  const modifiedCount = modifiedSqlMap.size;
+
+  const handleRetryModified = () => {
+    if (!onRetry || modifiedCount === 0) return;
+    const scriptUpdates = Array.from(modifiedSqlMap.entries()).map(([key, newSql]) => {
+      const lastDash = key.lastIndexOf('-');
+      const fileId = key.substring(0, lastDash);
+      const scriptIndex = parseInt(key.substring(lastDash + 1), 10);
+      return { fileId, scriptIndex, newSql };
+    });
+    onRetry(record.taskId, scriptUpdates);
+  };
+  // @AI-End Yt3Rp 20260706 Claude
 
   return (
     <div style={{ maxHeight: '70vh', overflowY: 'auto' }}>
@@ -232,7 +304,7 @@ const BatchExecutionDetailModal: React.FC<BatchExecutionDetailModalProps> = ({ r
           <div style={{ overflowX: 'auto' }}>
             <Table
               dataSource={filteredResults}
-              columns={resultColumns}
+              columns={detailColumns}
               rowKey={(r: ScriptExecutionResult) => `${r.fileId}-${r.scriptIndex}`}
               pagination={{ pageSize: 10, showSizeChanger: true, showQuickJumper: true, showTotal: total => `共 ${total} 条` }}
               size="small"
@@ -241,6 +313,93 @@ const BatchExecutionDetailModal: React.FC<BatchExecutionDetailModalProps> = ({ r
           </div>
         </>
       )}
+      {/* @AI-Begin Zq7Ws 20260706 Claude */}
+      {/* 修改SQL子弹窗 */}
+      <Modal
+        title="修改SQL"
+        open={editSqlModalVisible}
+        onOk={() => {
+          if (editingResult) {
+            const key = `${editingResult.fileId}-${editingResult.scriptIndex}`;
+            setModifiedSqlMap(prev => {
+              const newMap = new Map(prev);
+              if (editingSql !== editingResult.sql) {
+                newMap.set(key, editingSql);
+              } else {
+                newMap.delete(key);
+              }
+              return newMap;
+            });
+          }
+          setEditSqlModalVisible(false);
+          setEditingResult(null);
+        }}
+        onCancel={() => {
+          setEditSqlModalVisible(false);
+          setEditingResult(null);
+        }}
+        width={800}
+        destroyOnHidden
+      >
+        {editingResult && (
+          <div style={{ marginBottom: 12 }}>
+            <Space direction="vertical" size={4}>
+              <Text type="secondary">
+                文件：{editingResult.fileName} | 脚本索引：{(editingResult.scriptIndex ?? 0) + 1}
+              </Text>
+              {editingResult.errorMessage && (
+                <Text type="danger" style={{ fontSize: 12 }}>
+                  原错误：{editingResult.errorMessage}
+                </Text>
+              )}
+            </Space>
+          </div>
+        )}
+        <TextArea
+          rows={12}
+          value={editingSql}
+          onChange={(e) => setEditingSql(e.target.value)}
+          placeholder="请输入修改后的SQL语句"
+          style={{ fontFamily: 'monospace', fontSize: 13 }}
+        />
+      </Modal>
+
+      {/* 底部操作按钮区域 */}
+      <div style={{ marginTop: 16, textAlign: 'right' }}>
+        <Space>
+          {/* @AI-Begin Zq7Ws 20260706 Claude */}
+          {/* 重试修改的SQL */}
+          {modifiedCount > 0 && (
+            <>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                已修改 {modifiedCount} 条SQL
+              </Text>
+              <Popconfirm
+                title={`确定要用修改后的 ${modifiedCount} 条SQL重新执行吗？`}
+                onConfirm={handleRetryModified}
+              >
+                <Button type="primary" icon={<ReloadOutlined />}>
+                  重试修改的SQL ({modifiedCount})
+                </Button>
+              </Popconfirm>
+            </>
+          )}
+          {/* @AI-End Zq7Ws 20260706 Claude */}
+          {/* @AI-Begin M3vKp 20260707 Claude */}
+          {/* 继续执行未成功的SQL */}
+          {onContinue && results.some(r => r.status !== 'SUCCESS') && (
+            <Popconfirm
+              title="确定要继续执行该任务中所有未成功的 SQL 吗？"
+              onConfirm={() => onContinue(record.taskId)}
+            >
+              <Button type="primary" icon={<PlayCircleOutlined />}>
+                继续执行
+              </Button>
+            </Popconfirm>
+          )}
+          {/* @AI-End M3vKp 20260707 Claude */}
+        </Space>
+      </div>
     </div>
   );
 };
@@ -279,6 +438,9 @@ const BatchExecution: React.FC = () => {
   const [historyPagination, setHistoryPagination] = useState({ current: 1, pageSize: 10, total: 0 });
   const [historySearchKeyword, setHistorySearchKeyword] = useState<string>('');
   const [historyStatusFilter, setHistoryStatusFilter] = useState<string | undefined>(undefined);
+  // @AI-Begin R5tYw 20260707 Claude
+  const [historyDateRange, setHistoryDateRange] = useState<[Dayjs | null, Dayjs | null] | null>(null);
+  // @AI-End R5tYw 20260707 Claude
   const [selectedRecordIds, setSelectedRecordIds] = useState<number[]>([]);
   const [draggedRowIndex, setDraggedRowIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
@@ -287,10 +449,17 @@ const BatchExecution: React.FC = () => {
   const [progressStatusFilter, setProgressStatusFilter] = useState<string | undefined>(undefined);
   const [progressFileFilter, setProgressFileFilter] = useState<string | undefined>(undefined);
   const [progressSqlSearch, setProgressSqlSearch] = useState<string>('');
+  // @AI-Begin Xk9Lm 20260706 Claude
+  const [detailModalVisible, setDetailModalVisible] = useState(false);
+  const [detailModalRecord, setDetailModalRecord] = useState<BatchExecutionRecord | null>(null);
+  // @AI-End Xk9Lm 20260706 Claude
 
   const historyPaginationRef = useRef(historyPagination);
   const historySearchKeywordRef = useRef(historySearchKeyword);
   const historyStatusFilterRef = useRef(historyStatusFilter);
+  // @AI-Begin R5tYw 20260707 Claude
+  const historyDateRangeRef = useRef(historyDateRange);
+  // @AI-End R5tYw 20260707 Claude
   const executionStatusesRef = useRef(executionStatuses);
   const historyRecordsRef = useRef(historyRecords);
   const notifiedTerminalTasksRef = useRef<Set<string>>(new Set());
@@ -302,9 +471,12 @@ const BatchExecution: React.FC = () => {
     historyPaginationRef.current = historyPagination;
     historySearchKeywordRef.current = historySearchKeyword;
     historyStatusFilterRef.current = historyStatusFilter;
+    // @AI-Begin R5tYw 20260707 Claude
+    historyDateRangeRef.current = historyDateRange;
+    // @AI-End R5tYw 20260707 Claude
     executionStatusesRef.current = executionStatuses;
     historyRecordsRef.current = historyRecords;
-  }, [historyPagination, historySearchKeyword, historyStatusFilter, executionStatuses, historyRecords]);
+  }, [historyPagination, historySearchKeyword, historyStatusFilter, historyDateRange, executionStatuses, historyRecords]);
 
   const loadHistoryRecords = useCallback(async (
     page?: number,
@@ -325,6 +497,14 @@ const BatchExecution: React.FC = () => {
       if (historyStatusFilterRef.current) {
         params.status = historyStatusFilterRef.current;
       }
+      // @AI-Begin R5tYw 20260707 Claude
+      if (historyDateRangeRef.current?.[0]) {
+        params.startDate = historyDateRangeRef.current[0].format('YYYY-MM-DD');
+      }
+      if (historyDateRangeRef.current?.[1]) {
+        params.endDate = historyDateRangeRef.current[1].format('YYYY-MM-DD');
+      }
+      // @AI-End R5tYw 20260707 Claude
 
       const result = await api.get('/batch-execution/records', { params });
       setHistoryRecords(result.data.records || []);
@@ -536,19 +716,20 @@ const BatchExecution: React.FC = () => {
     }
   }, [matchModalVisible, scriptFiles, activeFileId]);
 
-  // 从文件名中提取执行顺序（第一个+或空格后的第一个数字）
+  // @AI-Begin a7B3f 20260707 Claude
+  // 从文件名中提取执行顺序：优先取第一个分隔符后的数字，若无则取文件名中首次出现的数字
   const extractOrder = (fileName: string): number => {
     if (!fileName || typeof fileName !== 'string') {
       return 0;
     }
     // 去掉文件扩展名，获取文件名（不含路径）
     const nameWithoutExt = fileName.replace(/\.[^/.]+$/, '').split(/[/\\]/).pop() || '';
-    
+
     if (!nameWithoutExt) {
       return 0;
     }
-    
-    // 提取第一个+或空格后的第一个数字
+
+    // 策略1：提取第一个+或空格后的第一个数字
     // 例如：省本级+21+升级类... -> 21
     // 例如：framework_0117 +33+升级类... -> 33
     const parts = nameWithoutExt.split(/[+\s]+/);
@@ -559,10 +740,23 @@ const BatchExecution: React.FC = () => {
         return orderNum;
       }
     }
-    
+
+    // 策略2：提取文件名中首次出现的连续数字
+    // 例如：01_create_table.sql -> 1
+    // 例如：2_setup_data.sql -> 2
+    // 例如：003_初始化数据.sql -> 3
+    const match = nameWithoutExt.match(/\d+/);
+    if (match) {
+      const orderNum = parseInt(match[0], 10);
+      if (!isNaN(orderNum) && orderNum > 0) {
+        return orderNum;
+      }
+    }
+
     // 如果没有找到数字，返回0
     return 0;
   };
+  // @AI-End a7B3f 20260707 Claude
 
   // 重新计算所有文件的执行顺序
   // 根据文件名中的顺序值排序，然后重新分配连续的顺序（1, 2, 3, ...）
@@ -1430,65 +1624,54 @@ const BatchExecution: React.FC = () => {
         return;
       }
 
-      // @AI-Begin xY2wL 20260701 Claude
-      // 支持多文件 => 多任务
-      const taskIds: string[] = result.data.taskIds || (result.data.taskId ? [result.data.taskId] : []);
-      // @AI-End xY2wL 20260701 Claude
-      if (taskIds.length === 0) {
+      // @AI-Begin M3vKp 20260707 Claude
+      // 多文件合并到一个任务中，返回单个 taskId
+      const taskId: string = result.data.taskId;
+      if (!taskId) {
         message.error('开始执行失败: 未获取到任务ID');
         return;
       }
 
-      // @AI-Begin xY2wL 20260701 Claude
-      const firstTaskId = taskIds[0];
-      setCurrentTaskId(firstTaskId);
-      setActiveTaskId(firstTaskId);
-      localStorage.setItem(BATCH_EXEC_STORAGE_KEY, firstTaskId);
+      setCurrentTaskId(taskId);
+      setActiveTaskId(taskId);
+      localStorage.setItem(BATCH_EXEC_STORAGE_KEY, taskId);
 
-      // 将每个文件的任务添加到状态
+      // 将任务添加到状态
       setExecutionStatuses(prev => {
         const newMap = new Map(prev);
-        taskIds.forEach(tid => {
-          newMap.set(tid, {
-            taskId: tid,
-            status: 'RUNNING',
-            totalScripts: 0,
-            executedScripts: 0,
-            successScripts: 0,
-            failedScripts: 0,
-            progress: 0,
-            results: [],
-          });
+        newMap.set(taskId, {
+          taskId,
+          status: 'RUNNING',
+          totalScripts: 0,
+          executedScripts: 0,
+          successScripts: 0,
+          failedScripts: 0,
+          progress: 0,
+          results: [],
         });
         return newMap;
       });
 
-      // 立即获取每个任务的状态
-      for (const tid of taskIds) {
-        try {
-          const statusResult: unknown = await api.get(`/batch-execution/progress/${tid}`);
-          const progressData = parseApiResult<BatchExecutionResponse>(statusResult);
-          if (progressData) {
-            setExecutionStatuses(prev => {
-              const newMap = new Map(prev);
-              newMap.set(tid, progressData);
-              return newMap;
-            });
-          }
-        } catch (statusError: unknown) {
-          console.warn('获取执行状态失败，将在轮询中获取', statusError);
+      // 立即获取任务状态
+      try {
+        const statusResult: unknown = await api.get(`/batch-execution/progress/${taskId}`);
+        const progressData = parseApiResult<BatchExecutionResponse>(statusResult);
+        if (progressData) {
+          setExecutionStatuses(prev => {
+            const newMap = new Map(prev);
+            newMap.set(taskId, progressData);
+            return newMap;
+          });
         }
+      } catch (statusError: unknown) {
+        console.warn('获取执行状态失败，将在轮询中获取', statusError);
       }
-      // @AI-End xY2wL 20260701 Claude
 
-      // @AI-Begin xY2wL 20260701 Claude
       // 创建执行进度后，清空脚本文件列表（用户可以继续上传新文件）
       setScriptFiles([]);
 
-      message.success(`已创建 ${taskIds.length} 个执行任务 (首个任务ID: ${firstTaskId.substring(0, 8)}...)`);
-
-      // 刷新历史列表并跳转到第 1 页，确保新任务立即可见
-      // @AI-End xY2wL 20260701 Claude
+      message.success(`已创建执行任务 (ID: ${taskId.substring(0, 8)}...)`);
+      // @AI-End M3vKp 20260707 Claude
       await loadHistoryRecords(1, historyPagination.pageSize);
     } catch (error: any) {
       message.error('开始执行失败: ' + (error.message || '未知错误'));
@@ -2108,6 +2291,18 @@ const BatchExecution: React.FC = () => {
       width: 180,
       fixed: 'left' as const,
     },
+    // @AI-Begin M3kT8 20260706 Claude
+    {
+      title: '数据源',
+      dataIndex: 'connectionName',
+      key: 'connectionName',
+      width: 140,
+      ellipsis: true,
+      render: (name: string) => name ? (
+        <Text ellipsis={{ tooltip: name }} style={{ maxWidth: 120 }}>{name}</Text>
+      ) : '-',
+    },
+    // @AI-End M3kT8 20260706 Claude
     {
       title: '脚本索引',
       dataIndex: 'scriptIndex',
@@ -2152,18 +2347,30 @@ const BatchExecution: React.FC = () => {
       key: 'affectedRows',
       width: 100,
     },
+    // @AI-Begin wK3xR 20260707 Claude
+    // SQL 列宽从 300 增大到 400，tooltip 保留完整显示能力
+    // 超长 SQL 在 tooltip 中使用等宽字体 pre-wrap 确保可读性
     {
       title: 'SQL',
       dataIndex: 'sql',
       key: 'sql',
-      width: 300,
+      width: 400,
       ellipsis: true,
       render: (sql: string) => (
-        <Text ellipsis={{ tooltip: sql }} style={{ maxWidth: 280 }}>
+        <Text
+          ellipsis={{
+            tooltip: {
+              title: sql,
+              overlayStyle: { maxWidth: '80vw' },
+            },
+          }}
+          style={{ maxWidth: 380 }}
+        >
           {sql}
         </Text>
       ),
     },
+    // @AI-End wK3xR 20260707 Claude
     {
       title: '错误信息',
       dataIndex: 'errorMessage',
@@ -2205,6 +2412,25 @@ const BatchExecution: React.FC = () => {
     return filtered;
   }, [executionStatus?.results, progressStatusFilter, progressFileFilter, progressSqlSearch]);
 
+  // @AI-Begin M3vKp 20260707 Claude
+  // 从 results 数组按 fileId 分组计算文件级汇总
+  const computeFileSummaries = (results: ScriptExecutionResult[] | undefined): Array<{ fileId: string; fileName: string; totalScripts: number; successScripts: number; failedScripts: number }> => {
+    if (!results || results.length === 0) return [];
+    const fileMap = new Map<string, { fileId: string; fileName: string; totalScripts: number; successScripts: number; failedScripts: number }>();
+    results.forEach(r => {
+      const fid = r.fileId || '__unknown__';
+      if (!fileMap.has(fid)) {
+        fileMap.set(fid, { fileId: fid, fileName: r.fileName || '-', totalScripts: 0, successScripts: 0, failedScripts: 0 });
+      }
+      const fs = fileMap.get(fid)!;
+      fs.totalScripts++;
+      if (r.status === 'SUCCESS') fs.successScripts++;
+      if (r.status === 'FAILED') fs.failedScripts++;
+    });
+    return Array.from(fileMap.values());
+  };
+  // @AI-End M3vKp 20260707 Claude
+
   // 合并实时进度到历史列表，并补充尚未入库的运行中任务
   const displayHistoryRecords = useMemo(() => {
     const historyTaskIds = new Set(historyRecords.map(record => record.taskId));
@@ -2226,6 +2452,7 @@ const BatchExecution: React.FC = () => {
     });
 
     const pendingLiveRecords: BatchExecutionRecord[] = [];
+    // @AI-Begin N8pT2 20260706 Claude
     executionStatuses.forEach((live, taskId) => {
       if (historyTaskIds.has(taskId)) return;
       pendingLiveRecords.push({
@@ -2240,8 +2467,10 @@ const BatchExecution: React.FC = () => {
         errorMessage: live.errorMessage,
         results: live.results,
         createTime: new Date().toISOString(),
+        fileName: live.fileName,
       });
     });
+    // @AI-End N8pT2 20260706 Claude
 
     let result = [...pendingLiveRecords, ...merged];
 
@@ -2250,8 +2479,31 @@ const BatchExecution: React.FC = () => {
       result = result.filter(record => record.status === historyStatusFilter);
     }
 
+    // @AI-Begin Xk9Lm 20260706 Claude
+    // 对合成记录也应用搜索关键字过滤，避免刷新前后列表不一致
+    if (historySearchKeyword && historySearchKeyword.trim()) {
+      const keywordLower = historySearchKeyword.toLowerCase();
+      result = result.filter(record =>
+        record.taskId?.toLowerCase().includes(keywordLower) ||
+        record.fileName?.toLowerCase().includes(keywordLower) ||
+        record.errorMessage?.toLowerCase().includes(keywordLower)
+      );
+    }
+    // @AI-End Xk9Lm 20260706 Claude
+
+    // @AI-Begin M3vKp 20260707 Claude
+    // 为每条记录计算文件级汇总（优先使用DB返回的 files，否则从 results 中实时计算）
+    result = result.map(record => {
+      if (record.files && record.files.length > 0) {
+        return record; // DB 已返回文件汇总
+      }
+      const computedFiles = computeFileSummaries(record.results);
+      return { ...record, files: computedFiles.length > 0 ? computedFiles : undefined };
+    });
+    // @AI-End M3vKp 20260707 Claude
+
     return result;
-  }, [historyRecords, executionStatuses, historyStatusFilter]);
+  }, [historyRecords, executionStatuses, historyStatusFilter, historySearchKeyword]);
 
   // 历史记录列定义
   const historyColumns = [
@@ -2267,20 +2519,9 @@ const BatchExecution: React.FC = () => {
         </Text>
       ),
     },
-    // @AI-Begin xY2wL 20260701 Claude
-    {
-      title: '文件名',
-      dataIndex: 'fileName',
-      key: 'fileName',
-      width: 200,
-      ellipsis: true,
-      render: (fileName: string) => fileName ? (
-        <Text ellipsis={{ tooltip: fileName }} style={{ maxWidth: 180 }}>
-          {fileName}
-        </Text>
-      ) : '-',
-    },
-    // @AI-End xY2wL 20260701 Claude
+    // @AI-Begin M3vKp 20260707 Claude
+    // 文件名列已移至展开的子行中显示，父行不再单独展示
+    // @AI-End M3vKp 20260707 Claude
     {
       title: '状态',
       dataIndex: 'status',
@@ -2407,15 +2648,10 @@ const BatchExecution: React.FC = () => {
             size="small"
             onClick={() => {
               setActiveTaskId(record.taskId);
-              // 查看详情
-              Modal.info({
-                title: '执行详情',
-                width: 1200,
-                style: { top: 20 },
-                content: (
-                  <BatchExecutionDetailModal record={record} resultColumns={resultColumns} />
-                ),
-              });
+              // @AI-Begin Xk9Lm 20260706 Claude
+              setDetailModalRecord(record);
+              setDetailModalVisible(true);
+              // @AI-End Xk9Lm 20260706 Claude
             }}
           >
             查看详情
@@ -2542,23 +2778,27 @@ const BatchExecution: React.FC = () => {
       // api拦截器已经返回response.data，所以这里直接是Result对象
       const result = await api.post(`/batch-execution/retry-from-record/${taskId}?onlyFailed=${onlyFailed}`);
       if (result?.data?.taskId) {
-        const newTaskId = result.data.taskId;
-        message.success(`已创建新任务: ${newTaskId.substring(0, 8)}...`);
-        setActiveTaskId(newTaskId);
+        // @AI-Begin nK7bX 20260707 Claude
+        // 后端返回原 taskId，在原任务上继续执行，更新已有条目而非创建新条目
+        const retryTaskId = result.data.taskId;
+        message.success(`已在原任务上重新执行: ${retryTaskId.substring(0, 8)}...`);
+        setActiveTaskId(retryTaskId);
         setExecutionStatuses(prev => {
           const newMap = new Map(prev);
-          newMap.set(newTaskId, {
-            taskId: newTaskId,
+          const existing = newMap.get(retryTaskId);
+          newMap.set(retryTaskId, {
+            taskId: retryTaskId,
             status: 'RUNNING',
-            totalScripts: 0,
+            totalScripts: existing?.totalScripts || 0,
             executedScripts: 0,
-            successScripts: 0,
+            successScripts: existing?.successScripts || 0,
             failedScripts: 0,
             progress: 0,
             results: [],
           });
           return newMap;
         });
+        // @AI-End nK7bX 20260707 Claude
         loadHistoryRecords(1, historyPagination.pageSize);
       }
     } catch (error: any) {
@@ -2567,6 +2807,64 @@ const BatchExecution: React.FC = () => {
       setLoading(false);
     }
   };
+
+  // @AI-Begin M3vKp 20260707 Claude
+  // 从详情弹窗直接继续执行未成功的SQL（不修改）
+  const handleContinueFromDetail = async (taskId: string) => {
+    try {
+      await handleRetryFromRecord(taskId, false);
+      setDetailModalVisible(false);
+      setDetailModalRecord(null);
+    } catch (error: any) {
+      // handleRetryFromRecord 已处理错误提示
+    }
+  };
+  // @AI-End M3vKp 20260707 Claude
+
+  // @AI-Begin Xk9Lm 20260706 Claude
+  // 从详情弹窗修改SQL后重试
+  const handleDetailRetry = async (taskId: string, scriptUpdates: Array<{fileId: string, scriptIndex: number, newSql: string}>) => {
+    try {
+      setLoading(true);
+      // @AI-Begin H7xKp 20260707 Claude
+      // onlyFailed 作为查询参数传递，scriptUpdates 放在请求体中
+      const result = await api.post(`/batch-execution/retry-from-record/${taskId}?onlyFailed=false`, {
+        scriptUpdates,
+      });
+      // @AI-End H7xKp 20260707 Claude
+      if (result?.data?.taskId) {
+        // @AI-Begin nK7bX 20260707 Claude
+        // 后端返回原 taskId，在原任务上重试修改后的 SQL，更新已有条目
+        const retryTaskId = result.data.taskId;
+        message.success(`已在原任务上重新执行修改后的SQL: ${retryTaskId.substring(0, 8)}...`);
+        setActiveTaskId(retryTaskId);
+        setExecutionStatuses(prev => {
+          const newMap = new Map(prev);
+          const existing = newMap.get(retryTaskId);
+          newMap.set(retryTaskId, {
+            taskId: retryTaskId,
+            status: 'RUNNING',
+            totalScripts: existing?.totalScripts || 0,
+            executedScripts: 0,
+            successScripts: existing?.successScripts || 0,
+            failedScripts: 0,
+            progress: 0,
+            results: [],
+          });
+          return newMap;
+        });
+        // @AI-End nK7bX 20260707 Claude
+        setDetailModalVisible(false);
+        setDetailModalRecord(null);
+        loadHistoryRecords(1, historyPagination.pageSize);
+      }
+    } catch (error: any) {
+      message.error('重试失败: ' + (error.response?.data?.message || error.message || '未知错误'));
+    } finally {
+      setLoading(false);
+    }
+  };
+  // @AI-End Xk9Lm 20260706 Claude
 
   // 批量重试执行历史记录中的任务
   const handleBatchRetryFromRecords = async () => {
@@ -2645,7 +2943,7 @@ const BatchExecution: React.FC = () => {
       }>
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
               <Row gutter={16}>
-                <Col span={8}>
+                <Col span={6}>
                   <Input
                     // @AI-Begin R7xW4 20260706 Claude
                     placeholder="搜索任务ID、文件名或错误信息"
@@ -2657,7 +2955,7 @@ const BatchExecution: React.FC = () => {
                     allowClear
                   />
                 </Col>
-                <Col span={6}>
+                <Col span={4}>
                   <Select
                     placeholder="筛选状态"
                     value={historyStatusFilter}
@@ -2671,7 +2969,18 @@ const BatchExecution: React.FC = () => {
                     <Select.Option value="CANCELLED">已取消</Select.Option>
                   </Select>
                 </Col>
-                <Col span={10}>
+                {/* @AI-Begin R5tYw 20260707 Claude */}
+                <Col span={6}>
+                  <DatePicker.RangePicker
+                    value={historyDateRange as any}
+                    onChange={(dates) => setHistoryDateRange(dates as [Dayjs | null, Dayjs | null] | null)}
+                    allowClear
+                    style={{ width: '100%' }}
+                    placeholder={['开始日期', '结束日期']}
+                  />
+                </Col>
+                {/* @AI-End R5tYw 20260707 Claude */}
+                <Col span={8}>
                   <Space>
                     <Button onClick={handleSearchHistory}>查询</Button>
                     <Button
@@ -2702,6 +3011,34 @@ const BatchExecution: React.FC = () => {
                 dataSource={displayHistoryRecords}
                 columns={historyColumns}
                 rowKey="id"
+                // @AI-Begin M3vKp 20260707 Claude
+                expandable={{
+                  rowExpandable: (record) => !!(record.files && record.files.length > 0),
+                  expandedRowRender: (record) => {
+                    const files = record.files;
+                    if (!files || files.length === 0) return null;
+                    const childColumns = [
+                      { title: '文件名', dataIndex: 'fileName', key: 'fileName', width: 200, ellipsis: true,
+                        render: (name: string) => <Text ellipsis={{ tooltip: name }}>{name || '-'}</Text> },
+                      { title: 'SQL 总数', dataIndex: 'totalScripts', key: 'totalScripts', width: 100 },
+                      { title: '成功', dataIndex: 'successScripts', key: 'successScripts', width: 80,
+                        render: (v: number) => <Tag color="success">{v}</Tag> },
+                      { title: '失败', dataIndex: 'failedScripts', key: 'failedScripts', width: 80,
+                        render: (v: number) => <Tag color="error">{v}</Tag> },
+                    ];
+                    return (
+                      <Table
+                        dataSource={files}
+                        columns={childColumns}
+                        rowKey="fileId"
+                        pagination={false}
+                        size="small"
+                        style={{ marginLeft: 48 }}
+                      />
+                    );
+                  },
+                }}
+                // @AI-End M3vKp 20260707 Claude
                 loading={historyLoading}
                 scroll={{ x: 1550 }}
                 pagination={{
@@ -3086,6 +3423,31 @@ const BatchExecution: React.FC = () => {
           placeholder="请输入SQL语句"
         />
       </Modal>
+
+      {/* @AI-Begin Xk9Lm 20260706 Claude */}
+      {/* 执行详情弹窗（支持修改SQL并重试） */}
+      <Modal
+        title="执行详情"
+        open={detailModalVisible}
+        onCancel={() => {
+          setDetailModalVisible(false);
+          setDetailModalRecord(null);
+        }}
+        footer={null}
+        width={1200}
+        style={{ top: 20 }}
+        destroyOnHidden
+      >
+        {detailModalRecord && (
+          <BatchExecutionDetailModal
+            record={detailModalRecord}
+            resultColumns={resultColumns}
+            onRetry={handleDetailRetry}
+            onContinue={handleContinueFromDetail}
+          />
+        )}
+      </Modal>
+      {/* @AI-End Xk9Lm 20260706 Claude */}
 
       {/* 查看文件内容模态框 */}
       <Modal

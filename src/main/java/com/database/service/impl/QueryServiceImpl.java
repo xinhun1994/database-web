@@ -94,10 +94,13 @@ public class QueryServiceImpl implements QueryService {
                     sql = sql.substring(0, sql.length() - 1).trim();
                 }
                 
-                // 再次验证（双重保险）
-                if (!sql.toLowerCase().trim().startsWith("select")) {
+                // 再次验证（双重保险），同时支持 CTE/WITH 查询
+                // @AI-Begin S2xV9 20260715 Claude
+                String lowerSql = sql.toLowerCase().trim();
+                if (!lowerSql.startsWith("select") && !lowerSql.startsWith("with")) {
                     throw new RuntimeException("执行查询功能只能执行 SELECT 查询");
                 }
+                // @AI-End S2xV9 20260715 Claude
                 
                 result = executeSelectQuery(conn, sql, dto.getCurrent(), dto.getSize());
             }
@@ -1002,8 +1005,11 @@ public class QueryServiceImpl implements QueryService {
             return "UNKNOWN";
         }
         String upperSql = sql.trim().toUpperCase();
-        if (upperSql.startsWith("SELECT")) {
+        // @AI-Begin R4vW7 20260715 Claude
+        // 支持 WITH ... SELECT ... 的 CTE 查询语句
+        if (upperSql.startsWith("SELECT") || upperSql.startsWith("WITH")) {
             return "SELECT";
+        // @AI-End R4vW7 20260715 Claude
         } else if (upperSql.startsWith("INSERT")) {
             return "INSERT";
         } else if (upperSql.startsWith("UPDATE")) {

@@ -203,6 +203,11 @@ public class ConnectionServiceImpl implements ConnectionService {
         config.setWriteProtection(com.database.enums.WriteProtection.fromName(dto.getWriteProtection()).name());
         // @AI-End Ce4Ev 20260625 Claude
 
+        // @AI-Begin H2jLk 20260708 Claude
+        // 连接方式：仅 Oracle 生效，默认 SID（向后兼容）
+        config.setConnectType(dto.getConnectType() != null ? dto.getConnectType() : "SID");
+        // @AI-End H2jLk 20260708 Claude
+
         // 转换动态参数：Map -> JSON字符串
         if (dto.getDynamicParams() != null && !dto.getDynamicParams().isEmpty()) {
             try {
@@ -237,6 +242,11 @@ public class ConnectionServiceImpl implements ConnectionService {
         dto.setEnv(config.getEnv() != null ? config.getEnv() : "DEV");
         dto.setWriteProtection(config.getWriteProtection() != null ? config.getWriteProtection() : "NONE");
         // @AI-End Cd8Ev 20260625 Claude
+
+        // @AI-Begin W6tRf 20260708 Claude
+        // 连接方式：兜底默认 SID
+        dto.setConnectType(config.getConnectType() != null ? config.getConnectType() : "SID");
+        // @AI-End W6tRf 20260708 Claude
 
         // 转换动态参数：JSON字符串 -> Map
         if (config.getDynamicParams() != null && !config.getDynamicParams().trim().isEmpty()) {

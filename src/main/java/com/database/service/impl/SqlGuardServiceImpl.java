@@ -49,7 +49,10 @@ public class SqlGuardServiceImpl implements SqlGuardService {
         String normalized = normalize(sql);
         List<String> hits = new ArrayList<>();
 
-        boolean isSelect = normalized.startsWith("SELECT");
+        // @AI-Begin T7sQ2 20260715 Claude
+        // 支持 WITH ... SELECT ... 的 CTE 查询语句
+        boolean isSelect = normalized.startsWith("SELECT") || normalized.startsWith("WITH");
+        // @AI-End T7sQ2 20260715 Claude
         if (normalized.startsWith("DROP")) {
             hits.add("DROP");
         }

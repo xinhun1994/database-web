@@ -874,20 +874,28 @@ public class ConnectionManager {
                 // Oracle 支持两种连接格式：
                 // 1. SID 格式：jdbc:oracle:thin:@host:port:sid
                 // 2. 服务名格式：jdbc:oracle:thin:@//host:port/service_name
-                // 如果 database 字段包含斜杠或点，使用服务名格式；否则使用 SID 格式
+                // 由前端显式选择连接方式（connectType），不再靠字符串特征猜测
                 String database = dto.getDatabase();
                 if (database == null || database.trim().isEmpty()) {
                     throw new IllegalArgumentException("Oracle数据库连接需要指定SID或服务名");
                 }
-                if (database.contains("/") || database.contains(".")) {
-                    // 使用服务名格式
-                    return String.format("jdbc:oracle:thin:@//%s:%d/%s", 
-                        dto.getHost(), dto.getPort(), database);
+                // @AI-Begin Z9yTr 20260708 Claude
+                // 优先使用显式的 connectType；为兼容旧数据，默认视为 SID
+                String connectType = dto.getConnectType() != null ? dto.getConnectType() : "SID";
+                if ("SERVICE_NAME".equals(connectType)) {
+                    // 使用 TNS 描述符格式连接服务名，比 EZConnect @// 语法更稳定
+                    // 解决 ojdbc8 21.x 在某些网络环境下 EZConnect Service Name 超时的问题
+                    return String.format(
+                        "jdbc:oracle:thin:@(DESCRIPTION=(CONNECT_TIMEOUT=%d)(RETRY_COUNT=3)(RETRY_DELAY=1)"
+                            + "(ADDRESS_LIST=(ADDRESS=(PROTOCOL=TCP)(HOST=%s)(PORT=%d)))"
+                            + "(CONNECT_DATA=(SERVICE_NAME=%s)))",
+                        getConnectionTimeout() / 1000, dto.getHost(), dto.getPort(), database);
                 } else {
-                    // 使用 SID 格式
-                    return String.format("jdbc:oracle:thin:@%s:%d:%s", 
+                    // 使用 SID 格式（默认）
+                    return String.format("jdbc:oracle:thin:@%s:%d:%s",
                         dto.getHost(), dto.getPort(), database);
                 }
+                // @AI-End Z9yTr 20260708 Claude
             case MYSQL:
                 return String.format("jdbc:mysql://%s:%d/%s?useSSL=false&serverTimezone=UTC&characterEncoding=utf8", 
                     dto.getHost(), dto.getPort(), dto.getDatabase());

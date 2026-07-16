@@ -126,34 +126,56 @@ public class ExportServiceImpl implements ExportService {
     
     /**
      * 写入INSERT语句
-     * columns 参数已经过滤掉了rn列
+     * 使用 record.entrySet() 进行 key-value 配对，消除列顺序依赖，防止达梦等数据库的系统隐藏列导致列值错位
      */
-    private void writeInsertStatements(PrintWriter writer, List<Map<String, Object>> records, 
+    private void writeInsertStatements(PrintWriter writer, List<Map<String, Object>> records,
                                       Set<String> columns, DatabaseType dbType, String tableName) {
+        // @AI-Begin K3mP8 20260715 Claude
+        // 已知的数据库系统列名，需要在 INSERT 生成时过滤
+        java.util.Set<String> systemCols = new java.util.HashSet<>();
+        systemCols.add("RN");
+        systemCols.add("ROWID");
+        systemCols.add("ROWNUM");
+        systemCols.add("ORA_ROWSCN");
+        systemCols.add("TRXID");
+        systemCols.add("ROW_ID");
+
         for (Map<String, Object> record : records) {
+            // 使用 entrySet 进行 key-value 配对，确保列名和值原子绑定
+            java.util.List<String> filteredCols = new java.util.ArrayList<>();
+            java.util.List<String> filteredVals = new java.util.ArrayList<>();
+
+            for (Map.Entry<String, Object> entry : record.entrySet()) {
+                String col = entry.getKey();
+                // 过滤数据库系统列
+                if (systemCols.contains(col.toUpperCase())) {
+                    continue;
+                }
+                filteredCols.add(quoteIdentifier(dbType, col));
+                filteredVals.add(formatSqlValue(entry.getValue(), dbType));
+            }
+
             writer.write("INSERT INTO ");
             writer.write(quoteIdentifier(dbType, tableName));
             writer.write(" (");
-            
-            boolean first = true;
-            for (String column : columns) {
-                if (!first) writer.write(", ");
-                writer.write(quoteIdentifier(dbType, column));
-                first = false;
+
+            // 写入列名
+            for (int i = 0; i < filteredCols.size(); i++) {
+                if (i > 0) writer.write(", ");
+                writer.write(filteredCols.get(i));
             }
-            
+
             writer.write(") VALUES (");
-            
-            first = true;
-            for (String column : columns) {
-                if (!first) writer.write(", ");
-                Object value = record.get(column);
-                writer.write(formatSqlValue(value, dbType));
-                first = false;
+
+            // 写入值 — 与列名严格一一对应，由 entrySet 保证原子性
+            for (int i = 0; i < filteredVals.size(); i++) {
+                if (i > 0) writer.write(", ");
+                writer.write(filteredVals.get(i));
             }
-            
+
             writer.write(");\n");
         }
+        // @AI-End K3mP8 20260715 Claude
     }
     
     @Override
