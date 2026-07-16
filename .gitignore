@@ -29,3 +29,8 @@ src/main/resources/application-local.yml
 node_modules/
 client/node_modules/
 client/build/
+
+# 开发日志（本地保留，不提交）
+# @AI-Begin aB7xP 20260716 Claude
+devLogs/
+# @AI-End aB7xP 20260716 Claude
