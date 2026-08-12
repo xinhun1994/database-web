@@ -50,6 +50,17 @@ const SQL_KEYWORDS: Record<string, string[]> = {
     'NOW', 'CURRENT_DATE', 'CURRENT_TIMESTAMP',
     'EXPLAIN', 'ANALYZE',
   ],
+  // @AI-Begin PgFa1 20260721 Claude
+  // PostgreSQL 关键字（与 GaussDB 同为 Postgres 系，复用同一关键字集）
+  postgresql: [
+    'RETURNING', 'ILIKE',
+    'WITH', 'RECURSIVE',
+    'SERIAL', 'BIGSERIAL',
+    'BOOLEAN', 'TRUE', 'FALSE',
+    'NOW', 'CURRENT_DATE', 'CURRENT_TIMESTAMP',
+    'EXPLAIN', 'ANALYZE',
+  ],
+  // @AI-End PgFa1 20260721 Claude
 };
 
 // 获取数据库关键字

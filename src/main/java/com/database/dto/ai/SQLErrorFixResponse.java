@@ -37,4 +37,16 @@ public class SQLErrorFixResponse {
      * 预防建议
      */
     private String preventionAdvice;
+
+    // @AI-Begin Ef3Qw 20260721 Claude
+    /**
+     * 多轮自动对话实际轮数
+     */
+    private Integer analysisRounds;
+
+    /**
+     * 每轮思考摘要（大模型连续对话直至最终结论的思考链路）
+     */
+    private List<RoundThought> thoughtProcess;
+    // @AI-End Ef3Qw 20260721 Claude
 }

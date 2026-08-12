@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Form, Input, Button, Card } from 'antd';
 import {
   UserOutlined,
@@ -23,6 +23,19 @@ const Login: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const { login } = useAuth();
   const navigate = useNavigate();
+
+  // @AI-Begin DBWAUTO 20260810 Claude Code
+  // 工作台自动登录:URL 带 ?auto=admin 时,用内置管理员账号自动登录并进入查询页(供个人工作台接入)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('auto') === 'admin') {
+      setLoading(true);
+      login('admin', md5('admin'))
+        .then(() => navigate('/query'))
+        .catch(() => setLoading(false));
+    }
+  }, [login, navigate]);
+  // @AI-End DBWAUTO 20260810 Claude Code
 
   const onFinish = async (values: { username: string; password: string }) => {
     setLoading(true);

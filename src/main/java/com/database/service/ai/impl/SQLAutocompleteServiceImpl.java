@@ -71,9 +71,12 @@ public class SQLAutocompleteServiceImpl implements SQLAutocompleteService {
         if (!upper.contains("ORDER BY")) {
             suggestions.add(createSuggestion("ORDER BY 列名", "ORDER BY ", "KEYWORD", "排序结果集", "按指定列排序，支持 ASC/DESC"));
         }
-        if (dbType == DatabaseType.MYSQL && !upper.contains("LIMIT")) {
+        // @AI-Begin PgAc1 20260721 Claude
+        if ((dbType == DatabaseType.MYSQL || dbType == DatabaseType.POSTGRESQL) && !upper.contains("LIMIT")) {
+            // PostgreSQL 与 MySQL 均支持 LIMIT，给予相同的行数限制补全建议
             suggestions.add(createSuggestion("LIMIT 100", "LIMIT 100", "KEYWORD", "限制行数", "限制返回的记录数量，避免全表扫描"));
         }
+        // @AI-End PgAc1 20260721 Claude
         return suggestions;
     }
     

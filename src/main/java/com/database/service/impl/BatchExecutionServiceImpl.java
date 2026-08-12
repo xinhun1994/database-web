@@ -2450,6 +2450,19 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             char c = script.charAt(idx);
             char n = idx + 1 < len ? script.charAt(idx + 1) : 0;
 
+            // @AI-Begin PgDq1 20260721 Claude
+            // PostgreSQL dollar-quote（$$ 或 $tag$）：函数体/DO 块内的分号不应作为语句分隔符，整体跳过
+            if (!inBlockComment && !inString && !inLineComment && c == '$') {
+                int tagEnd = dollarQuoteEnd(script, idx);
+                if (tagEnd > idx) {
+                    String tag = script.substring(idx, tagEnd + 1);
+                    int closeIdx = script.indexOf(tag, tagEnd + 1);
+                    idx = (closeIdx < 0) ? len : closeIdx + tag.length();
+                    continue;
+                }
+            }
+            // @AI-End PgDq1 20260721 Claude
+
             // @AI-Begin mN5vK 20260701 Claude
             // 单行注释 -- 从当前字符到行尾
             if (!inBlockComment && !inString && !inLineComment && c == '-' && n == '-') {
@@ -2491,6 +2504,39 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
         }
     }
     // @AI-End eF7hK 20260701 Claude
+    // @AI-Begin PgDq2 20260721 Claude
+    /**
+     * 在 idx 处匹配 PostgreSQL dollar-quote 起始符 $tag$（含 $$），
+     * 返回结束 $ 的索引；若不是合法的 dollar-quote 起始符则返回 -1。
+     */
+    private int dollarQuoteEnd(String s, int idx) {
+        int j = idx + 1;
+        if (j >= s.length()) {
+            return -1;
+        }
+        char first = s.charAt(j);
+        if (first == '$') {
+            return j; // $$：空标签
+        }
+        // 标签首字符须为字母或下划线（遵循 PostgreSQL 未引用标识符规则），避免误识别 $1$ 等
+        if (!Character.isLetter(first) && first != '_') {
+            return -1;
+        }
+        j++;
+        while (j < s.length()) {
+            char ch = s.charAt(j);
+            if (ch == '$') {
+                return j;
+            }
+            if (Character.isLetterOrDigit(ch) || ch == '_') {
+                j++;
+            } else {
+                return -1;
+            }
+        }
+        return -1;
+    }
+    // @AI-End PgDq2 20260721 Claude
     /**
      * 刷新缓冲区：批量执行缓冲区中的 SQL
      */

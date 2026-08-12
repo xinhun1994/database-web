@@ -400,7 +400,15 @@ public class ExportTaskExecutor {
     private String fmtVal(Object value, DatabaseType dbType) {
         if (value == null) return "NULL";
         if (value instanceof Number) return value.toString();
-        if (value instanceof Boolean) return ((Boolean) value) ? "1" : "0";
+        // @AI-Begin PgBs2 20260721 Claude
+        if (value instanceof Boolean) {
+            // PostgreSQL 的 boolean 列不接受 1/0 整型字面量，需输出 TRUE/FALSE
+            if (dbType == DatabaseType.POSTGRESQL) {
+                return ((Boolean) value) ? "TRUE" : "FALSE";
+            }
+            return ((Boolean) value) ? "1" : "0";
+        }
+        // @AI-End PgBs2 20260721 Claude
         SimpleDateFormat dtf = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
         SimpleDateFormat df  = new SimpleDateFormat("yyyy-MM-dd");
         String dateStr = null; String fmt = null;

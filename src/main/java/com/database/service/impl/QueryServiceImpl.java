@@ -137,7 +137,12 @@ public class QueryServiceImpl implements QueryService {
                 } catch (Exception ignored) {
                     // ignore
                 }
+            // @AI-Begin Qr1Mk 20260804 Claude
+            } else {
+                // 非通信异常：连接仍存活，标记为脏，复用前由 ConnectionManager 回滚清理遗留事务
+                connectionManager.markConnectionDirty(connectionId);
             }
+            // @AI-End Qr1Mk 20260804 Claude
             throw new RuntimeException("执行SQL失败: " + summarizeException(e));
         }
     }
@@ -245,7 +250,12 @@ public class QueryServiceImpl implements QueryService {
                 } catch (Exception ignored) {
                     // ignore
                 }
+            // @AI-Begin Ur2Mn 20260804 Claude
+            } else {
+                // 非通信异常：连接仍存活，标记为脏，复用前由 ConnectionManager 回滚清理遗留事务
+                connectionManager.markConnectionDirty(connectionId);
             }
+            // @AI-End Ur2Mn 20260804 Claude
             throw new RuntimeException("执行更新失败: " + summarizeException(e));
         }
     }
@@ -377,36 +387,63 @@ public class QueryServiceImpl implements QueryService {
         }
     }
     
-    private PageResult<Map<String, Object>> executeSelectQuery(Connection conn, String sql, 
+    // @AI-Begin Rb3Kz 20260804 Claude
+    /**
+     * 手动提交模式下 SQL 执行失败后回滚事务。
+     * PostgreSQL 事务失败后进入 aborted 状态，后续语句会被忽略（SQLState 25P02），
+     * 必须回滚才能继续；自动提交模式下由驱动自动回滚单条语句，无需应用介入。
+     */
+    private void rollbackIfManualCommit(Connection conn) {
+        if (conn == null) {
+            return;
+        }
+        try {
+            if (!conn.isClosed() && !conn.getAutoCommit()) {
+                conn.rollback();
+            }
+        } catch (SQLException re) {
+            log.warn("失败后回滚事务异常，忽略: {}", re.getMessage());
+        }
+    }
+    // @AI-End Rb3Kz 20260804 Claude
+
+    private PageResult<Map<String, Object>> executeSelectQuery(Connection conn, String sql,
             Integer current, Integer size) throws SQLException {
         DatabaseType dbType = getDatabaseType(conn);
         
         // 计算总数
         String countSql = "SELECT COUNT(*) as total FROM (" + sql + ") t";
         long total = 0;
+        // @AI-Begin Ex5Kr 20260804 Claude
         try (Statement stmt = connectionManager.createStatementWithTimeout(conn, dbType);
              ResultSet rs = stmt.executeQuery(countSql)) {
             if (rs.next()) {
                 total = rs.getLong("total");
             }
+        } catch (SQLException e) {
+            // count 失败：手动提交模式下回滚，避免 aborted 事务污染后续复用的缓存连接
+            rollbackIfManualCommit(conn);
+            throw e;
         }
+        // @AI-End Ex5Kr 20260804 Claude
         
         // 分页查询
         String pageSql = buildPageSql(sql, current, size, conn);
         List<Map<String, Object>> records = new ArrayList<>();
         List<String> columnNames = null;
         
+        // @AI-Begin Pg6Ls 20260804 Claude
         try (Statement stmt = connectionManager.createStatementWithTimeout(conn, dbType);
              ResultSet rs = stmt.executeQuery(pageSql)) {
             ResultSetMetaData metaData = rs.getMetaData();
             int columnCount = metaData.getColumnCount();
-            
+
             // 获取列名（即使结果为空也要获取）
             columnNames = new ArrayList<>();
             for (int i = 1; i <= columnCount; i++) {
                 columnNames.add(metaData.getColumnLabel(i));
             }
-            
+
             while (rs.next()) {
                 Map<String, Object> row = new LinkedHashMap<>();
                 for (int i = 1; i <= columnCount; i++) {
@@ -416,7 +453,12 @@ public class QueryServiceImpl implements QueryService {
                 }
                 records.add(row);
             }
+        } catch (SQLException e) {
+            // 分页查询失败：手动提交模式下回滚，避免 aborted 事务污染后续复用的缓存连接
+            rollbackIfManualCommit(conn);
+            throw e;
         }
+        // @AI-End Pg6Ls 20260804 Claude
         
         // 如果结果为空但有列信息，创建一个空行以保留列结构
         if (records.isEmpty() && columnNames != null && !columnNames.isEmpty()) {
@@ -441,9 +483,15 @@ public class QueryServiceImpl implements QueryService {
             return DatabaseType.MYSQL;
         } else if (driverName.contains("dm")) {
             return DatabaseType.DM;
-        } else if (driverName.contains("gaussdb") || driverName.contains("postgresql")) {
+        // @AI-Begin Pg6Gt 20260717 Claude
+        // GaussDB 驱动基于 PostgreSQL 派生，驱动名可能同时包含二者，故 gaussdb 判断前置以保留原行为；
+        // 纯 PostgreSQL 驱动名仅含 "postgresql"，单独识别为 POSTGRESQL，避免被误判为 GAUSSDB
+        } else if (driverName.contains("gaussdb")) {
             return DatabaseType.GAUSSDB;
+        } else if (driverName.contains("postgresql")) {
+            return DatabaseType.POSTGRESQL;
         }
+        // @AI-End Pg6Gt 20260717 Claude
         return DatabaseType.MYSQL; // 默认
     }
     
@@ -568,6 +616,7 @@ public class QueryServiceImpl implements QueryService {
     
     private int executeUpdate(Connection conn, String sql, DatabaseType dbType, boolean isPlSqlBlock) throws SQLException {
         // 使用带超时的Statement，避免长时间阻塞
+        // @AI-Begin Up7Qm 20260804 Claude
         try (Statement stmt = connectionManager.createStatementWithTimeout(conn, dbType)) {
             // 对于Oracle PL/SQL块，使用executeUpdate执行
             if (isPlSqlBlock && dbType == DatabaseType.ORACLE) {
@@ -581,7 +630,12 @@ public class QueryServiceImpl implements QueryService {
                 // 普通SQL语句
                 return stmt.executeUpdate(sql);
             }
+        } catch (SQLException e) {
+            // 写操作失败：手动提交模式下回滚，避免 aborted 事务污染后续复用的缓存连接
+            rollbackIfManualCommit(conn);
+            throw e;
         }
+        // @AI-End Up7Qm 20260804 Claude
     }
 
     private String summarizeException(Throwable e) {
@@ -743,6 +797,12 @@ public class QueryServiceImpl implements QueryService {
             // GaussDB 分页语法与 PostgreSQL 类似
             int offset = (current - 1) * size;
             return sql + " LIMIT " + size + " OFFSET " + offset;
+        // @AI-Begin Pg7Pq 20260717 Claude
+        } else if (dbProductName.contains("postgres")) {
+            // PostgreSQL 原生支持 LIMIT/OFFSET 分页
+            int offset = (current - 1) * size;
+            return sql + " LIMIT " + size + " OFFSET " + offset;
+        // @AI-End Pg7Pq 20260717 Claude
         } else if (dbProductName.contains("oracle")) {
             int start = (current - 1) * size + 1;
             int end = current * size;

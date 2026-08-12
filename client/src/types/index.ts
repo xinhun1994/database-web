@@ -1,7 +1,9 @@
 export interface ConnectionConfig {
   id?: number;
   name: string;
-  databaseType: 'oracle' | 'mysql' | 'dm' | 'gaussdb' | 'redis' | 'kafka';
+  // @AI-Begin PgFt1 20260721 Claude
+  databaseType: 'oracle' | 'mysql' | 'dm' | 'gaussdb' | 'postgresql' | 'redis' | 'kafka';
+  // @AI-End PgFt1 20260721 Claude
   host: string;
   port: number;
   database: string;
@@ -337,6 +339,18 @@ export interface SQLErrorFixRequest {
   errorMessage: string;
 }
 
+// @AI-Begin Vv2Wq 20260721 Claude
+/** 大模型多轮自动对话中每一轮的思考摘要 */
+export interface RoundThought {
+  /** 轮次（从1开始） */
+  round: number;
+  /** 本轮动作标签，如"初步分析"、"深入验证"、"最终结论" */
+  action?: string;
+  /** 本轮思考摘要 */
+  thought?: string;
+}
+// @AI-End Vv2Wq 20260721 Claude
+
 export interface SQLErrorFixResponse {
   errorAnalysis?: string;
   fixSuggestion?: string;
@@ -344,6 +358,12 @@ export interface SQLErrorFixResponse {
   fixSteps?: string[];
   relatedObjects?: string[];
   preventionAdvice?: string;
+  // @AI-Begin Ww5Tp 20260721 Claude
+  /** 多轮自动对话实际轮数 */
+  analysisRounds?: number;
+  /** 每轮思考摘要（大模型连续对话直至最终结论的思考链路） */
+  thoughtProcess?: RoundThought[];
+  // @AI-End Ww5Tp 20260721 Claude
 }
 
 // AI Chat 相关类型定义

@@ -33,7 +33,9 @@ const ConnectionManager: React.FC = () => {
   const [modalVisible, setModalVisible] = useState(false);
   const [editingId, setEditingId] = useState<number | undefined>();
   const [form] = Form.useForm();
-  const [databaseType, setDatabaseType] = useState<'oracle' | 'mysql' | 'dm' | 'gaussdb' | 'redis' | 'kafka' | undefined>();
+  // @AI-Begin PgFc1 20260721 Claude
+  const [databaseType, setDatabaseType] = useState<'oracle' | 'mysql' | 'dm' | 'gaussdb' | 'postgresql' | 'redis' | 'kafka' | undefined>();
+  // @AI-End PgFc1 20260721 Claude
   const [redisClusterMode, setRedisClusterMode] = useState<boolean>(false);
   // @AI-Begin K8jR2 20260706 Claude
   const [testLoading, setTestLoading] = useState(false);
@@ -204,7 +206,9 @@ const ConnectionManager: React.FC = () => {
     setModalVisible(true);
   };
 
-  const handleDatabaseTypeChange = (value: 'oracle' | 'mysql' | 'dm' | 'gaussdb' | 'redis' | 'kafka') => {
+  // @AI-Begin PgFc2 20260721 Claude
+  const handleDatabaseTypeChange = (value: 'oracle' | 'mysql' | 'dm' | 'gaussdb' | 'postgresql' | 'redis' | 'kafka') => {
+  // @AI-End PgFc2 20260721 Claude
     setDatabaseType(value);
     setRedisClusterMode(false);
     // 切换数据库类型时，重置相关字段
@@ -299,6 +303,9 @@ const ConnectionManager: React.FC = () => {
           mysql: 'MySQL',
           dm: '达梦 (DM)',
           gaussdb: 'GaussDB（华为高斯）',
+          // @AI-Begin PgFc3 20260721 Claude
+          postgresql: 'PostgreSQL',
+          // @AI-End PgFc3 20260721 Claude
           redis: 'Redis',
           kafka: 'Kafka',
         };
@@ -521,6 +528,9 @@ const ConnectionManager: React.FC = () => {
           mysql: 'MySQL',
           dm: '达梦 (DM)',
           gaussdb: 'GaussDB（华为高斯）',
+          // @AI-Begin PgFc4 20260721 Claude
+          postgresql: 'PostgreSQL',
+          // @AI-End PgFc4 20260721 Claude
           redis: 'Redis',
           kafka: 'Kafka',
         };
@@ -1135,6 +1145,9 @@ const ConnectionManager: React.FC = () => {
               <Select.Option value="mysql">MySQL</Select.Option>
               <Select.Option value="dm">达梦 (DM)</Select.Option>
                 <Select.Option value="gaussdb">GaussDB (华为高斯)</Select.Option>
+                {/* @AI-Begin PgFc5 20260721 Claude */}
+                <Select.Option value="postgresql">PostgreSQL</Select.Option>
+                {/* @AI-End PgFc5 20260721 Claude */}
               <Select.Option value="redis">Redis</Select.Option>
               <Select.Option value="kafka">Kafka</Select.Option>
             </Select>
@@ -1201,6 +1214,9 @@ const ConnectionManager: React.FC = () => {
                 databaseType === 'mysql' ? '3306' :
                 databaseType === 'dm' ? '5236' :
                 databaseType === 'gaussdb' ? '8000' :
+                // @AI-Begin PgFc6 20260721 Claude
+                databaseType === 'postgresql' ? '5432' :
+                // @AI-End PgFc6 20260721 Claude
                 databaseType === 'redis' ? '6379' :
                 databaseType === 'kafka' ? '9092' : '请输入端口'
               }
@@ -1219,7 +1235,11 @@ const ConnectionManager: React.FC = () => {
                     databaseType === 'oracle' ? '例如: ORCL 或 XEPDB1' :
                     databaseType === 'mysql' ? '例如: testdb' :
                     databaseType === 'dm' ? '例如: SYSDBA' :
-                    databaseType === 'gaussdb' ? '例如: zhushuju' : ''
+                    databaseType === 'gaussdb' ? '例如: zhushuju' :
+                    // @AI-Begin PgFc7 20260721 Claude
+                    databaseType === 'postgresql' ? '例如: mydb' :
+                    // @AI-End PgFc7 20260721 Claude
+                    ''
                   }
                 />
               </Form.Item>
@@ -1319,14 +1339,16 @@ const ConnectionManager: React.FC = () => {
               )}
             </>
           )}
-          {(databaseType === 'oracle' || databaseType === 'gaussdb') && (
+          {/* @AI-Begin PgFc8 20260721 Claude */}
+          {(databaseType === 'oracle' || databaseType === 'gaussdb' || databaseType === 'postgresql') && (
             <Form.Item
               name="schema"
-              label={databaseType === 'gaussdb' ? 'Schema（将写入 currentSchema，可选）' : 'Schema（可选）'}
+              label={(databaseType === 'gaussdb' || databaseType === 'postgresql') ? 'Schema（将写入 currentSchema，可选）' : 'Schema（可选）'}
             >
-              <Input placeholder={databaseType === 'gaussdb' ? '例如: fdmp_sc' : '例如: SCOTT'} />
+              <Input placeholder={databaseType === 'gaussdb' ? '例如: fdmp_sc' : databaseType === 'postgresql' ? '例如: public' : '例如: SCOTT'} />
             </Form.Item>
           )}
+          {/* @AI-End PgFc8 20260721 Claude */}
           {databaseType !== 'redis' && databaseType !== 'kafka' && (
             <Form.Item
               name="autoCommit"

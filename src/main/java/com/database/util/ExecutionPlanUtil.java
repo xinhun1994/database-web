@@ -29,6 +29,11 @@ public class ExecutionPlanUtil {
                     return getOracleExecutionPlan(conn, sql);
                 case DM:
                     return getDMExecutionPlan(conn, sql);
+                // @AI-Begin PgEp2 20260721 Claude
+                case GAUSSDB:
+                case POSTGRESQL:
+                    return getPostgresExecutionPlan(conn, sql);
+                // @AI-End PgEp2 20260721 Claude
                 default:
                     return "不支持的数据库类型: " + dbType.getCode();
             }
@@ -141,7 +146,28 @@ public class ExecutionPlanUtil {
         
         return plan.toString();
     }
-    
+
+    // @AI-Begin PgEp1 20260721 Claude
+    /**
+     * 获取 PostgreSQL/GaussDB 执行计划。
+     * EXPLAIN <sql> 返回单列 "QUERY PLAN"，每行一条计划文本，逐行拼接为纯文本计划。
+     */
+    private String getPostgresExecutionPlan(Connection conn, String sql) throws Exception {
+        StringBuilder plan = new StringBuilder();
+        String explainSql = "EXPLAIN " + sql;
+        try (Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery(explainSql)) {
+            while (rs.next()) {
+                String line = rs.getString(1);
+                if (line != null) {
+                    plan.append(line).append("\n");
+                }
+            }
+        }
+        return plan.toString();
+    }
+    // @AI-End PgEp1 20260721 Claude
+
     /**
      * 重复字符串（兼容Java 8）
      */

@@ -68,10 +68,27 @@ public class ConnectionManager {
         boolean isMarkedForRemoval() {
             return markedForRemoval;
         }
-        
+
         void markForRemoval() {
             this.markedForRemoval = true;
         }
+        // @AI-Begin Cw4Yp 20260804 Claude
+        // 上次 SQL 执行失败后事务可能处于 aborted 状态（如 PostgreSQL 25P02），
+        // 复用前需 rollback 清理，避免污染后续查询
+        private volatile boolean dirtyAfterError = false;
+
+        void markDirtyAfterError() {
+            this.dirtyAfterError = true;
+        }
+
+        boolean isDirtyAfterError() {
+            return this.dirtyAfterError;
+        }
+
+        void clearDirtyAfterError() {
+            this.dirtyAfterError = false;
+        }
+        // @AI-End Cw4Yp 20260804 Claude
     }
     
     private final Map<Long, ConnectionWrapper> connectionCache = new ConcurrentHashMap<>();
@@ -315,6 +332,21 @@ public class ConnectionManager {
                         }
                     }
                 }
+                // @AI-Begin Gt7Rn 20260804 Claude
+                else {
+                    // 连接有效且复用：若上次执行失败遗留了 aborted 事务，先回滚清理，
+                    // 避免下一条 SQL 因事务未清理而失败（如 PostgreSQL SQLState 25P02）
+                    if (wrapper.isDirtyAfterError()) {
+                        try {
+                            conn.rollback();
+                            log.debug("复用前回滚上次失败遗留的脏事务: connectionId={}", connectionId);
+                        } catch (SQLException re) {
+                            log.warn("复用前回滚脏事务失败: connectionId={}, err={}", connectionId, re.getMessage());
+                        }
+                        wrapper.clearDirtyAfterError();
+                    }
+                }
+                // @AI-End Gt7Rn 20260804 Claude
             }
         } catch (SQLException e) {
             log.warn("验证连接失败，重新创建连接: connectionId={}, error={}", connectionId, e.getMessage());
@@ -342,7 +374,20 @@ public class ConnectionManager {
         
         return conn;
     }
-    
+
+    // @AI-Begin Mk5Dq 20260804 Claude
+    /**
+     * 标记指定连接为脏：上次 SQL 执行失败，事务可能处于 aborted 状态。
+     * 下次从缓存复用该连接时会先 rollback 清理，防止后续查询因事务未清理而失败（如 PostgreSQL 25P02）。
+     */
+    public void markConnectionDirty(Long connectionId) {
+        ConnectionWrapper wrapper = connectionCache.get(connectionId);
+        if (wrapper != null) {
+            wrapper.markDirtyAfterError();
+        }
+    }
+    // @AI-End Mk5Dq 20260804 Claude
+
     public void closeConnection(Long connectionId) {
         ConnectionWrapper wrapper = connectionCache.remove(connectionId);
         if (wrapper != null) {
@@ -750,6 +795,10 @@ public class ConnectionManager {
                 return "SELECT 1";
             case GAUSSDB:
                 return "SELECT 1";
+            // @AI-Begin Pg5Ts 20260717 Claude
+            case POSTGRESQL:
+                return "SELECT 1";
+            // @AI-End Pg5Ts 20260717 Claude
             default:
                 return "SELECT 1";
         }
@@ -925,6 +974,32 @@ public class ConnectionManager {
                     gaussUrl.append("?currentSchema=").append(encodedSchema);
                 }
                 return gaussUrl.toString();
+            // @AI-Begin Pg4Url 20260717 Claude
+            case POSTGRESQL:
+                // PostgreSQL: jdbc:postgresql://host:port/database?currentSchema=schema
+                // schema 可选，默认 public；currentSchema 控制会话搜索路径
+                if (dto.getHost() == null || dto.getHost().trim().isEmpty()) {
+                    throw new IllegalArgumentException("PostgreSQL数据库连接需要指定主机地址");
+                }
+                if (dto.getPort() == null) {
+                    throw new IllegalArgumentException("PostgreSQL数据库连接需要指定端口");
+                }
+                if (dto.getDatabase() == null || dto.getDatabase().trim().isEmpty()) {
+                    throw new IllegalArgumentException("PostgreSQL数据库连接需要指定数据库名");
+                }
+                StringBuilder pgUrl = new StringBuilder();
+                pgUrl.append("jdbc:postgresql://")
+                        .append(dto.getHost().trim())
+                        .append(":")
+                        .append(dto.getPort())
+                        .append("/")
+                        .append(dto.getDatabase().trim());
+                if (dto.getSchema() != null && !dto.getSchema().trim().isEmpty()) {
+                    String encodedSchema = URLEncoder.encode(dto.getSchema().trim(), StandardCharsets.UTF_8);
+                    pgUrl.append("?currentSchema=").append(encodedSchema);
+                }
+                return pgUrl.toString();
+            // @AI-End Pg4Url 20260717 Claude
             default:
                 throw new IllegalArgumentException("Unsupported database type: " + dbType);
         }

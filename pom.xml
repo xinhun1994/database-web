@@ -114,6 +114,15 @@
             <version>5.0.0-SNAPSHOT</version>
         </dependency>
 
+        <!-- @AI-Begin Pg3Pd 20260717 Claude -->
+        <!-- PostgreSQL JDBC 驱动 -->
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <version>42.7.3</version>
+        </dependency>
+        <!-- @AI-End Pg3Pd 20260717 Claude -->
+
         <!-- Redis -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

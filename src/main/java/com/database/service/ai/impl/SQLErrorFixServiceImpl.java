@@ -27,6 +27,11 @@ public class SQLErrorFixServiceImpl implements SQLErrorFixService {
     private final SchemaService schemaService;
     private final ConnectionConfigRepository connectionConfigRepository;
 
+    // @AI-Begin Mx7Rn 20260721 Claude
+    /** 多轮自动对话最大轮数，防止无限循环 */
+    private static final int MAX_ROUNDS = 8;
+    // @AI-End Mx7Rn 20260721 Claude
+
     @Override
     public SQLErrorFixResponse analyzeAndFix(SQLErrorFixRequest request) {
         String sql = request.getSql();
@@ -50,35 +55,10 @@ public class SQLErrorFixServiceImpl implements SQLErrorFixService {
             throw AiServiceException.badRequest("Redis数据库不支持SQL错误分析");
         }
 
-        SQLErrorFixResponse response = new SQLErrorFixResponse();
-
-        // 1. 基于规则的快速分析
-        Map<String, String> quickFix = analyzeByRules(sql, errorMessage, dbType);
-        if (quickFix != null) {
-            response.setErrorAnalysis(quickFix.get("analysis"));
-            response.setFixSuggestion(quickFix.get("suggestion"));
-            response.setFixSteps(parseFixSteps(quickFix.get("steps")));
-            response.setFixedSql(quickFix.get("fixedSql"));
-            response.setPreventionAdvice(quickFix.get("prevention"));
-            return response;
-        }
-
-        // 2. AI深度分析
-        try {
-            return analyzeByAI(sql, errorMessage, request.getConnectionId(), dbType);
-        } catch (Exception e) {
-            log.error("AI分析SQL错误失败", e);
-            // AI分析失败时返回通用响应
-            response.setErrorAnalysis("无法通过AI自动分析该错误，建议手动检查SQL语句语法。");
-            response.setFixSuggestion("请仔细检查SQL语法，确保表名、列名、关键字等正确。");
-            response.setFixSteps(Arrays.asList(
-                    "1. 检查表名和列名是否存在",
-                    "2. 检查SQL语法是否正确",
-                    "3. 确认数据库类型是否匹配",
-                    "4. 查看错误信息的具体位置"
-            ));
-            return response;
-        }
+        // @AI-Begin Aa9Kp 20260721 Claude
+        // 始终调用大模型进行多轮自动对话分析；规则匹配结论作为线索注入第一轮prompt
+        return analyzeByAIMultiTurn(sql, errorMessage, request.getConnectionId(), dbType);
+        // @AI-End Aa9Kp 20260721 Claude
     }
 
     /**
@@ -189,112 +169,240 @@ public class SQLErrorFixServiceImpl implements SQLErrorFixService {
             return result;
         }
 
-        return null; // 未匹配到规则，返回null进行AI分析
+        return null; // 未匹配到规则，返回null
     }
 
+    // @AI-Begin Bb3Lm 20260721 Claude
     /**
-     * AI深度分析
+     * 大模型多轮自动对话分析：连续对话直到 needContinue=false 或达到最大轮数，
+     * 返回最终结论与完整思考链路。规则匹配结论作为线索注入第一轮。
      */
-    private SQLErrorFixResponse analyzeByAI(String sql, String errorMessage, Long connectionId, DatabaseType dbType) {
+    private SQLErrorFixResponse analyzeByAIMultiTurn(String sql, String errorMessage, Long connectionId, DatabaseType dbType) {
         LLMProvider provider = llmProviderResolver.getAvailableProvider();
         if (provider == null || !provider.isAvailable()) {
             throw AiServiceException.providerUnavailable("AI服务当前不可用，请检查配置");
         }
 
+        String ruleHint = buildRuleHint(sql, errorMessage, dbType);
+        String schemaPrompt = safeGetSchemaPrompt(connectionId);
+
+        List<Message> messages = new ArrayList<>();
+        messages.add(new Message("system",
+                "你是一个专业的数据库工程师，擅长分析SQL错误原因并提供精确的修复方案。你可以通过多轮思考逐步深入分析，直到给出最终修复结论。"));
+        messages.add(new Message("user", buildFirstUserPrompt(sql, errorMessage, dbType, schemaPrompt, ruleHint)));
+
+        List<RoundThought> thoughtProcess = new ArrayList<>();
+        Map<String, Object> lastParsed = null;
+        String lastRawContent = null;
+
+        try {
+            for (int round = 1; round <= MAX_ROUNDS; round++) {
+                LLMRequest llmRequest = new LLMRequest();
+                llmRequest.setMessages(messages);
+                LLMResponse llmResponse = provider.chat(llmRequest);
+                String content = llmResponse.getContent();
+                lastRawContent = content;
+
+                Map<String, Object> parsed = parseJsonToMap(content);
+                if (parsed != null) {
+                    lastParsed = parsed;
+                }
+                thoughtProcess.add(new RoundThought(round, resolveAction(round, parsed), extractThought(parsed)));
+
+                boolean needContinue = parsed != null && Boolean.TRUE.equals(parsed.get("needContinue"));
+                if (!needContinue || round == MAX_ROUNDS) {
+                    break;
+                }
+                // 追加本轮回复与继续指令，进入下一轮对话
+                messages.add(new Message("assistant", content));
+                messages.add(new Message("user",
+                        "请基于上述分析继续深入验证。若已得出最终修复结论，请将 needContinue 设为 false 并给出最终的 errorAnalysis、fixedSql、fixSuggestion 等；若仍需进一步分析，请将 needContinue 设为 true。"));
+            }
+            return buildResponseFromParsed(lastParsed, thoughtProcess, lastRawContent);
+        } catch (Exception e) {
+            log.error("AI多轮分析SQL错误失败，返回最佳兜底结果", e);
+            if (lastParsed != null || lastRawContent != null) {
+                return buildResponseFromParsed(lastParsed, thoughtProcess, lastRawContent);
+            }
+            return buildFallbackResponse(thoughtProcess);
+        }
+    }
+    // @AI-End Bb3Lm 20260721 Claude
+
+    // @AI-Begin Cc7Nq 20260721 Claude
+    /**
+     * 构建第一轮 user prompt，包含错误信息、Schema与规则线索
+     */
+    private String buildFirstUserPrompt(String sql, String errorMessage, DatabaseType dbType,
+                                        String schemaPrompt, String ruleHint) {
         StringBuilder prompt = new StringBuilder();
         prompt.append("你是一个专业的数据库工程师，擅长分析和修复SQL错误。请分析以下SQL错误并提供修复方案。\n\n");
         prompt.append("数据库类型: ").append(dbType.getCode()).append("\n\n");
         prompt.append("出错的SQL语句:\n").append(sql).append("\n\n");
         prompt.append("错误信息:\n").append(errorMessage).append("\n\n");
-
-        // 获取Schema信息（如果有）
-        try {
-            String schemaPrompt = schemaService.getSchemaPrompt(connectionId);
-            if (schemaPrompt != null && !schemaPrompt.isEmpty()) {
-                prompt.append("数据库Schema信息:\n").append(schemaPrompt).append("\n\n");
-            }
-        } catch (Exception e) {
-            log.debug("获取Schema信息失败，跳过: " + e.getMessage());
+        if (schemaPrompt != null && !schemaPrompt.isEmpty()) {
+            prompt.append("数据库Schema信息:\n").append(schemaPrompt).append("\n\n");
         }
-
-        prompt.append("请提供以下格式的修复方案（JSON格式）:\n");
+        if (ruleHint != null && !ruleHint.isEmpty()) {
+            prompt.append(ruleHint).append("\n");
+        }
+        prompt.append("请通过多轮思考逐步深入分析。每轮返回如下JSON：\n");
         prompt.append("{\n");
+        prompt.append("  \"thought\": \"本轮思考摘要\",\n");
+        prompt.append("  \"action\": \"本轮动作标签（如初步分析/深入验证/最终结论）\",\n");
+        prompt.append("  \"needContinue\": true或false（true表示需继续深入，false表示已得出最终结论）,\n");
         prompt.append("  \"errorAnalysis\": \"错误原因分析\",\n");
         prompt.append("  \"fixSuggestion\": \"修复建议\",\n");
-        prompt.append("  \"fixedSql\": \"修复后的SQL语句（如果可以直接修复）\",\n");
-        prompt.append("  \"fixSteps\": [\"步骤1\", \"步骤2\", \"步骤3\"],\n");
+        prompt.append("  \"fixedSql\": \"修复后的SQL语句（无法修复则为空字符串）\",\n");
+        prompt.append("  \"fixSteps\": [\"步骤1\", \"步骤2\"],\n");
         prompt.append("  \"relatedObjects\": [\"相关表或列\"],\n");
         prompt.append("  \"preventionAdvice\": \"预防建议\"\n");
         prompt.append("}\n\n");
-        prompt.append("请只返回JSON对象，不要包含其他文本。如果无法提供修复后的SQL，将fixedSql设为空字符串。");
-
-        LLMRequest llmRequest = new LLMRequest();
-        llmRequest.setMessages(Arrays.asList(
-                new Message("system", "你是一个专业的数据库工程师，擅长分析SQL错误原因并提供精确的修复方案。"),
-                new Message("user", prompt.toString())
-        ));
-
-        LLMResponse llmResponse = provider.chat(llmRequest);
-        String content = llmResponse.getContent();
-
-        return parseAIResponse(content);
+        prompt.append("请只返回JSON对象，不要包含其他文本。若当前轮已能给出最终修复结论，将 needContinue 设为 false；若还需进一步分析验证，设为 true。");
+        return prompt.toString();
     }
+    // @AI-End Cc7Nq 20260721 Claude
 
+    // @AI-Begin Dd2Rp 20260721 Claude
     /**
-     * 解析AI返回的响应
+     * 基于规则匹配构建线索文本（仅供参考注入prompt）
      */
-    private SQLErrorFixResponse parseAIResponse(String content) {
-        SQLErrorFixResponse response = new SQLErrorFixResponse();
-
-        try {
-            String jsonContent = content.trim();
-            if (jsonContent.startsWith("```json")) {
-                jsonContent = jsonContent.substring(7);
-            }
-            if (jsonContent.startsWith("```")) {
-                jsonContent = jsonContent.substring(3);
-            }
-            if (jsonContent.endsWith("```")) {
-                jsonContent = jsonContent.substring(0, jsonContent.length() - 3);
-            }
-            jsonContent = jsonContent.trim();
-
-            com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
-            Map<String, Object> parsed = mapper.readValue(jsonContent, Map.class);
-
-            response.setErrorAnalysis((String) parsed.get("errorAnalysis"));
-            response.setFixSuggestion((String) parsed.get("fixSuggestion"));
-            response.setFixedSql((String) parsed.get("fixedSql"));
-            response.setPreventionAdvice((String) parsed.get("preventionAdvice"));
-
-            if (parsed.get("fixSteps") instanceof List) {
-                @SuppressWarnings("unchecked")
-                List<String> steps = (List<String>) parsed.get("fixSteps");
-                response.setFixSteps(steps);
-            }
-
-            if (parsed.get("relatedObjects") instanceof List) {
-                @SuppressWarnings("unchecked")
-                List<String> objects = (List<String>) parsed.get("relatedObjects");
-                response.setRelatedObjects(objects);
-            }
-        } catch (Exception e) {
-            log.warn("解析AI响应失败: " + e.getMessage() + "\n原始内容: " + content);
-            // 解析失败，返回原始内容作为分析
-            response.setErrorAnalysis("AI分析结果解析失败，以下是AI原始回复：\n" + content);
-            response.setFixSuggestion("请根据上述分析手动修复SQL。");
+    private String buildRuleHint(String sql, String errorMessage, DatabaseType dbType) {
+        Map<String, String> rule = analyzeByRules(sql, errorMessage, dbType);
+        if (rule == null) {
+            return null;
         }
+        StringBuilder hint = new StringBuilder();
+        hint.append("系统初步规则匹配线索（仅供参考，请独立验证并完善）：\n");
+        hint.append("- 初步分析：").append(rule.get("analysis")).append("\n");
+        hint.append("- 初步建议：").append(rule.get("suggestion")).append("\n");
+        return hint.toString();
+    }
+    // @AI-End Dd2Rp 20260721 Claude
 
+    // @AI-Begin Ee5Sk 20260721 Claude
+    /**
+     * 安全获取Schema prompt，失败时返回null
+     */
+    private String safeGetSchemaPrompt(Long connectionId) {
+        try {
+            return schemaService.getSchemaPrompt(connectionId);
+        } catch (Exception e) {
+            log.debug("获取Schema信息失败，跳过: " + e.getMessage());
+            return null;
+        }
+    }
+    // @AI-End Ee5Sk 20260721 Claude
+
+    // @AI-Begin Ff8Tl 20260721 Claude
+    /**
+     * 将大模型返回内容解析为Map，解析失败返回null
+     */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> parseJsonToMap(String content) {
+        if (content == null) {
+            return null;
+        }
+        try {
+            String json = content.trim();
+            if (json.startsWith("```json")) {
+                json = json.substring(7);
+            } else if (json.startsWith("```")) {
+                json = json.substring(3);
+            }
+            if (json.endsWith("```")) {
+                json = json.substring(0, json.length() - 3);
+            }
+            json = json.trim();
+            com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+            return mapper.readValue(json, Map.class);
+        } catch (Exception e) {
+            log.warn("解析AI响应JSON失败: " + e.getMessage());
+            return null;
+        }
+    }
+    // @AI-End Ff8Tl 20260721 Claude
+
+    // @AI-Begin Gg4Um 20260721 Claude
+    /**
+     * 解析本轮动作标签，缺失时按轮次给默认值
+     */
+    private String resolveAction(int round, Map<String, Object> parsed) {
+        if (parsed != null && parsed.get("action") instanceof String) {
+            return (String) parsed.get("action");
+        }
+        if (round == 1) {
+            return "初步分析";
+        }
+        if (round == MAX_ROUNDS) {
+            return "最终结论";
+        }
+        return "深入验证";
+    }
+    // @AI-End Gg4Um 20260721 Claude
+
+    // @AI-Begin Hh6Vn 20260721 Claude
+    /**
+     * 提取本轮思考摘要
+     */
+    private String extractThought(Map<String, Object> parsed) {
+        if (parsed != null && parsed.get("thought") instanceof String) {
+            return (String) parsed.get("thought");
+        }
+        return "";
+    }
+    // @AI-End Hh6Vn 20260721 Claude
+
+    // @AI-Begin Jj1Wk 20260721 Claude
+    /**
+     * 由最后一轮解析结果构建响应，并填充思考链路与轮数
+     */
+    @SuppressWarnings("unchecked")
+    private SQLErrorFixResponse buildResponseFromParsed(Map<String, Object> parsed,
+                                                        List<RoundThought> thoughtProcess,
+                                                        String rawContent) {
+        SQLErrorFixResponse response = new SQLErrorFixResponse();
+        response.setAnalysisRounds(thoughtProcess.size());
+        response.setThoughtProcess(thoughtProcess);
+
+        if (parsed == null) {
+            response.setErrorAnalysis("AI分析结果解析失败，以下是AI原始回复：\n" + rawContent);
+            response.setFixSuggestion("请根据上述分析手动修复SQL。");
+            return response;
+        }
+        response.setErrorAnalysis((String) parsed.get("errorAnalysis"));
+        response.setFixSuggestion((String) parsed.get("fixSuggestion"));
+        response.setFixedSql((String) parsed.get("fixedSql"));
+        response.setPreventionAdvice((String) parsed.get("preventionAdvice"));
+        if (parsed.get("fixSteps") instanceof List) {
+            List<String> steps = (List<String>) parsed.get("fixSteps");
+            response.setFixSteps(steps);
+        }
+        if (parsed.get("relatedObjects") instanceof List) {
+            List<String> objects = (List<String>) parsed.get("relatedObjects");
+            response.setRelatedObjects(objects);
+        }
         return response;
     }
+    // @AI-End Jj1Wk 20260721 Claude
 
+    // @AI-Begin Kk3Xm 20260721 Claude
     /**
-     * 解析修复步骤
+     * 第一轮即失败时的通用兜底响应
      */
-    private List<String> parseFixSteps(String steps) {
-        if (steps == null || steps.isEmpty()) {
-            return Collections.emptyList();
-        }
-        return Arrays.asList(steps.split("\\|"));
+    private SQLErrorFixResponse buildFallbackResponse(List<RoundThought> thoughtProcess) {
+        SQLErrorFixResponse response = new SQLErrorFixResponse();
+        response.setAnalysisRounds(thoughtProcess.size());
+        response.setThoughtProcess(thoughtProcess);
+        response.setErrorAnalysis("无法通过AI自动分析该错误，建议手动检查SQL语句语法。");
+        response.setFixSuggestion("请仔细检查SQL语法，确保表名、列名、关键字等正确。");
+        response.setFixSteps(Arrays.asList(
+                "1. 检查表名和列名是否存在",
+                "2. 检查SQL语法是否正确",
+                "3. 确认数据库类型是否匹配",
+                "4. 查看错误信息的具体位置"
+        ));
+        return response;
     }
+    // @AI-End Kk3Xm 20260721 Claude
 }

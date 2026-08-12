@@ -42,5 +42,22 @@ class ConnectionEnumsTest {
     void writeProtectionRejectsIllegal() {
         assertThrows(IllegalArgumentException.class, () -> WriteProtection.fromName("LOCKED"));
     }
+
+    // @AI-Begin Pg1Ty 20260717 Claude
+    /**
+     * PostgreSQL 数据库类型取值校验：fromCode 应正确解析，且驱动类为 PostgreSQL 官方驱动。
+     */
+    @Test
+    void databaseTypeParsesPostgreSql() {
+        assertEquals(DatabaseType.POSTGRESQL, DatabaseType.fromCode("postgresql"));
+        assertEquals("postgresql", DatabaseType.POSTGRESQL.getCode());
+        assertEquals("org.postgresql.Driver", DatabaseType.POSTGRESQL.getDriverClass());
+    }
+
+    @Test
+    void databaseTypeRejectsUnknownCode() {
+        assertThrows(IllegalArgumentException.class, () -> DatabaseType.fromCode("postgres"));
+    }
+    // @AI-End Pg1Ty 20260717 Claude
 }
 // @AI-End En4Tt 20260625 Claude

@@ -383,6 +383,12 @@ public class StatisticsQueryServiceImpl implements StatisticsQueryService {
         } else if (dbProductName.contains("gauss")) {
             int offset = (current - 1) * size;
             return sql + " LIMIT " + size + " OFFSET " + offset;
+        // @AI-Begin Pg8Sp 20260717 Claude
+        } else if (dbProductName.contains("postgres")) {
+            // PostgreSQL 原生支持 LIMIT/OFFSET 分页
+            int offset = (current - 1) * size;
+            return sql + " LIMIT " + size + " OFFSET " + offset;
+        // @AI-End Pg8Sp 20260717 Claude
         } else if (dbProductName.contains("oracle")) {
             int start = (current - 1) * size + 1;
             int end = current * size;

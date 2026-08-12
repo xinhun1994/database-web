@@ -5,6 +5,9 @@ public enum DatabaseType {
     MYSQL("mysql", "com.mysql.cj.jdbc.Driver"),
     DM("dm", "dm.jdbc.driver.DmDriver"),
     GAUSSDB("gaussdb", "com.huawei.gaussdb.jdbc.Driver"),
+    // @AI-Begin Pg2Dm 20260717 Claude
+    POSTGRESQL("postgresql", "org.postgresql.Driver"),
+    // @AI-End Pg2Dm 20260717 Claude
     REDIS("redis", null),
     KAFKA("kafka", null);
 

@@ -115,7 +115,9 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                         table.put("remarks", commentsMap.get(tableName));
                     }
                 }
-            } else if (dbType == DatabaseType.GAUSSDB) {
+            // @AI-Begin DbO02 20260717 Claude
+            } else if (dbType == DatabaseType.GAUSSDB || dbType == DatabaseType.POSTGRESQL) {
+            // @AI-End DbO02 20260717 Claude
                 // GaussDB：优先从 pg_catalog 获取表备注（更可靠）
                 // 备注存储在 pg_description(objsubid=0)
                 String schemaToUse = schemaPattern;
@@ -416,7 +418,9 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                 if (tableName != null) {
                     sql += " AND EVENT_OBJECT_TABLE = ?";
                 }
-            } else if (dbType == DatabaseType.GAUSSDB) {
+            // @AI-Begin DbO03 20260717 Claude
+            } else if (dbType == DatabaseType.GAUSSDB || dbType == DatabaseType.POSTGRESQL) {
+            // @AI-End DbO03 20260717 Claude
                 // GaussDB：information_schema.triggers
                 sql = "SELECT TRIGGER_NAME, EVENT_MANIPULATION, EVENT_OBJECT_TABLE, ACTION_TIMING " +
                       "FROM INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_SCHEMA = ?";
@@ -492,7 +496,9 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
             } else if (dbType == DatabaseType.DM) {
                 sql = "SELECT SEQUENCE_NAME, MIN_VALUE, MAX_VALUE, INCREMENT_BY, CYCLE_FLAG, ORDER_FLAG, CACHE_SIZE, LAST_NUMBER " +
                       "FROM DBA_SEQUENCES WHERE SEQUENCE_OWNER = ? ORDER BY SEQUENCE_NAME";
-            } else if (dbType == DatabaseType.GAUSSDB) {
+            // @AI-Begin DbO04 20260717 Claude
+            } else if (dbType == DatabaseType.GAUSSDB || dbType == DatabaseType.POSTGRESQL) {
+            // @AI-End DbO04 20260717 Claude
                 sql = "SELECT sequence_name, min_value, max_value, increment, cycle, cache_size, last_value " +
                       "FROM information_schema.sequences WHERE sequence_schema = ? ORDER BY sequence_name";
             } else {
@@ -504,7 +510,9 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         Map<String, Object> sequence = new HashMap<>();
-                        if (dbType == DatabaseType.GAUSSDB) {
+                        // @AI-Begin DbO05 20260717 Claude
+                        if (dbType == DatabaseType.GAUSSDB || dbType == DatabaseType.POSTGRESQL) {
+                        // @AI-End DbO05 20260717 Claude
                             sequence.put("sequenceName", rs.getString("sequence_name"));
                             sequence.put("minValue", rs.getBigDecimal("min_value"));
                             sequence.put("maxValue", rs.getBigDecimal("max_value"));
@@ -691,7 +699,9 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                         column.put("remarks", commentsMap.get(columnName));
                     }
                 }
-            } else if (dbType == DatabaseType.GAUSSDB) {
+            // @AI-Begin P1aRw 20260721 Claude
+            } else if (dbType == DatabaseType.GAUSSDB || dbType == DatabaseType.POSTGRESQL) {
+            // @AI-End P1aRw 20260721 Claude
                 // GaussDB：从 pg_catalog 获取字段备注
                 String schemaToUse = schemaPattern;
                 if (schemaToUse == null || schemaToUse.trim().isEmpty()) {
@@ -834,7 +844,9 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                 if (dbType == DatabaseType.ORACLE) {
                     sql = "SELECT CONSTRAINT_NAME, SEARCH_CONDITION FROM ALL_CONSTRAINTS " +
                           "WHERE OWNER = ? AND TABLE_NAME = ? AND CONSTRAINT_TYPE = 'C'";
-                } else if (dbType == DatabaseType.MYSQL) {
+                // @AI-Begin P2cCk 20260721 Claude
+                } else if (dbType == DatabaseType.MYSQL || dbType == DatabaseType.POSTGRESQL) {
+                // @AI-End P2cCk 20260721 Claude
                     sql = "SELECT cc.CONSTRAINT_NAME, cc.CHECK_CLAUSE " +
                           "FROM INFORMATION_SCHEMA.CHECK_CONSTRAINTS cc " +
                           "INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc " +
@@ -850,8 +862,10 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                 
                 if (sql != null) {
                     try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                        ps.setString(1, dbType == DatabaseType.MYSQL ? schemaPattern : actualSchemaPattern);
-                        ps.setString(2, dbType == DatabaseType.MYSQL ? tableName : actualTableName);
+                        // @AI-Begin P2cBd 20260721 Claude
+                        ps.setString(1, (dbType == DatabaseType.MYSQL || dbType == DatabaseType.POSTGRESQL) ? schemaPattern : actualSchemaPattern);
+                        ps.setString(2, (dbType == DatabaseType.MYSQL || dbType == DatabaseType.POSTGRESQL) ? tableName : actualTableName);
+                        // @AI-End P2cBd 20260721 Claude
                         try (ResultSet rs = ps.executeQuery()) {
                             while (rs.next()) {
                                 Map<String, Object> constraint = new HashMap<>();
@@ -874,7 +888,9 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                 if (dbType == DatabaseType.ORACLE) {
                     sql = "SELECT TRIGGER_NAME, TRIGGER_TYPE, TRIGGERING_EVENT, STATUS FROM ALL_TRIGGERS " +
                           "WHERE OWNER = ? AND TABLE_NAME = ?";
-                } else if (dbType == DatabaseType.MYSQL) {
+                // @AI-Begin P3tRg 20260721 Claude
+                } else if (dbType == DatabaseType.MYSQL || dbType == DatabaseType.POSTGRESQL) {
+                // @AI-End P3tRg 20260721 Claude
                     sql = "SELECT TRIGGER_NAME, EVENT_MANIPULATION, EVENT_OBJECT_TABLE, ACTION_TIMING, ACTION_STATEMENT " +
                           "FROM INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_SCHEMA = ? AND EVENT_OBJECT_TABLE = ?";
                 } else if (dbType == DatabaseType.DM) {
@@ -886,13 +902,17 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                 
                 if (sql != null) {
                     try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                        ps.setString(1, dbType == DatabaseType.MYSQL ? schemaPattern : actualSchemaPattern);
-                        ps.setString(2, dbType == DatabaseType.MYSQL ? tableName : actualTableName);
+                        // @AI-Begin P3tBd 20260721 Claude
+                        ps.setString(1, (dbType == DatabaseType.MYSQL || dbType == DatabaseType.POSTGRESQL) ? schemaPattern : actualSchemaPattern);
+                        ps.setString(2, (dbType == DatabaseType.MYSQL || dbType == DatabaseType.POSTGRESQL) ? tableName : actualTableName);
+                        // @AI-End P3tBd 20260721 Claude
                         try (ResultSet rs = ps.executeQuery()) {
                             while (rs.next()) {
                                 Map<String, Object> trigger = new HashMap<>();
                                 trigger.put("triggerName", rs.getString(1));
-                                if (dbType == DatabaseType.MYSQL) {
+                                // @AI-Begin P3tMp 20260721 Claude
+                                if (dbType == DatabaseType.MYSQL || dbType == DatabaseType.POSTGRESQL) {
+                                // @AI-End P3tMp 20260721 Claude
                                     trigger.put("triggerType", rs.getString(2)); // EVENT_MANIPULATION
                                     trigger.put("tableName", rs.getString(3));
                                     trigger.put("actionTiming", rs.getString(4)); // ACTION_TIMING
@@ -1090,7 +1110,9 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
             sql = "SELECT TEXT FROM ALL_VIEWS WHERE OWNER = ? AND VIEW_NAME = ?";
         } else if (dbType == DatabaseType.MYSQL) {
             sql = "SELECT VIEW_DEFINITION FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?";
-        } else if (dbType == DatabaseType.GAUSSDB) {
+        // @AI-Begin P4vDl 20260721 Claude
+        } else if (dbType == DatabaseType.GAUSSDB || dbType == DatabaseType.POSTGRESQL) {
+        // @AI-End P4vDl 20260721 Claude
             // GaussDB：information_schema.views / pg_views
             // 优先信息架构（通用），若取不到再尝试 pg_views
             String viewDef = null;
@@ -1202,7 +1224,9 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
     
     private String generateProcedureDdl(Connection conn, DatabaseType dbType, String schema, String procedureName) throws SQLException {
         // GaussDB：优先从 pg_catalog 获取完整定义（更接近真实 DDL）
-        if (dbType == DatabaseType.GAUSSDB) {
+        // @AI-Begin P5pDl 20260721 Claude
+        if (dbType == DatabaseType.GAUSSDB || dbType == DatabaseType.POSTGRESQL) {
+        // @AI-End P5pDl 20260721 Claude
             try (PreparedStatement ps = conn.prepareStatement(
                     "SELECT pg_get_functiondef(p.oid) AS ddl " +
                             "FROM pg_proc p " +
@@ -1284,7 +1308,9 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
     
     private String generateTriggerDdl(Connection conn, DatabaseType dbType, String schema, String triggerName) throws SQLException {
         // GaussDB：优先使用 pg_get_triggerdef 获取完整 CREATE TRIGGER 语句
-        if (dbType == DatabaseType.GAUSSDB) {
+        // @AI-Begin P6tDl 20260721 Claude
+        if (dbType == DatabaseType.GAUSSDB || dbType == DatabaseType.POSTGRESQL) {
+        // @AI-End P6tDl 20260721 Claude
             try (PreparedStatement ps = conn.prepareStatement(
                     "SELECT pg_get_triggerdef(t.oid, true) AS ddl " +
                             "FROM pg_trigger t " +
@@ -1386,7 +1412,9 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
         } else if (dbType == DatabaseType.DM) {
             sql = "SELECT MIN_VALUE, MAX_VALUE, INCREMENT_BY, CYCLE_FLAG, ORDER_FLAG, CACHE_SIZE, LAST_NUMBER " +
                   "FROM DBA_SEQUENCES WHERE SEQUENCE_OWNER = ? AND SEQUENCE_NAME = ?";
-        } else if (dbType == DatabaseType.GAUSSDB) {
+        // @AI-Begin P7sSq 20260721 Claude
+        } else if (dbType == DatabaseType.GAUSSDB || dbType == DatabaseType.POSTGRESQL) {
+        // @AI-End P7sSq 20260721 Claude
             sql = "SELECT min_value, max_value, increment, cycle, cache_size, last_value " +
                   "FROM information_schema.sequences WHERE sequence_schema = ? AND sequence_name = ?";
         } else {
@@ -1405,7 +1433,9 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                     }
                     ddl.append(quoteIdentifier(dbType, sequenceName));
                     
-                    if (dbType == DatabaseType.GAUSSDB) {
+                    // @AI-Begin P8sMp 20260721 Claude
+                    if (dbType == DatabaseType.GAUSSDB || dbType == DatabaseType.POSTGRESQL) {
+                    // @AI-End P8sMp 20260721 Claude
                         BigDecimal minValue = rs.getBigDecimal("min_value");
                         BigDecimal maxValue = rs.getBigDecimal("max_value");
                         BigDecimal increment = rs.getBigDecimal("increment");
@@ -1490,6 +1520,9 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
             case ORACLE:
             case DM:
             case GAUSSDB:
+            // @AI-Begin P9qId 20260721 Claude
+            case POSTGRESQL:
+            // @AI-End P9qId 20260721 Claude
                 return "\"" + identifier + "\"";
             default:
                 return identifier;
@@ -1841,7 +1874,9 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                       "FROM INFORMATION_SCHEMA.COLUMNS " +
                       "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? " +
                       "ORDER BY ORDINAL_POSITION";
-            } else if (dbType == DatabaseType.GAUSSDB) {
+            // @AI-Begin P0gCs 20260721 Claude
+            } else if (dbType == DatabaseType.GAUSSDB || dbType == DatabaseType.POSTGRESQL) {
+            // @AI-End P0gCs 20260721 Claude
                 // GaussDB：从 INFORMATION_SCHEMA.COLUMNS 获取字段信息
                 sql = "SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH AS COLUMN_SIZE, " +
                       "NUMERIC_PRECISION, NUMERIC_SCALE, IS_NULLABLE, COLUMN_DEFAULT " +
@@ -2085,13 +2120,16 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                 return String.format("ALTER TABLE %s%s RENAME TO %s", 
                     schemaPrefix, quoteIdentifier(dbType, oldName), quoteIdentifier(dbType, newName));
             case GAUSSDB:
-                return String.format("ALTER TABLE %s%s RENAME TO %s", 
+            // @AI-Begin Q1rTb 20260721 Claude
+            case POSTGRESQL:
+            // @AI-End Q1rTb 20260721 Claude
+                return String.format("ALTER TABLE %s%s RENAME TO %s",
                     schemaPrefix, quoteIdentifier(dbType, oldName), quoteIdentifier(dbType, newName));
             default:
                 throw new RuntimeException("不支持的数据库类型: " + dbType);
         }
     }
-    
+
     private String generateAddColumnSql(DatabaseType dbType, String schema, String tableName, 
             com.database.dto.UpdateTableStructureRequest.ColumnInfo column) {
         String schemaPrefix = schema != null && !schema.trim().isEmpty() 
@@ -2118,8 +2156,11 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                     schemaPrefix, quoteIdentifier(dbType, tableName), 
                     quoteIdentifier(dbType, column.getColumnName()), columnDef);
             case GAUSSDB:
-                return String.format("ALTER TABLE %s%s ALTER COLUMN %s TYPE %s", 
-                    schemaPrefix, quoteIdentifier(dbType, tableName), 
+            // @AI-Begin Q2mCo 20260721 Claude
+            case POSTGRESQL:
+            // @AI-End Q2mCo 20260721 Claude
+                return String.format("ALTER TABLE %s%s ALTER COLUMN %s TYPE %s",
+                    schemaPrefix, quoteIdentifier(dbType, tableName),
                     quoteIdentifier(dbType, column.getColumnName()), columnDef);
             default:
                 throw new RuntimeException("不支持的数据库类型: " + dbType);
@@ -2143,8 +2184,11 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                     schemaPrefix, quoteIdentifier(dbType, tableName), 
                     quoteIdentifier(dbType, oldName), quoteIdentifier(dbType, newName), columnDef);
             case GAUSSDB:
-                return String.format("ALTER TABLE %s%s RENAME COLUMN %s TO %s", 
-                    schemaPrefix, quoteIdentifier(dbType, tableName), 
+            // @AI-Begin Q3rCo 20260721 Claude
+            case POSTGRESQL:
+            // @AI-End Q3rCo 20260721 Claude
+                return String.format("ALTER TABLE %s%s RENAME COLUMN %s TO %s",
+                    schemaPrefix, quoteIdentifier(dbType, tableName),
                     quoteIdentifier(dbType, oldName), quoteIdentifier(dbType, newName));
             default:
                 throw new RuntimeException("不支持的数据库类型: " + dbType);
@@ -2158,7 +2202,10 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
             case ORACLE:
             case DM:
             case GAUSSDB:
-                return String.format("ALTER TABLE %s%s DROP COLUMN %s", 
+            // @AI-Begin Q4dCo 20260721 Claude
+            case POSTGRESQL:
+            // @AI-End Q4dCo 20260721 Claude
+                return String.format("ALTER TABLE %s%s DROP COLUMN %s",
                     schemaPrefix, quoteIdentifier(dbType, tableName), quoteIdentifier(dbType, columnName));
             case MYSQL:
                 return String.format("ALTER TABLE %s%s DROP COLUMN %s", 
@@ -2180,7 +2227,10 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                 return String.format("ALTER TABLE %s%s DROP PRIMARY KEY", 
                     schemaPrefix, quoteIdentifier(dbType, tableName));
             case GAUSSDB:
-                return String.format("ALTER TABLE %s%s DROP CONSTRAINT %s_pkey", 
+            // @AI-Begin Q5dPk 20260721 Claude
+            case POSTGRESQL:
+            // @AI-End Q5dPk 20260721 Claude
+                return String.format("ALTER TABLE %s%s DROP CONSTRAINT %s_pkey",
                     schemaPrefix, quoteIdentifier(dbType, tableName), tableName);
             default:
                 throw new RuntimeException("不支持的数据库类型: " + dbType);
@@ -2216,8 +2266,11 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
                     schemaPrefix, quoteIdentifier(dbType, tableName), 
                     quoteIdentifier(dbType, columnName), columnDef, comment.replace("'", "''"));
             case GAUSSDB:
-                return String.format("COMMENT ON COLUMN %s%s.%s IS '%s'", 
-                    schemaPrefix, quoteIdentifier(dbType, tableName), 
+            // @AI-Begin Q6cCm 20260721 Claude
+            case POSTGRESQL:
+            // @AI-End Q6cCm 20260721 Claude
+                return String.format("COMMENT ON COLUMN %s%s.%s IS '%s'",
+                    schemaPrefix, quoteIdentifier(dbType, tableName),
                     quoteIdentifier(dbType, columnName), comment.replace("'", "''"));
             default:
                 return null;

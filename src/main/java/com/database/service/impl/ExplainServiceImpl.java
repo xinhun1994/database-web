@@ -81,6 +81,16 @@ public class ExplainServiceImpl implements ExplainService {
                     return parseGaussJson(runConcatExplain(config, dbType,
                             "EXPLAIN (FORMAT JSON) " + cleanSql));
                 // @AI-End Eg1Im 20260625 Claude
+                // @AI-Begin Pg9Ep 20260721 Claude
+                case POSTGRESQL: {
+                    // PostgreSQL 与 GaussDB 同为 Postgres 系，EXPLAIN (FORMAT JSON) 输出结构一致，复用同一解析路径
+                    ExplainTree pgTree = parseGaussJson(runConcatExplain(config, dbType,
+                            "EXPLAIN (FORMAT JSON) " + cleanSql));
+                    // parseGaussJson 默认将 databaseType 标记为 GAUSSDB，此处修正为真实的 POSTGRESQL
+                    pgTree.setDatabaseType(DatabaseType.POSTGRESQL.name());
+                    return pgTree;
+                }
+                // @AI-End Pg9Ep 20260721 Claude
                 default:
                     throw new UnsupportedOperationException("暂不支持该数据库的执行计划：" + dbType);
             }

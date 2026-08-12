@@ -1,5 +1,5 @@
 import React from 'react';
-import { Navigate } from 'react-router-dom';
+import { Navigate, useLocation } from 'react-router-dom';
 import { Spin } from 'antd';
 import { useAuth } from '../contexts/AuthContext';
 
@@ -12,6 +12,7 @@ interface ProtectedRouteProps {
 
 const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, requiredRoles, active = true }) => {
   const { isAuthenticated, isLoading, hasAnyRole } = useAuth();
+  const location = useLocation();
 
   // 非激活路由：不做任何权限跳转，直接渲染子节点（配合 RouteCacheContainer 只用于缓存）
   if (!active) {
@@ -28,7 +29,10 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, requiredRoles
   }
 
   if (!isAuthenticated) {
-    return <Navigate to="/login" replace />;
+    // @AI-Begin DBWPASS 20260810 Claude Code
+    // 跳登录页时保留 query string(如 ?auto=admin),供登录页自动登录使用
+    return <Navigate to={{ pathname: '/login', search: location.search }} replace />;
+    // @AI-End DBWPASS 20260810 Claude Code
   }
 
   if (requiredRoles && requiredRoles.length > 0 && !hasAnyRole(requiredRoles)) {

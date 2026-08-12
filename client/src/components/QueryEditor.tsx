@@ -89,7 +89,10 @@ const QueryEditor: React.FC = () => {
   const { hasAnyRole, user } = useAuth();
   const { aiEnabled, features, auditEnforceOnExecute, insightsMaxTablesWithoutSelection } = useAIConfig();
   // @AI-Begin Qx2Ev 20260625 Claude
-  const { updateTx } = useTransaction();
+  // @AI-Begin WM4kT 20260807 WorkBuddy
+  // 需读取 hasUncommitted：手动提交模式下存在未提交更改时，提交/回滚按钮要红色警示并给出提示
+  const { updateTx, hasUncommitted } = useTransaction();
+  // @AI-End WM4kT 20260807 WorkBuddy
   // @AI-Begin ET007 20260626 Claude
   const navigate = useNavigate();
   // @AI-End ET007 20260626 Claude
@@ -1474,6 +1477,14 @@ const QueryEditor: React.FC = () => {
         where,
       });
 
+      // @AI-Begin Nv3qK 20260807 WorkBuddy
+      // 手动提交模式下内联编辑修改了数据，等同产生未提交事务，需红色警示提醒提交/回滚
+      // updateTx 为合并更新（内部 setState((prev) => ({ ...prev, ...partial })），仅置 hasUncommitted 不会丢失 connectionId/autoCommit 等字段
+      if (!autoCommit) {
+        updateTx({ hasUncommitted: true });
+      }
+      // @AI-End Nv3qK 20260807 WorkBuddy
+
       message.success('更新成功');
       setEditModalVisible(false);
       
@@ -2684,12 +2695,19 @@ const QueryEditor: React.FC = () => {
                 <Switch checked={autoCommit} onChange={handleAutoCommitChange} />
                 {!autoCommit && (
                   <>
-                    <Button icon={<CheckCircleOutlined />} onClick={handleCommit}>
-                      提交
-                    </Button>
-                    <Button icon={<RollbackOutlined />} onClick={handleRollback}>
-                      回滚
-                    </Button>
+                    {/* @AI-Begin M9kPw 20260807 WorkBuddy */}
+                    {/* 存在未提交事务时按钮置红（danger），并用 Tooltip 提示及时提交/回滚；title 为空时 antd 不展示气泡 */}
+                    <Tooltip title={hasUncommitted ? '存在未提交事务，请及时提交或回滚' : undefined}>
+                      <Button danger={hasUncommitted} icon={<CheckCircleOutlined />} onClick={handleCommit}>
+                        提交
+                      </Button>
+                    </Tooltip>
+                    <Tooltip title={hasUncommitted ? '存在未提交事务，请及时提交或回滚' : undefined}>
+                      <Button danger={hasUncommitted} icon={<RollbackOutlined />} onClick={handleRollback}>
+                        回滚
+                      </Button>
+                    </Tooltip>
+                    {/* @AI-End M9kPw 20260807 WorkBuddy */}
                   </>
                 )}
               </>
@@ -3977,6 +3995,33 @@ const QueryEditor: React.FC = () => {
           </div>
         ) : errorFixResult ? (
           <div style={{ maxHeight: '70vh', overflowY: 'auto' }}>
+            {/* @AI-Begin Qq8Rx 20260721 Claude */}
+            {/* AI思考过程 */}
+            {errorFixResult.thoughtProcess && errorFixResult.thoughtProcess.length > 0 && (
+              <div style={{ marginBottom: 16 }}>
+                <Collapse defaultActiveKey={['thoughtProcess']}>
+                  <Panel
+                    key="thoughtProcess"
+                    header={`AI思考过程（经 ${errorFixResult.analysisRounds ?? errorFixResult.thoughtProcess.length} 轮自动分析）`}
+                  >
+                    <List
+                      size="small"
+                      dataSource={errorFixResult.thoughtProcess}
+                      renderItem={(item) => (
+                        <List.Item key={item.round}>
+                          <div>
+                            <Tag color="blue">第{item.round}轮</Tag>
+                            {item.action && <Tag color="geekblue">{item.action}</Tag>}
+                            <div style={{ marginTop: 4, color: '#555' }}>{item.thought}</div>
+                          </div>
+                        </List.Item>
+                      )}
+                    />
+                  </Panel>
+                </Collapse>
+              </div>
+            )}
+            {/* @AI-End Qq8Rx 20260721 Claude */}
             {/* 原始错误信息 */}
             {errorFixPayload && (
               <Alert

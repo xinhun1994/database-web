@@ -631,6 +631,12 @@ public class ExportServiceImpl implements ExportService {
         } else if (dbProductName.contains("gauss")) {
             int offset = (current - 1) * size;
             return sql + " LIMIT " + size + " OFFSET " + offset;
+        // @AI-Begin PgBp1 20260721 Claude
+        } else if (dbProductName.contains("postgres")) {
+            // PostgreSQL 原生支持 LIMIT/OFFSET
+            int offset = (current - 1) * size;
+            return sql + " LIMIT " + size + " OFFSET " + offset;
+        // @AI-End PgBp1 20260721 Claude
         } else if (dbProductName.contains("oracle")) {
             int start = (current - 1) * size + 1;
             int end = current * size;
@@ -674,6 +680,12 @@ public class ExportServiceImpl implements ExportService {
         }
         
         if (value instanceof Boolean) {
+            // @AI-Begin PgBs1 20260721 Claude
+            // PostgreSQL 的 boolean 列不接受 1/0 整型字面量，需输出 TRUE/FALSE
+            if (dbType == DatabaseType.POSTGRESQL) {
+                return ((Boolean) value) ? "TRUE" : "FALSE";
+            }
+            // @AI-End PgBs1 20260721 Claude
             return ((Boolean) value) ? "1" : "0";
         }
         
