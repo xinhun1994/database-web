@@ -206,7 +206,23 @@ public class DoubaoProvider implements LLMProvider {
         if (choices == null || !choices.isArray() || choices.isEmpty()) {
             throw AiServiceException.providerUnavailable("豆包API响应格式错误: choices为空");
         }
-        String content = choices.get(0).get("message").get("content").asText();
+        // @AI-Begin Db2cD 20260814 Claude
+        // 思考模式下（enable_thinking=true）豆包把思考过程放在 reasoning_content，content 可能为空；此时回退到 reasoning_content，避免返回空内容
+        JsonNode message = choices.get(0).get("message");
+        String content = null;
+        if (message != null) {
+            JsonNode c = message.get("content");
+            if (c != null && !c.isNull()) {
+                content = c.asText();
+            }
+            if (StringUtils.isBlank(content)) {
+                JsonNode rc = message.get("reasoning_content");
+                if (rc != null && !rc.isNull()) {
+                    content = rc.asText();
+                }
+            }
+        }
+        // @AI-End Db2cD 20260814 Claude
         JsonNode usage = jsonNode.get("usage");
         LLMResponse response = new LLMResponse();
         response.setContent(content);

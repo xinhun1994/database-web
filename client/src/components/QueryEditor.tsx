@@ -27,6 +27,9 @@ import {
   Dropdown,
   Menu,
   Drawer,
+  // @AI-Begin A1bC2 20260813 Claude
+  Tree,
+  // @AI-End A1bC2 20260813 Claude
 } from 'antd';
 import type { SortOrder } from 'antd/es/table/interface';
 import {
@@ -46,6 +49,9 @@ import {
   RobotOutlined,
   CopyOutlined,
   CommentOutlined,
+  // @AI-Begin Xp4aQ 20260814 Claude
+  PartitionOutlined,
+  // @AI-End Xp4aQ 20260814 Claude
 } from '@ant-design/icons';
 import api from '../utils/api';
 import { formatDateTimeForDisplay } from '../utils/dateFormat';
@@ -70,6 +76,15 @@ import {
 import EditableTable from './EditableTable';
 import SqlEditor from './SqlEditor';
 import AIChatPanel from './AIChatPanel';
+// @AI-Begin Ab2cD 20260813 Claude
+import DatabaseTypeIcon from './DatabaseTypeIcon';
+// @AI-End Ab2cD 20260813 Claude
+// @AI-Begin Xp5bR 20260814 Claude
+import ExplainPlanView, { ExplainTree } from './ExplainPlanView';
+// @AI-End Xp5bR 20260814 Claude
+// @AI-Begin Md1rK 20260814 Claude
+import ReactMarkdown from 'react-markdown';
+// @AI-End Md1rK 20260814 Claude
 import { useAuth } from '../contexts/AuthContext';
 import { useAIConfig } from '../contexts/AIConfigContext';
 // @AI-Begin Qx1Ev 20260625 Claude
@@ -82,8 +97,17 @@ import QueryHistoryComponent from './QueryHistory';
 import type { MenuProps } from 'antd';
 import { StarOutlined } from '@ant-design/icons';
 // @AI-End Zp4Fn 20260626 Claude
+// @AI-Begin G5hI6 20260813 Claude
+import type { DataNode } from 'antd/es/tree';
+// @AI-End G5hI6 20260813 Claude
 
 const { TextArea } = Input;
+
+// @AI-Begin Kl7mN 20260813 Claude
+// 结果表格最多展示的行数及估算的紧凑行高
+const RESULT_TABLE_MAX_ROWS = 8;
+const RESULT_TABLE_ROW_HEIGHT = 22; // 估算行高（11px 字号 + 2px 上下内边距 + 边框）
+// @AI-End Kl7mN 20260813 Claude
 
 const QueryEditor: React.FC = () => {
   const { hasAnyRole, user } = useAuth();
@@ -131,6 +155,151 @@ const QueryEditor: React.FC = () => {
   const [localPagination, setLocalPagination] = useState<Record<string, { current: number; pageSize: number }>>({});
   const [selectedColumns, setSelectedColumns] = useState<Record<string, string[]>>({});
   const [selectedSqlText, setSelectedSqlText] = useState<string>('');
+  // @AI-Begin Qa1bC 20260813 Claude
+  // 多查询页签：每个页签保存独立的 SQL 内容与查询结果快照；切换时先快照当前页签、再恢复目标页签
+  interface QueryTabSnapshot {
+    id: string;
+    title: string;
+    sql: string;
+    queryResults: Array<{ sql: string; result: QueryResult | null; error?: string }>;
+    activeTab: string;
+    selectedSqlText: string;
+    searchTexts: Record<string, string>;
+    filteredRecords: Record<string, Record<string, any>[]>;
+    localPagination: Record<string, { current: number; pageSize: number }>;
+    selectedColumns: Record<string, string[]>;
+  }
+
+  // 生成一个空查询页签快照
+  const createEmptyTab = (id: string, seq: number): QueryTabSnapshot => ({
+    id,
+    title: `查询 ${seq}`,
+    sql: '',
+    queryResults: [],
+    activeTab: '0',
+    selectedSqlText: '',
+    searchTexts: {},
+    filteredRecords: {},
+    localPagination: {},
+    selectedColumns: {},
+  });
+
+  const [queryTabs, setQueryTabs] = useState<QueryTabSnapshot[]>([createEmptyTab('qt-1', 1)]);
+  const [activeQueryTabId, setActiveQueryTabId] = useState<string>('qt-1');
+  const queryTabSeqRef = useRef(1);
+  // 恢复快照时置位，让两个派生 effect 跳过本次提交，避免覆盖恢复值
+  const restoringRef = useRef(false);
+
+  // 把当前 8 个单实例状态写入当前页签快照
+  const persistActiveSnapshot = (): QueryTabSnapshot => ({
+    id: activeQueryTabId,
+    title: queryTabs.find((t) => t.id === activeQueryTabId)?.title || `查询 ${queryTabs.length + 1}`,
+    sql,
+    queryResults,
+    activeTab,
+    selectedSqlText,
+    searchTexts,
+    filteredRecords,
+    localPagination,
+    selectedColumns,
+  });
+
+  // 把目标快照恢复到 8 个单实例状态
+  const restoreSnapshot = (snap: QueryTabSnapshot) => {
+    restoringRef.current = true;
+    setSql(snap.sql);
+    setQueryResults(snap.queryResults);
+    setActiveTab(snap.activeTab);
+    setSelectedSqlText(snap.selectedSqlText);
+    setSearchTexts(snap.searchTexts);
+    setFilteredRecords(snap.filteredRecords);
+    setLocalPagination(snap.localPagination);
+    setSelectedColumns(snap.selectedColumns);
+    setActiveQueryTabId(snap.id);
+  };
+
+  // 清空当前页签为全新空页签（用于新增页签或关闭最后一个页签后）
+  const resetToEmptyTab = (newId: string) => {
+    restoringRef.current = true;
+    setSql('');
+    setQueryResults([]);
+    setActiveTab('0');
+    setSelectedSqlText('');
+    setSearchTexts({});
+    setFilteredRecords({});
+    setLocalPagination({});
+    setSelectedColumns({});
+    setActiveQueryTabId(newId);
+  };
+
+  // 切换查询页签
+  const switchTab = (targetId: string) => {
+    if (loading) {
+      message.info('查询执行中，请稍候再切换');
+      return;
+    }
+    if (targetId === activeQueryTabId) return;
+    const currentSnapshot = persistActiveSnapshot();
+    const target = queryTabs.find((t) => t.id === targetId);
+    if (!target) return;
+    setQueryTabs((prev) => prev.map((t) => (t.id === activeQueryTabId ? currentSnapshot : t)));
+    restoreSnapshot(target);
+  };
+
+  // 新增查询页签
+  const addTab = () => {
+    if (loading) {
+      message.info('查询执行中，请稍候再新建');
+      return;
+    }
+    const currentSnapshot = persistActiveSnapshot();
+    const seq = queryTabSeqRef.current + 1;
+    queryTabSeqRef.current = seq;
+    const newId = `qt-${seq}`;
+    setQueryTabs((prev) => [
+      ...prev.map((t) => (t.id === activeQueryTabId ? currentSnapshot : t)),
+      createEmptyTab(newId, seq),
+    ]);
+    resetToEmptyTab(newId);
+  };
+
+  // 关闭查询页签
+  const closeTab = (targetId: string) => {
+    if (loading) {
+      message.info('查询执行中，请稍候再关闭');
+      return;
+    }
+    const remaining = queryTabs.filter((t) => t.id !== targetId);
+    if (remaining.length === 0) {
+      // 关闭最后一个页签时，重置为一个全新的空页签
+      const seq = queryTabSeqRef.current + 1;
+      queryTabSeqRef.current = seq;
+      const newId = `qt-${seq}`;
+      setQueryTabs([createEmptyTab(newId, seq)]);
+      resetToEmptyTab(newId);
+      return;
+    }
+    setQueryTabs(remaining);
+    if (targetId === activeQueryTabId) {
+      // 激活相邻页签：优先右侧，其次左侧
+      const idx = queryTabs.findIndex((t) => t.id === targetId);
+      const next = remaining[Math.min(idx, remaining.length - 1)];
+      restoreSnapshot(next);
+    }
+  };
+
+  // 处理页签新增/关闭（antd editable-card 的 onEdit 回调）
+  const handleTabEdit = (
+    targetKey: React.MouseEvent | React.KeyboardEvent | string,
+    action: 'add' | 'remove'
+  ) => {
+    if (action === 'add') {
+      addTab();
+    } else {
+      closeTab(String(targetKey));
+    }
+  };
+  // @AI-End Qa1bC 20260813 Claude
   const sqlEditorRef = useRef<any>(null);
   const tableRef = useRef<HTMLDivElement>(null);
   const tableContainerRef = useRef<HTMLDivElement>(null);
@@ -178,6 +347,15 @@ const QueryEditor: React.FC = () => {
   const [insightsTargetTables, setInsightsTargetTables] = useState<string[]>([]);
   const [availableInsightTables, setAvailableInsightTables] = useState<string[]>([]);
   const [insightsSetupLoading, setInsightsSetupLoading] = useState(false);
+  // @AI-Begin Xp6cS 20260814 Claude
+  // 执行计划弹窗相关状态：计划树、加载、AI 解读
+  const [explainModalVisible, setExplainModalVisible] = useState(false);
+  const [explainLoading, setExplainLoading] = useState(false);
+  const [explainTree, setExplainTree] = useState<ExplainTree | undefined>();
+  const [explainSql, setExplainSql] = useState<string>('');
+  const [explainAnalysis, setExplainAnalysis] = useState<string>('');
+  const [explainAnalyzing, setExplainAnalyzing] = useState(false);
+  // @AI-End Xp6cS 20260814 Claude
   
   const { Text } = Typography;
   const { Panel } = Collapse;
@@ -225,6 +403,9 @@ const QueryEditor: React.FC = () => {
 
   // 当查询结果变化时，如果之前有选中的列，保持选中状态
   useEffect(() => {
+    // @AI-Begin Qd2eF 20260813 Claude
+    if (restoringRef.current) return; // 恢复页签快照时跳过，避免覆盖恢复的列选择
+    // @AI-End Qd2eF 20260813 Claude
     queryResults.forEach((item, index) => {
       const tabKey = String(index);
       if (item.result?.records?.[0]) {
@@ -1567,13 +1748,11 @@ const QueryEditor: React.FC = () => {
     return String(value);
   };
 
-  // 判断是否为长文本（超过50个字符）
-  const isLongText = (text: string): boolean => {
-    return text ? text.length > 50 : false;
-  };
-
   // 过滤记录
   useEffect(() => {
+    // @AI-Begin Qf3gH 20260813 Claude
+    if (restoringRef.current) return; // 恢复页签快照时跳过，避免覆盖恢复的筛选与分页
+    // @AI-End Qf3gH 20260813 Claude
     queryResults.forEach((item, index) => {
       const tabKey = String(index);
       if (!item.result?.records) {
@@ -1600,6 +1779,13 @@ const QueryEditor: React.FC = () => {
       setLocalPagination(prev => ({ ...prev, [tabKey]: { current: 1, pageSize: prev[tabKey]?.pageSize || 20 } }));
     });
   }, [searchTexts, queryResults]);
+
+  // @AI-Begin Qh4iJ 20260813 Claude
+  // 每次渲染后清除恢复标记，确保后续正常的 queryResults/searchTexts 变更仍能驱动派生 effect
+  useEffect(() => {
+    restoringRef.current = false;
+  });
+  // @AI-End Qh4iJ 20260813 Claude
 
   // 排序函数
   const getSorter = (key: string) => {
@@ -2280,6 +2466,52 @@ const QueryEditor: React.FC = () => {
     await executeOptimization(request);
   };
 
+  // @AI-Begin Xp7dT 20260814 Claude
+  // 查看执行计划：对当前选中 SQL（或全文）调用 /api/explain，并在弹窗内展示计划树
+  const handleExplainPlan = async () => {
+    if (!selectedConnectionId) {
+      message.warning('请先选择连接');
+      return;
+    }
+    const sqlToExplain = selectedSqlText && selectedSqlText.trim()
+      ? selectedSqlText.trim()
+      : sql.trim();
+    if (!sqlToExplain) {
+      message.warning('请输入SQL语句');
+      return;
+    }
+    setExplainModalVisible(true);
+    setExplainTree(undefined);
+    setExplainAnalysis('');
+    setExplainSql(sqlToExplain);
+    setExplainLoading(true);
+    try {
+      const res: any = await api.post('/explain', { connectionId: selectedConnectionId, sql: sqlToExplain });
+      setExplainTree(res.data);
+    } catch (e: any) {
+      message.error(`获取执行计划失败: ${e?.message || e}`);
+    } finally {
+      setExplainLoading(false);
+    }
+  };
+
+  // 执行计划 AI 解读：叠加调用 /api/explain/analyze，返回 Markdown 解读与优化建议
+  const handleExplainAnalyze = async () => {
+    if (!selectedConnectionId || !explainSql) {
+      return;
+    }
+    setExplainAnalyzing(true);
+    try {
+      const res: any = await api.post('/explain/analyze', { connectionId: selectedConnectionId, sql: explainSql });
+      setExplainAnalysis(res.data || '（AI 未返回内容）');
+    } catch (e: any) {
+      message.error(`AI 解读失败: ${e?.message || e}`);
+    } finally {
+      setExplainAnalyzing(false);
+    }
+  };
+  // @AI-End Xp7dT 20260814 Claude
+
   // SQL安全审计
   const handleAuditSQL = async () => {
     if (!selectedConnectionId) {
@@ -2561,7 +2793,9 @@ const QueryEditor: React.FC = () => {
         key.length,
         ...sampleValues.map((v) => v.length)
       );
-      const columnWidth = Math.min(Math.max(maxContentLength * 10 + 40, 100), 300);
+      // @AI-Begin Ef4gH 20260813 Claude
+      const columnWidth = Math.min(Math.max(maxContentLength * 7 + 28, 70), 200);
+      // @AI-End Ef4gH 20260813 Claude
 
       return {
         title: (
@@ -2597,82 +2831,228 @@ const QueryEditor: React.FC = () => {
             );
           }
 
-          // 长文本处理
-          if (isLongText(formattedValue)) {
-            return (
-              <Tooltip
-                title={
-                  <div style={{ maxWidth: 500, maxHeight: 300, overflow: 'auto' }}>
-                    <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-                      {formattedValue}
-                    </pre>
-                  </div>
-                }
-                overlayStyle={{ maxWidth: 600 }}
-              >
-                <div
-                  style={{
-                    maxWidth: columnWidth - 20,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                    cursor: 'pointer',
-                  }}
-                >
-                  {formattedValue}
-                </div>
-              </Tooltip>
-            );
-          }
-
-          // 普通文本
+          // @AI-Begin Ij6kL 20260813 Claude
+          // 值过长时单行缩略显示（不换行），鼠标悬浮展示完整内容
           return (
-            <div
-              style={{
-                wordBreak: 'break-word',
-                whiteSpace: 'pre-wrap',
-              }}
+            <Tooltip
+              title={
+                <div style={{ maxWidth: 500, maxHeight: 300, overflow: 'auto' }}>
+                  <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                    {formattedValue}
+                  </pre>
+                </div>
+              }
+              overlayStyle={{ maxWidth: 600 }}
             >
-              {formattedValue}
-            </div>
+              <div
+                style={{
+                  maxWidth: columnWidth - 20,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {formattedValue}
+              </div>
+            </Tooltip>
           );
+          // @AI-End Ij6kL 20260813 Claude
         },
       };
     });
   };
 
+  // @AI-Begin J7kL8 20260813 Claude
+  // 连接树相关状态：左侧树按数据库类型分组，替换原「选择连接」下拉框
+  const [connectionSearch, setConnectionSearch] = useState<string>('');
+  const [connectionExpandedKeys, setConnectionExpandedKeys] = useState<React.Key[]>([]);
+
+  // 连接加载完成后默认展开所有数据库类型分组
+  useEffect(() => {
+    if (connections.length > 0) {
+      setConnectionExpandedKeys(Array.from(new Set(connections.map((c) => `type-${c.databaseType}`))));
+    }
+  }, [connections]);
+
+  // 按数据库类型分组生成左侧连接树
+  const connectionTreeData = useMemo<DataNode[]>(() => {
+    const dbTypeLabelMap: Record<string, string> = {
+      oracle: 'Oracle',
+      mysql: 'MySQL',
+      dm: '达梦 (DM)',
+      gaussdb: 'GaussDB',
+      postgresql: 'PostgreSQL',
+      redis: 'Redis',
+      kafka: 'Kafka',
+    };
+    const typeOrder = ['oracle', 'mysql', 'dm', 'gaussdb', 'postgresql', 'redis', 'kafka'];
+    const keyword = connectionSearch.trim().toLowerCase();
+    const filtered = keyword
+      ? connections.filter((c) =>
+          [c.name, c.host, c.database].some((v) => (v || '').toLowerCase().includes(keyword))
+        )
+      : connections;
+    return typeOrder
+      .map((type): DataNode | null => {
+        const group = filtered.filter((c) => c.databaseType === type);
+        if (group.length === 0) return null;
+        return {
+          key: `type-${type}`,
+          selectable: false,
+          title: (
+            <span>
+              {/* @AI-Begin Cd3eF 20260813 Claude */}
+              <DatabaseTypeIcon type={type} />
+              {/* @AI-End Cd3eF 20260813 Claude */}
+              {dbTypeLabelMap[type] || type}
+              <span style={{ color: '#999', marginLeft: 4 }}>({group.length})</span>
+            </span>
+          ),
+          children: group.map((c) => ({
+            key: String(c.id),
+            title: <span title={`${c.host}:${c.port}/${c.database}`}>{c.name}</span>,
+          })),
+        };
+      })
+      .filter((n): n is DataNode => n !== null);
+  }, [connections, connectionSearch]);
+  // @AI-End J7kL8 20260813 Claude
+
   // @AI-Begin wN2qV 20260626 Claude
   const sqlExecuteContent = (
-    <div>
-      <Card style={{ marginBottom: 16 }}>
-        <Space direction="vertical" style={{ width: '100%' }} size="middle">
+    <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
+      {/* @AI-Begin M9nO0 20260813 Claude */}
+      {/* 左侧连接树：按数据库类型分组展示，替换原「选择连接」下拉框 */}
+      <Card style={{ width: 240, flexShrink: 0 }}>
+        <Input
+          allowClear
+          prefix={<SearchOutlined />}
+          placeholder="搜索连接"
+          value={connectionSearch}
+          onChange={(e) => setConnectionSearch(e.target.value)}
+          style={{ marginBottom: 12 }}
+        />
+        <Tree
+          showLine
+          blockNode
+          expandedKeys={connectionExpandedKeys}
+          onExpand={(keys) => setConnectionExpandedKeys(keys)}
+          selectedKeys={selectedConnectionId != null ? [String(selectedConnectionId)] : []}
+          onSelect={(keys) => {
+            const key = keys[0];
+            if (key != null) {
+              setSelectedConnectionId(Number(key));
+            }
+          }}
+          treeData={connectionTreeData}
+        />
+      </Card>
+      {/* @AI-End M9nO0 20260813 Claude */}
+      <div style={{ flex: 1, minWidth: 0 }}>
+      {/* @AI-Begin Qj5kL 20260813 Claude */}
+      {/* 多查询页签：切换/新建/关闭查询页签；真实内容仍由下方编辑器卡片与结果卡片渲染 */}
+      <Tabs
+        type="editable-card"
+        size="small"
+        activeKey={activeQueryTabId}
+        onChange={switchTab}
+        onEdit={handleTabEdit}
+        hideAdd={false}
+        style={{ marginBottom: 4 }}
+        items={queryTabs.map((t) => ({ key: t.id, label: t.title, children: null }))}
+      />
+      {/* @AI-End Qj5kL 20260813 Claude */}
+      <Card style={{ marginBottom: 8 }} bodyStyle={{ padding: 16 }}>
+        <Space direction="vertical" style={{ width: '100%' }} size="small">
           <Space>
-            <span>选择连接:</span>
-            <Select
-              style={{ width: 200 }}
-              placeholder="请选择连接"
-              value={selectedConnectionId}
-              onChange={setSelectedConnectionId}
-              showSearch
-              filterOption={(input, option) => {
-                const conn = connections.find(c => c.id === option?.value);
-                if (!conn) return false;
-                const searchText = input.toLowerCase();
-                return (
-                  conn.name?.toLowerCase().includes(searchText) ||
-                  conn.databaseType?.toLowerCase().includes(searchText) ||
-                  conn.host?.toLowerCase().includes(searchText) ||
-                  conn.database?.toLowerCase().includes(searchText) ||
-                  false
-                );
+            {/* @AI-Begin M6qS0 20260706 Claude */}
+            <Button
+              type="primary"
+              icon={<PlayCircleOutlined />}
+              onClick={handleExecute}
+              loading={loading}
+            >
+              执行
+            </Button>
+            {/* @AI-End M6qS0 20260706 Claude */}
+            <Button
+              icon={<RobotOutlined />}
+              onClick={handleOpenGenerationModal}
+              loading={generationLoading}
+              disabled={!sqlGenerationAvailable || !selectedConnectionId}
+              title={
+                !sqlGenerationAvailable ? 'AI生成SQL功能已禁用' : '根据自然语言生成SQL'
+              }
+            >
+              AI生成SQL
+            </Button>
+            <Button
+              icon={<ThunderboltOutlined />}
+              onClick={handleOptimizeSQL}
+              loading={optimizationLoading}
+              disabled={!sqlOptimizationAvailable || !selectedConnectionId || !sql.trim()}
+              title={
+                !sqlOptimizationAvailable ? 'AI SQL优化功能已禁用' : 'AI SQL优化建议'
+              }
+            >
+              SQL优化
+            </Button>
+            {/* @AI-Begin Xp8eU 20260814 Claude */}
+            <Button
+              icon={<PartitionOutlined />}
+              onClick={handleExplainPlan}
+              disabled={!selectedConnectionId || !sql.trim()}
+              title="查看当前 SQL 的执行计划"
+            >
+              执行计划
+            </Button>
+            {/* @AI-End Xp8eU 20260814 Claude */}
+            <Button
+              icon={<SafetyCertificateOutlined />}
+              onClick={handleAuditSQL}
+              loading={auditLoading}
+              disabled={!sqlAuditAvailable || !selectedConnectionId || !sql.trim()}
+              title={!sqlAuditAvailable ? 'SQL安全审计功能已禁用' : 'SQL安全审计'}
+            >
+              安全审计
+            </Button>
+            <Button
+              icon={<BulbOutlined />}
+              onClick={handleGenerateInsights}
+              loading={insightsLoading || insightsSetupLoading}
+              disabled={!insightsAvailable || !selectedConnectionId}
+              title={!insightsAvailable ? '数据库洞察功能已禁用' : '选择目标表并生成洞察'}
+            >
+              数据洞察
+            </Button>
+            <Button
+              icon={<CommentOutlined />}
+              onClick={() => setCopilotDrawerVisible(true)}
+              disabled={!chatAvailable || !selectedConnectionId}
+              title={!chatAvailable ? 'AI对话功能已禁用' : '打开 AI Copilot 助手'}
+            >
+              AI助手
+            </Button>
+            {/* @AI-Begin Fx3Tn 20260626 Claude */}
+            <Dropdown
+              trigger={['click']}
+              onOpenChange={(open) => { if (open) loadSnippets(); }}
+              menu={{
+                items: snippets.length === 0
+                  ? [{ key: 'empty', label: <span style={{ color: '#999' }}>暂无收藏</span>, disabled: true }]
+                  : snippets.map((s) => ({
+                      key: String(s.id),
+                      label: <Tooltip title={s.content} placement="right"><span>{s.name}</span></Tooltip>,
+                    })) as MenuProps['items'],
+                onClick: ({ key }) => {
+                  const s = snippets.find((x) => String(x.id) === key);
+                  if (s) { setSql(s.content); message.success(`已应用：${s.name}`); }
+                },
               }}
             >
-              {connections.map((conn) => (
-                <Select.Option key={conn.id} value={conn.id}>
-                  {conn.name} ({conn.databaseType})
-                </Select.Option>
-              ))}
-            </Select>
+              <Button icon={<StarOutlined />}>我的收藏</Button>
+            </Dropdown>
+            {/* @AI-End Fx3Tn 20260626 Claude */}
             {selectedConnection?.databaseType === 'redis' && (
               <>
                 <span>数据库:</span>
@@ -2728,95 +3108,15 @@ const QueryEditor: React.FC = () => {
             onChange={setSql}
             connectionId={selectedConnectionId}
             connection={selectedConnection}
-            height="200px"
+            height="140px"
             placeholder="请输入SQL语句（支持多个SQL，用分号分隔；选中文本可只执行选中的SQL）..."
             onSelectionChange={setSelectedSqlText}
           />
-          <Space>
-            {/* @AI-Begin M6qS0 20260706 Claude */}
-            <Button
-              type="primary"
-              icon={<PlayCircleOutlined />}
-              onClick={handleExecute}
-              loading={loading}
-            >
-              执行
-            </Button>
-            {/* @AI-End M6qS0 20260706 Claude */}
-            <Button
-              icon={<RobotOutlined />}
-              onClick={handleOpenGenerationModal}
-              loading={generationLoading}
-              disabled={!sqlGenerationAvailable || !selectedConnectionId}
-              title={
-                !sqlGenerationAvailable ? 'AI生成SQL功能已禁用' : '根据自然语言生成SQL'
-              }
-            >
-              AI生成SQL
-            </Button>
-            <Button
-              icon={<ThunderboltOutlined />}
-              onClick={handleOptimizeSQL}
-              loading={optimizationLoading}
-              disabled={!sqlOptimizationAvailable || !selectedConnectionId || !sql.trim()}
-              title={
-                !sqlOptimizationAvailable ? 'AI SQL优化功能已禁用' : 'AI SQL优化建议'
-              }
-            >
-              SQL优化
-            </Button>
-            <Button
-              icon={<SafetyCertificateOutlined />}
-              onClick={handleAuditSQL}
-              loading={auditLoading}
-              disabled={!sqlAuditAvailable || !selectedConnectionId || !sql.trim()}
-              title={!sqlAuditAvailable ? 'SQL安全审计功能已禁用' : 'SQL安全审计'}
-            >
-              安全审计
-            </Button>
-            <Button
-              icon={<BulbOutlined />}
-              onClick={handleGenerateInsights}
-              loading={insightsLoading || insightsSetupLoading}
-              disabled={!insightsAvailable || !selectedConnectionId}
-              title={!insightsAvailable ? '数据库洞察功能已禁用' : '选择目标表并生成洞察'}
-            >
-              数据洞察
-            </Button>
-            <Button
-              icon={<CommentOutlined />}
-              onClick={() => setCopilotDrawerVisible(true)}
-              disabled={!chatAvailable || !selectedConnectionId}
-              title={!chatAvailable ? 'AI对话功能已禁用' : '打开 AI Copilot 助手'}
-            >
-              AI助手
-            </Button>
-            {/* @AI-Begin Fx3Tn 20260626 Claude */}
-            <Dropdown
-              trigger={['click']}
-              onOpenChange={(open) => { if (open) loadSnippets(); }}
-              menu={{
-                items: snippets.length === 0
-                  ? [{ key: 'empty', label: <span style={{ color: '#999' }}>暂无收藏</span>, disabled: true }]
-                  : snippets.map((s) => ({
-                      key: String(s.id),
-                      label: <Tooltip title={s.content} placement="right"><span>{s.name}</span></Tooltip>,
-                    })) as MenuProps['items'],
-                onClick: ({ key }) => {
-                  const s = snippets.find((x) => String(x.id) === key);
-                  if (s) { setSql(s.content); message.success(`已应用：${s.name}`); }
-                },
-              }}
-            >
-              <Button icon={<StarOutlined />}>我的收藏</Button>
-            </Dropdown>
-            {/* @AI-End Fx3Tn 20260626 Claude */}
-          </Space>
         </Space>
       </Card>
 
       {queryResults.length > 0 && (
-        <Card>
+        <Card bodyStyle={{ padding: 16 }}>
           <Tabs
             activeKey={activeTab}
             onChange={setActiveTab}
@@ -2915,6 +3215,26 @@ const QueryEditor: React.FC = () => {
                       );
                     }
                     // 正常SELECT结果渲染
+                    // @AI-Begin Mn8oP 20260813 Claude
+                    // 计算当前页展示的数据行，用于 dataSource 与按行数决定滚动高度
+                    const tableData = (() => {
+                      const data = searchText.trim()
+                        ? currentFilteredRecords.slice(
+                            (currentPagination.current - 1) * currentPagination.pageSize,
+                            currentPagination.current * currentPagination.pageSize
+                          )
+                        : currentFilteredRecords;
+                      // 如果只有一行且所有值都是null，说明是占位行，返回空数组以显示表头但不显示数据行
+                      if (data.length === 1) {
+                        const firstRow = data[0];
+                        const allNull = Object.values(firstRow).every(val => val === null || val === undefined);
+                        if (allNull) {
+                          return [];
+                        }
+                      }
+                      return data;
+                    })();
+                    // @AI-End Mn8oP 20260813 Claude
                     return (
                       <React.Fragment>
                     <div style={{ marginBottom: 16 }}>
@@ -3040,26 +3360,7 @@ const QueryEditor: React.FC = () => {
                     <div ref={tableContainerRef}>
                       <Table
                         columns={columns}
-                        dataSource={
-                          (() => {
-                            const data = searchText.trim()
-                              ? currentFilteredRecords.slice(
-                                  (currentPagination.current - 1) * currentPagination.pageSize,
-                                  currentPagination.current * currentPagination.pageSize
-                                )
-                              : currentFilteredRecords;
-                            
-                            // 如果只有一行且所有值都是null，说明是占位行，返回空数组以显示表头但不显示数据行
-                            if (data.length === 1) {
-                              const firstRow = data[0];
-                              const allNull = Object.values(firstRow).every(val => val === null || val === undefined);
-                              if (allNull) {
-                                return [];
-                              }
-                            }
-                            return data;
-                          })()
-                        }
+                        dataSource={tableData}
                         locale={{
                           emptyText: queryResult.total === 0 ? '查询结果为空' : '暂无数据'
                         }}
@@ -3101,15 +3402,16 @@ const QueryEditor: React.FC = () => {
                                 },
                               }
                         }
-                        scroll={{ x: 'max-content', y: 600 }}
+                        scroll={{ x: 'max-content', y: tableData.length > RESULT_TABLE_MAX_ROWS ? RESULT_TABLE_MAX_ROWS * RESULT_TABLE_ROW_HEIGHT : undefined }}
                         size="small"
                         bordered
+                        className="query-result-table"
                         onRow={(record) => ({
                           onDoubleClick: canExecuteUpdate ? () => handleEdit(record) : undefined,
                           style: { cursor: canExecuteUpdate ? 'pointer' : 'default' },
                         })}
                         style={{
-                          fontSize: '13px',
+                          fontSize: '11px',
                         }}
                       />
                     </div>
@@ -4530,6 +4832,89 @@ const QueryEditor: React.FC = () => {
         />
       </Modal>
 
+      {/* @AI-Begin Xp9fV 20260814 Claude */}
+      {/* 执行计划弹窗：展示当前 SQL 的原生执行计划树，并可叠加 AI 解读 */}
+      <Modal
+        title="执行计划"
+        open={explainModalVisible}
+        onCancel={() => {
+          setExplainModalVisible(false);
+          setExplainTree(undefined);
+          setExplainAnalysis('');
+        }}
+        footer={[
+          <Button key="close" onClick={() => {
+            setExplainModalVisible(false);
+            setExplainTree(undefined);
+            setExplainAnalysis('');
+          }}>
+            关闭
+          </Button>,
+        ]}
+        width={900}
+        style={{ top: 20 }}
+      >
+        <div style={{ marginBottom: 12 }}>
+          <Text type="secondary">SQL:</Text>
+          <pre style={{
+            background: '#f5f5f5',
+            padding: '8px 12px',
+            borderRadius: '4px',
+            fontSize: '12px',
+            fontFamily: 'monospace',
+            maxHeight: '120px',
+            overflow: 'auto',
+            wordBreak: 'break-all',
+            whiteSpace: 'pre-wrap',
+          }}>
+            {explainSql}
+          </pre>
+        </div>
+        {explainLoading ? (
+          <div style={{ textAlign: 'center', padding: '40px' }}>
+            <Spin />
+            <div style={{ marginTop: 12 }}>正在获取执行计划...</div>
+          </div>
+        ) : (
+          <>
+            <ExplainPlanView tree={explainTree} />
+            {explainTree?.raw && (
+              <Collapse style={{ marginTop: 12 }}>
+                <Panel header="原始执行计划" key="raw">
+                  <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-all', fontSize: 12, fontFamily: 'monospace', maxHeight: 240, overflow: 'auto' }}>
+                    {explainTree.raw}
+                  </pre>
+                </Panel>
+              </Collapse>
+            )}
+            <div style={{ marginTop: 12 }}>
+              <Button
+                icon={<RobotOutlined />}
+                loading={explainAnalyzing}
+                disabled={!aiEnabled || !explainTree || !explainTree.root}
+                onClick={handleExplainAnalyze}
+                title={!aiEnabled ? 'AI 功能已禁用' : 'AI 解读执行计划并给出优化建议'}
+              >
+                AI 解读
+              </Button>
+            </div>
+            {(explainAnalyzing || explainAnalysis) && (
+              <Card size="small" style={{ marginTop: 12 }} title={<span><RobotOutlined /> AI 解读与优化建议</span>}>
+                <Spin spinning={explainAnalyzing}>
+                  {/* @AI-Begin Md2sL 20260814 Claude */}
+                  {/* 用 Markdown 渲染 AI 解读结果，替代纯文本展示 */}
+                  <div className="markdown-body">
+                    <ReactMarkdown>{explainAnalysis || '正在分析…'}</ReactMarkdown>
+                  </div>
+                  {/* @AI-End Md2sL 20260814 Claude */}
+                </Spin>
+              </Card>
+            )}
+          </>
+        )}
+      </Modal>
+      {/* @AI-End Xp9fV 20260814 Claude */}
+
       <Drawer
         title="AI Copilot 助手"
         placement="right"
@@ -4540,6 +4925,9 @@ const QueryEditor: React.FC = () => {
       >
         <AIChatPanel initialConnectionId={selectedConnectionId} embedded />
       </Drawer>
+      {/* @AI-Begin P1qR2 20260813 Claude */}
+      </div>
+      {/* @AI-End P1qR2 20260813 Claude */}
     </div>
   );
 

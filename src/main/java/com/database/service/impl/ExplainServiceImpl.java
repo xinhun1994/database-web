@@ -133,6 +133,11 @@ public class ExplainServiceImpl implements ExplainService {
         req.setMessages(Arrays.asList(
                 new Message("system", "你是资深数据库性能优化专家，擅长解读执行计划并给出优化建议。"),
                 new Message("user", prompt.toString())));
+        // @AI-Begin Ex1mT 20260814 Claude
+        // 解读提示词较长（含 Schema），且默认推理模型（如 deepseek-v4-flash）会先产出思考内容再给结论；
+        // 调大 maxTokens，避免结论被截断或 content 为空
+        req.setMaxTokens(8192);
+        // @AI-End Ex1mT 20260814 Claude
         LLMResponse resp = provider.chat(req);
         return resp != null ? resp.getContent() : null;
     }
