@@ -36,7 +36,10 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, requiredRoles
   }
 
   if (requiredRoles && requiredRoles.length > 0 && !hasAnyRole(requiredRoles)) {
-    return <Navigate to="/explorer" replace />;
+    // @AI-Begin hZ3tY 20260909 Claude Code
+    // 无权限访问目标页时兜底跳转 SQL 查询(/query 对所有角色开放)，与登录后默认页签保持一致
+    return <Navigate to="/query" replace />;
+    // @AI-End hZ3tY 20260909 Claude Code
   }
 
   return children;

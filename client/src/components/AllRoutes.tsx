@@ -50,7 +50,10 @@ const AllRoutes: React.FC = () => {
     return (
       <ProtectedRoute active>
         <Layout>
-          <Navigate to="/explorer" replace />
+          {/* @AI-Begin qW8kR 20260909 Claude Code */}
+          {/* 登录后默认页签统一为 SQL 查询(/query) */}
+          <Navigate to="/query" replace />
+          {/* @AI-End qW8kR 20260909 Claude Code */}
         </Layout>
       </ProtectedRoute>
     );
