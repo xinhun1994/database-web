@@ -3007,24 +3007,9 @@ const QueryEditor: React.FC = () => {
               执行计划
             </Button>
             {/* @AI-End Xp8eU 20260814 Claude */}
-            <Button
-              icon={<SafetyCertificateOutlined />}
-              onClick={handleAuditSQL}
-              loading={auditLoading}
-              disabled={!sqlAuditAvailable || !selectedConnectionId || !sql.trim()}
-              title={!sqlAuditAvailable ? 'SQL安全审计功能已禁用' : 'SQL安全审计'}
-            >
-              安全审计
-            </Button>
-            <Button
-              icon={<BulbOutlined />}
-              onClick={handleGenerateInsights}
-              loading={insightsLoading || insightsSetupLoading}
-              disabled={!insightsAvailable || !selectedConnectionId}
-              title={!insightsAvailable ? '数据库洞察功能已禁用' : '选择目标表并生成洞察'}
-            >
-              数据洞察
-            </Button>
+            {/* @AI-Begin rT9wQ 20260824 Claude */}
+            {/* 已移除安全审计、数据洞察按钮 */}
+            {/* @AI-End rT9wQ 20260824 Claude */}
             <Button
               icon={<CommentOutlined />}
               onClick={() => setCopilotDrawerVisible(true)}
@@ -3237,8 +3222,10 @@ const QueryEditor: React.FC = () => {
                     // @AI-End Mn8oP 20260813 Claude
                     return (
                       <React.Fragment>
-                    <div style={{ marginBottom: 16 }}>
-                      <Space>
+                    {/* @AI-Begin kV2xS 20260824 Claude */}
+                    {/* 使用 flex 布局替代 float，防止右侧操作按钮溢出左侧连接树区域 */}
+                    <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                      <Space style={{ flexShrink: 0 }}>
                         <Tag color="blue">
                           共 {queryResult.total} 条记录
                           {searchText && (
@@ -3255,7 +3242,8 @@ const QueryEditor: React.FC = () => {
                           </Tag>
                         )}
                       </Space>
-                      <Space style={{ float: 'right' }}>
+                      <Space style={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                    {/* @AI-End kV2xS 20260824 Claude */}
                         <Button
                           icon={<BarChartOutlined />}
                           onClick={() => handleAnalyzeQueryResult(queryResult, item.sql)}
