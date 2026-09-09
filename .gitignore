@@ -17,6 +17,10 @@ hs_err_pid*
 # @AI-Begin k3mZ9 20260512 @@Qoder
 .claude/
 # @AI-End k3mZ9 20260512 @@Qoder
+# @AI-Begin wB7dQ 20260909 Claude Code
+# WorkBuddy 本地 AI 工具工作区，不提交
+.workbuddy/
+# @AI-End wB7dQ 20260909 Claude Code
 # H2 database files
 data/
 *.mv.db
