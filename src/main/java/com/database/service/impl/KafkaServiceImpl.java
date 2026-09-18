@@ -289,10 +289,18 @@ public class KafkaServiceImpl implements KafkaService {
         return kafkaMessageOperations.produceBatch(connectionId, topic, request);
     }
 
+    // @AI-Begin b6N2r 20260909 Claude
     @Override
-    public void deleteMessages(long connectionId, String topic, com.database.dto.kafka.KafkaDeleteMessagesRequest request) {
-        kafkaMessageOperations.deleteMessages(connectionId, topic, request);
+    public com.database.dto.kafka.KafkaDeleteMessagesResultDto deleteMessages(long connectionId, String topic, com.database.dto.kafka.KafkaDeleteMessagesRequest request) {
+        return kafkaMessageOperations.deleteMessages(connectionId, topic, request);
     }
+
+    @Override
+    public org.springframework.data.domain.Page<com.database.dto.kafka.KafkaMessageAuditDto> listDeleteAudits(
+            long connectionId, String topic, java.time.LocalDateTime from, java.time.LocalDateTime to, int page, int size) {
+        return kafkaMessageOperations.listDeleteAudits(connectionId, topic, from, to, page, size);
+    }
+    // @AI-End b6N2r 20260909 Claude
 
     @Override
     public void resendMessages(long connectionId, com.database.dto.kafka.KafkaResendBatchRequest request) {

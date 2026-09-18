@@ -27,6 +27,11 @@ import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.header.Header;
 import org.springframework.beans.factory.annotation.Value;
+// @AI-Begin j8W3e 20260909 Claude
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+// @AI-End j8W3e 20260909 Claude
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
@@ -34,9 +39,16 @@ import org.springframework.stereotype.Component;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+// @AI-Begin h2K6p 20260909 Claude
+import java.time.LocalDateTime;
+// @AI-End h2K6p 20260909 Claude
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+// @AI-Begin v2Q6r 20260909 Claude
+import java.util.HashSet;
+import java.util.Set;
+// @AI-End v2Q6r 20260909 Claude
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -407,54 +419,147 @@ public class KafkaMessageOperations {
         return resp;
     }
 
-    // @AI-Begin v4R2s 20260512 @@Qoder
-    public void deleteMessages(long connectionId, String topic, KafkaDeleteMessagesRequest request) {
-        if (request.getPartitions() == null || request.getPartitions().isEmpty()) {
-            throw AiServiceException.badRequest("partitions 不能为空");
-        }
+    // @AI-Begin q3N8v 20260909 Claude
+    public KafkaDeleteMessagesResultDto deleteMessages(long connectionId, String topic, KafkaDeleteMessagesRequest request) {
+        List<KafkaPartitionDeleteSpecDto> specs = request.getPartitions();
+        String reason = request.getReason();
+        validateDeleteSpecs(specs, reason);
         ConnectionDTO dto = requireKafkaDto(connectionId);
         int saslIdx = request.getSaslUserIndex() != null ? request.getSaslUserIndex() : 0;
         AdminClient admin = kafkaConnectionManager.getAdminClient(dto, connectionId, saslIdx);
         String user = currentUsername();
-        for (KafkaPartitionDeleteSpecDto spec : request.getPartitions()) {
+
+        Map<TopicPartition, RecordsToDelete> toDelete = new LinkedHashMap<>();
+        for (KafkaPartitionDeleteSpecDto spec : specs) {
+            toDelete.put(new TopicPartition(topic, spec.getPartition()),
+                RecordsToDelete.beforeOffset(spec.getBeforeOffset()));
+        }
+
+        Map<TopicPartition, KafkaFuture<DeletedRecords>> futures;
+        try {
+            futures = admin.deleteRecords(toDelete).lowWatermarks();
+        } catch (Exception e) {
+            log.error("删除消息请求提交失败, connectionId={}, topic={}", connectionId, topic, e);
+            throw new AiServiceException(400, "删除消息失败: " + e.getMessage());
+        }
+
+        List<KafkaPartitionDeleteResultDto> results = new ArrayList<>();
+        List<String> failures = new ArrayList<>();
+        List<Integer> succeededPartitions = new ArrayList<>();
+        for (KafkaPartitionDeleteSpecDto spec : specs) {
+            TopicPartition tp = new TopicPartition(topic, spec.getPartition());
+            KafkaPartitionDeleteResultDto item = new KafkaPartitionDeleteResultDto();
+            item.setPartition(spec.getPartition());
+            item.setRequestedBeforeOffset(spec.getBeforeOffset());
+            try {
+                // 逐分区独立等待：单个分区失败不影响其他分区生效，且成功分区立即落审计
+                DeletedRecords deleted = futures.get(tp).get(ADMIN_TIMEOUT_SEC, TimeUnit.SECONDS);
+                item.setLowWatermark(deleted.lowWatermark());
+                item.setSuccess(true);
+                succeededPartitions.add(spec.getPartition());
+                saveDeleteAuditQuietly(connectionId, topic, spec, user, reason);
+            } catch (Exception e) {
+                item.setSuccess(false);
+                item.setErrorMessage(e.getMessage());
+                failures.add("分区" + spec.getPartition() + "(" + e.getMessage() + ")");
+                log.warn("分区 {} 删除消息失败, topic={}", spec.getPartition(), topic, e);
+            }
+            results.add(item);
+        }
+
+        KafkaDeleteMessagesResultDto out = new KafkaDeleteMessagesResultDto();
+        out.setResults(results);
+        out.setSuccessCount(succeededPartitions.size());
+        out.setFailureCount(failures.size());
+        if (!failures.isEmpty()) {
+            log.warn("部分分区删除失败, connectionId={}, topic={}, 成功分区={}, 失败={}",
+                connectionId, topic, succeededPartitions, failures);
+            throw new AiServiceException(400, "部分分区删除失败: " + String.join("、", failures)
+                + "；成功分区 " + succeededPartitions + " 已生效并记录审计");
+        }
+        return out;
+    }
+
+    private void validateDeleteSpecs(List<KafkaPartitionDeleteSpecDto> specs, String reason) {
+        if (specs == null || specs.isEmpty()) {
+            throw AiServiceException.badRequest("partitions 不能为空");
+        }
+        if (reason == null || reason.isBlank()) {
+            throw AiServiceException.badRequest("删除原因必填");
+        }
+        Set<Integer> seen = new HashSet<>();
+        for (KafkaPartitionDeleteSpecDto spec : specs) {
             if (spec.getBeforeOffset() <= 0) {
                 throw AiServiceException.badRequest("beforeOffset 必须大于 0");
             }
-        }
-        Map<TopicPartition, RecordsToDelete> toDelete = new HashMap<>();
-        for (KafkaPartitionDeleteSpecDto spec : request.getPartitions()) {
-            toDelete.put(new TopicPartition(topic, spec.getPartition()), RecordsToDelete.beforeOffset(spec.getBeforeOffset()));
-        }
-        try {
-            Map<TopicPartition, KafkaFuture<DeletedRecords>> fut = admin.deleteRecords(toDelete).lowWatermarks();
-            for (var e : fut.entrySet()) {
-                e.getValue().get(ADMIN_TIMEOUT_SEC, TimeUnit.SECONDS);
+            if (!seen.add(spec.getPartition())) {
+                throw AiServiceException.badRequest("分区重复: " + spec.getPartition());
             }
-        } catch (Exception e) {
-            log.error("deleteRecords failed", e);
-            throw new AiServiceException(400, "删除消息失败: " + e.getMessage());
-        }
-        for (KafkaPartitionDeleteSpecDto spec : request.getPartitions()) {
-            KafkaMessageAudit audit = new KafkaMessageAudit();
-            audit.setConnectionId(connectionId);
-            audit.setTopic(topic);
-            audit.setPartitionNum(spec.getPartition());
-            audit.setOffset(spec.getBeforeOffset() - 1);
-            audit.setMessageKey(null);
-            try {
-                audit.setMessageValue(objectMapper.writeValueAsString(Map.of(
-                    "type", "prefix-delete",
-                    "beforeOffset", spec.getBeforeOffset())));
-            } catch (JsonProcessingException e) {
-                audit.setMessageValue("{\"type\":\"prefix-delete\"}");
-            }
-            audit.setHeaders(null);
-            audit.setDeletedBy(user);
-            audit.setReason(request.getReason());
-            kafkaMessageAuditRepository.save(audit);
         }
     }
-    // @AI-End v4R2s 20260512 @@Qoder
+
+    private void saveDeleteAuditQuietly(long connectionId, String topic,
+                                        KafkaPartitionDeleteSpecDto spec, String user, String reason) {
+        try {
+            kafkaMessageAuditRepository.save(buildDeleteAudit(connectionId, topic, spec, user, reason));
+        } catch (Exception e) {
+            // broker 端删除已生效，审计落库失败仅记录日志，不能伪装成删除失败
+            log.error("删除审计写入失败但 broker 删除已生效, connectionId={}, topic={}, partition={}",
+                connectionId, topic, spec.getPartition(), e);
+        }
+    }
+
+    private KafkaMessageAudit buildDeleteAudit(long connectionId, String topic,
+                                               KafkaPartitionDeleteSpecDto spec, String user, String reason) {
+        KafkaMessageAudit audit = new KafkaMessageAudit();
+        audit.setConnectionId(connectionId);
+        audit.setTopic(topic);
+        audit.setPartitionNum(spec.getPartition());
+        audit.setOffset(spec.getBeforeOffset() - 1);
+        audit.setMessageKey(null);
+        try {
+            audit.setMessageValue(objectMapper.writeValueAsString(Map.of(
+                "type", "prefix-delete",
+                "beforeOffset", spec.getBeforeOffset())));
+        } catch (JsonProcessingException e) {
+            audit.setMessageValue("{\"type\":\"prefix-delete\"}");
+        }
+        audit.setHeaders(null);
+        audit.setDeletedBy(user);
+        audit.setReason(reason);
+        return audit;
+    }
+
+    public Page<KafkaMessageAuditDto> listDeleteAudits(long connectionId, String topic,
+                                                       LocalDateTime from, LocalDateTime to,
+                                                       int page, int size) {
+        requireKafkaDto(connectionId);
+        Pageable pg = PageRequest.of(Math.max(0, page - 1), Math.max(1, Math.min(size, 200)));
+        Page<KafkaMessageAudit> audits;
+        if (topic == null || topic.isBlank()) {
+            audits = kafkaMessageAuditRepository
+                .findByConnectionIdAndDeletedAtBetweenOrderByDeletedAtDesc(connectionId, from, to, pg);
+        } else {
+            audits = kafkaMessageAuditRepository
+                .findByConnectionIdAndTopicAndDeletedAtBetweenOrderByDeletedAtDesc(
+                    connectionId, topic, from, to, pg);
+        }
+        return audits.map(this::toAuditDto);
+    }
+
+    private KafkaMessageAuditDto toAuditDto(KafkaMessageAudit a) {
+        KafkaMessageAuditDto d = new KafkaMessageAuditDto();
+        d.setId(a.getId());
+        d.setTopic(a.getTopic());
+        d.setPartitionNum(a.getPartitionNum());
+        d.setOffset(a.getOffset());
+        d.setBeforeOffset(a.getOffset() == null ? null : a.getOffset() + 1);
+        d.setDeletedBy(a.getDeletedBy());
+        d.setReason(a.getReason());
+        d.setDeletedAt(a.getDeletedAt());
+        return d;
+    }
+    // @AI-End q3N8v 20260909 Claude
 
     private String currentUsername() {
         Authentication a = SecurityContextHolder.getContext().getAuthentication();

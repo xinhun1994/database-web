@@ -4,6 +4,10 @@ import com.database.dto.kafka.KafkaAsyncSearchAcceptedDto;
 import com.database.dto.kafka.KafkaAsyncSearchStatusDto;
 import com.database.dto.kafka.KafkaConsumerGroupSummaryDto;
 import com.database.dto.kafka.KafkaConsumerMemberDto;
+// @AI-Begin k8M3q 20260909 Claude
+import com.database.dto.kafka.KafkaDeleteMessagesResultDto;
+import com.database.dto.kafka.KafkaMessageAuditDto;
+// @AI-End k8M3q 20260909 Claude
 import com.database.dto.kafka.KafkaDeleteMessagesRequest;
 import com.database.dto.kafka.KafkaHistorySummaryBucketDto;
 import com.database.dto.kafka.KafkaMessageSearchPageDto;
@@ -43,7 +47,12 @@ public interface KafkaService {
 
     KafkaProduceBatchResponseDto produceMessages(long connectionId, String topic, KafkaProduceBatchRequest request);
 
-    void deleteMessages(long connectionId, String topic, KafkaDeleteMessagesRequest request);
+    // @AI-Begin u5H9t 20260909 Claude
+    KafkaDeleteMessagesResultDto deleteMessages(long connectionId, String topic, KafkaDeleteMessagesRequest request);
+
+    /** 分页查询消息删除审计记录；topic 为空时查该连接全部 Topic */
+    Page<KafkaMessageAuditDto> listDeleteAudits(long connectionId, String topic, LocalDateTime from, LocalDateTime to, int page, int size);
+    // @AI-End u5H9t 20260909 Claude
 
     void resendMessages(long connectionId, KafkaResendBatchRequest request);
 

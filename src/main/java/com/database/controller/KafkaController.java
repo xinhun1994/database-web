@@ -138,13 +138,28 @@ public class KafkaController {
     // @AI-Begin Bd6Ct 20260625 Claude
     @RequireResourceAccess(permission = "WRITE")
     // @AI-End Bd6Ct 20260625 Claude
-    public Result<Void> deleteMessages(
+    // @AI-Begin v9K4s 20260909 Claude
+    public Result<KafkaDeleteMessagesResultDto> deleteMessages(
         @PathVariable long connectionId,
         @PathVariable String topic,
         @Valid @RequestBody KafkaDeleteMessagesRequest request) {
-        kafkaService.deleteMessages(connectionId, topic, request);
-        return Result.success(null);
+        return Result.success(kafkaService.deleteMessages(connectionId, topic, request));
     }
+    // @AI-End v9K4s 20260909 Claude
+
+    // @AI-Begin w3P7n 20260909 Claude
+    @GetMapping("/{connectionId}/message-audits")
+    @RequireRole({"ADMIN", "EXECUTE"})
+    public Result<Page<KafkaMessageAuditDto>> messageAudits(
+        @PathVariable long connectionId,
+        @RequestParam(required = false) String topic,
+        @RequestParam @DateTimeFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss") LocalDateTime from,
+        @RequestParam @DateTimeFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss") LocalDateTime to,
+        @RequestParam(required = false, defaultValue = "1") int page,
+        @RequestParam(required = false, defaultValue = "20") int size) {
+        return Result.success(kafkaService.listDeleteAudits(connectionId, topic, from, to, page, size));
+    }
+    // @AI-End w3P7n 20260909 Claude
 
     @PostMapping("/{connectionId}/messages/resend")
     @RequireRole({"ADMIN", "EXECUTE"})

@@ -19,11 +19,15 @@ import {
   Typography,
   message,
 } from 'antd';
-import { PlusOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import { PlusOutlined, ReloadOutlined, ThunderboltOutlined, DeleteOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import api from '../utils/api';
 import type { ConnectionConfig } from '../types';
+// @AI-Begin a2F7x 20260909 Claude
+import DeleteMessagesModal, { type KafkaDeletePartitionSpec } from './kafka/DeleteMessagesModal';
+import KafkaMessageAuditTab from './kafka/KafkaMessageAuditTab';
+// @AI-End a2F7x 20260909 Claude
 
 const { Title, Text } = Typography;
 const { RangePicker } = DatePicker;
@@ -91,6 +95,30 @@ const KafkaManager: React.FC = () => {
   // @AI-Begin h7K3m 20260512 @@Qoder
   const searchSeqRef = useRef(0);
   // @AI-End h7K3m 20260512 @@Qoder
+  // @AI-Begin z8C3v 20260909 Claude
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deleteInitialSpecs, setDeleteInitialSpecs] = useState<KafkaDeletePartitionSpec[]>([]);
+
+  // 将勾选消息按分区聚合，beforeOffset 取该分区所选最大 offset + 1
+  const buildDeleteSpecs = (rows: KafkaMessageRow[]): KafkaDeletePartitionSpec[] => {
+    const maxOffsetByPartition = new Map<number, number>();
+    rows.forEach((r) => {
+      const cur = maxOffsetByPartition.get(r.partition);
+      if (cur === undefined || r.offset > cur) {
+        maxOffsetByPartition.set(r.partition, r.offset);
+      }
+    });
+    return Array.from(maxOffsetByPartition.entries()).map(([partition, maxOffset]) => ({
+      partition,
+      beforeOffset: maxOffset + 1,
+    }));
+  };
+
+  const openDeleteModal = (specs: KafkaDeletePartitionSpec[]) => {
+    setDeleteInitialSpecs(specs);
+    setDeleteModalOpen(true);
+  };
+  // @AI-End z8C3v 20260909 Claude
 
   const kafkaConnections = useMemo(
     () => connections.filter((c) => c.databaseType === 'kafka' && c.id != null),
@@ -461,18 +489,32 @@ const KafkaManager: React.FC = () => {
     {
       title: '操作',
       key: 'msgOp',
-      width: 100,
+      // @AI-Begin m6K2p 20260909 Claude
+      width: 150,
       render: (_, row) => (
-        <Button
-          type="link"
-          size="small"
-          icon={<ThunderboltOutlined />}
-          disabled={!connectionId || !selectedTopic}
-          onClick={() => resendMessages([row])}
-        >
-          重发
-        </Button>
+        <Space size="small">
+          <Button
+            type="link"
+            size="small"
+            icon={<ThunderboltOutlined />}
+            disabled={!connectionId || !selectedTopic}
+            onClick={() => resendMessages([row])}
+          >
+            重发
+          </Button>
+          <Button
+            type="link"
+            size="small"
+            danger
+            icon={<DeleteOutlined />}
+            disabled={!connectionId || !selectedTopic}
+            onClick={() => openDeleteModal([{ partition: row.partition, beforeOffset: row.offset + 1 }])}
+          >
+            删除
+          </Button>
+        </Space>
       ),
+      // @AI-End m6K2p 20260909 Claude
     },
   ];
 
@@ -631,6 +673,32 @@ const KafkaManager: React.FC = () => {
                       批量重发
                     </Button>
                   </Popconfirm>
+                  {/* @AI-Begin q4W9d 20260909 Claude */}
+                  <Popconfirm
+                    title="按所选消息聚合分区位点前缀删除？"
+                    description="每分区取所选最大 offset+1 作为 beforeOffset，将删除该位点之前的全部消息，不可恢复。"
+                    disabled={!selectedMsgKeys.length}
+                    onConfirm={() => {
+                      const keySet = new Set(selectedMsgKeys.map(String));
+                      const rows = messages.filter((m) => keySet.has(`${m.partition}-${m.offset}`));
+                      openDeleteModal(buildDeleteSpecs(rows));
+                    }}
+                  >
+                    <Button danger icon={<DeleteOutlined />} disabled={!connectionId || !selectedTopic || !selectedMsgKeys.length}>
+                      批量删除
+                    </Button>
+                  </Popconfirm>
+                  <Button
+                    danger
+                    ghost
+                    type="primary"
+                    icon={<DeleteOutlined />}
+                    disabled={!connectionId || !selectedTopic}
+                    onClick={() => openDeleteModal([])}
+                  >
+                    按位点删除
+                  </Button>
+                  {/* @AI-End q4W9d 20260909 Claude */}
                 </Form>
                 <Table<KafkaMessageRow>
                   style={{ marginTop: 16 }}
@@ -708,6 +776,15 @@ const KafkaManager: React.FC = () => {
               </Card>
             ),
           },
+          // @AI-Begin n5R8v 20260909 Claude
+          {
+            key: 'message-audits',
+            label: '删除记录',
+            children: (
+              <KafkaMessageAuditTab connectionId={connectionId ?? 0} active={activeTab === 'message-audits'} />
+            ),
+          },
+          // @AI-End n5R8v 20260909 Claude
         ]}
       />
 
@@ -766,6 +843,23 @@ const KafkaManager: React.FC = () => {
           </Form.Item>
         </Form>
       </Modal>
+
+      {/* @AI-Begin e7T3s 20260909 Claude */}
+      {connectionId && selectedTopic && (
+        <DeleteMessagesModal
+          open={deleteModalOpen}
+          connectionId={connectionId}
+          topic={selectedTopic}
+          initialSpecs={deleteInitialSpecs}
+          onClose={() => setDeleteModalOpen(false)}
+          onDeleted={() => {
+            setDeleteModalOpen(false);
+            setSelectedMsgKeys([]);
+            searchMessages(msgPage);
+          }}
+        />
+      )}
+      {/* @AI-End e7T3s 20260909 Claude */}
 
       <Drawer title={`消费进度 · ${lagGroupId}`} open={lagDrawerOpen} onClose={() => setLagDrawerOpen(false)} width={780}>
         <Table
