@@ -21,11 +21,15 @@
     </parent>
 
     <properties>
-        <java.version>21</java.version>
+        <!-- @AI-Begin Pm3K7 20260918 Claude-->
+        <java.version>17</java.version>
+        <!-- @AI-End Pm3K7 20260918 Claude-->
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
-        <maven.compiler.source>21</maven.compiler.source>
-        <maven.compiler.target>21</maven.compiler.target>
+        <!-- @AI-Begin Qr8Xn 20260918 Claude-->
+        <maven.compiler.source>17</maven.compiler.source>
+        <maven.compiler.target>17</maven.compiler.target>
+        <!-- @AI-End Qr8Xn 20260918 Claude-->
         <lombok.version>1.18.34</lombok.version>
     </properties>
 
@@ -106,6 +110,15 @@
             <artifactId>DmJdbcDriver8</artifactId>
             <version>8.1.4.48</version>
         </dependency>
+
+        <!-- @AI-Begin DmDl6 20260918 Claude -->
+        <!-- 达梦 Hibernate 方言（dm profile 用作内部库时必需；纯 drop-in 制品，无传递依赖） -->
+        <dependency>
+            <groupId>com.dameng</groupId>
+            <artifactId>DmDialect-for-hibernate5.6</artifactId>
+            <version>8.1.4.6</version>
+        </dependency>
+        <!-- @AI-End DmDl6 20260918 Claude -->
 
         <!-- 华为 GaussDB JDBC 驱动 -->
         <dependency>

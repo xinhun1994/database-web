@@ -9,7 +9,10 @@ import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
+import javax.servlet.http.HttpServletResponse;
 import javax.validation.ConstraintViolationException;
 import java.util.stream.Collectors;
 
@@ -77,6 +80,15 @@ public class GlobalAiExceptionHandler {
     @ExceptionHandler(RuntimeException.class)
     public ResponseEntity<Result<Void>> handleRuntimeException(RuntimeException ex) {
         log.error("运行时异常", ex);
+        // @AI-Begin Gh7Bz 20260918 Claude
+        // 序列化中途失败（Jackson 抛 InvalidDefinitionException 后被包成 HttpMessageConversionException，
+        // 属 NestedRuntimeException 即 RuntimeException，会落到这里）时，响应里已经残留了
+        // 一段写了一半的 body。必须先把残留内容丢掉，否则 500 的 JSON 会被追加在残body后面，
+        // 客户端拿到两段拼接的非法 JSON。
+        if (discardPartialBody()) {
+            return null;
+        }
+        // @AI-End Gh7Bz 20260918 Claude
         String message = ex.getMessage();
         if (message == null || message.trim().isEmpty()) {
             message = "系统繁忙，请稍后重试";
@@ -84,14 +96,48 @@ public class GlobalAiExceptionHandler {
         Result<Void> body = Result.error(500, message);
         return ResponseEntity.status(500).body(body);
     }
-    
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Result<Void>> handleGenericException(Exception ex) {
         log.error("系统异常", ex);
+        // @AI-Begin Gh9Nc 20260918 Claude
+        if (discardPartialBody()) {
+            return null;
+        }
+        // @AI-End Gh9Nc 20260918 Claude
         Result<Void> body = Result.error(500, "系统繁忙，请稍后重试");
         return ResponseEntity.status(500).body(body);
     }
-    
+
+    // @AI-Begin Gh5Yw 20260918 Claude
+    /**
+     * 丢弃响应中写了一半的残留 body，让本次错误响应保持完整可解析。
+     *
+     * <p>序列化中途失败时，响应缓冲区里已经留下了半截 JSON（实测此时响应尚未提交，
+     * {@code isCommitted()} 为 false，所以直接返回并不管用）；调用 resetBuffer 丢掉这段残留，
+     * 再由调用方写入结构完整的错误 JSON。一旦响应确已提交（例如 body 大到写满缓冲区已发出去），
+     * 就无从撤回，只能放弃写 body。
+     *
+     * @return true 表示响应已提交、调用方不应再写任何内容
+     */
+    private boolean discardPartialBody() {
+        ServletRequestAttributes attributes =
+                (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
+        if (attributes == null) {
+            return false;
+        }
+        HttpServletResponse response = attributes.getResponse();
+        if (response == null) {
+            return false;
+        }
+        if (response.isCommitted()) {
+            return true;
+        }
+        response.resetBuffer();
+        return false;
+    }
+    // @AI-End Gh5Yw 20260918 Claude
+
     private String formatFieldError(FieldError error) {
         return String.format("%s %s", error.getField(), error.getDefaultMessage());
     }

@@ -1,0 +1,56 @@
+# @AI-Begin DmPr7 20260918 Claude
+# 内部库（用户/连接配置/查询历史/系统设置/Kafka 审计等 20 张表）切换到外部达梦 DM8。
+#
+# 启用方式：
+#   SPRING_PROFILES_ACTIVE=dm
+#   java -jar database-web-1.0.5.jar --spring.profiles.active=dm
+#
+# 达梦 JDBC 驱动与 Hibernate 方言均已随构建打包（见 pom.xml 的 DmJdbcDriver8 与
+# DmDialect-for-hibernate5.6），无需再手工放置 jar。
+#
+# 环境变量：
+#   DM_PASSWORD     必填，达梦账号密码（密码不写死在配置文件中）
+#   DM_URL          选填，完整 JDBC URL
+#   DM_USERNAME     选填，达梦账号
+# 也可直接使用 Spring Boot 标准变量 SPRING_DATASOURCE_URL / SPRING_DATASOURCE_USERNAME /
+# SPRING_DATASOURCE_PASSWORD 覆盖，它们优先级高于本文件。
+#
+# 警告：URL 中的 KEYWORDS=(CONTEXT,SCHEMA) 不可省略。
+# DmOracleDialect 不会为标识符自动加引号，而 connection_config.schema 与
+# ai_conversations.context 是达梦保留字，缺少该参数会在启动阶段直接抛
+# Syntax error，应用无法起来。
+
+spring:
+  datasource:
+    # 达梦直连；KEYWORDS 里是被保留字占用的两个实体列名
+    url: ${DM_URL:jdbc:dm://172.80.13.11:5236?KEYWORDS=(CONTEXT,SCHEMA)}
+    driver-class-name: dm.jdbc.driver.DmDriver
+    username: ${DM_USERNAME:DB_UPDATE_TOOLS}
+    # 留空默认值，强制由环境变量注入，避免密码进版本库
+    password: ${DM_PASSWORD:}
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 5
+      connection-timeout: 30000
+      idle-timeout: 600000
+      max-lifetime: 1800000
+  jpa:
+    hibernate:
+      # 与 H2 模式保持一致；如需只校验既有表结构而不动 DDL，改成 validate
+      ddl-auto: update
+    show-sql: false
+    properties:
+      hibernate:
+        # 达梦为 Oracle 兼容模式（COMPATIBLE_MODE=2）；
+        # 若目标库是 MySQL 兼容模式，改用 org.hibernate.dialect.DmMysqlDialect
+        # @AI-Begin Wy6Rn 20260918 Claude
+        # 不用厂商 DmOracleDialect：它启动期会查 SYS.SYSOBJECTS 枚举序列，只有自身 schema 权限的
+        # 账号会报 No select privilege on object [SYS.SYSOBJECTS] 而起不来。子类跳过该查询。
+        dialect: com.database.config.DatabaseDmDialect
+        # @AI-End Wy6Rn 20260918 Claude
+        format_sql: true
+  # 达梦模式下 H2 控制台无意义
+  h2:
+    console:
+      enabled: false
+# @AI-End DmPr7 20260918 Claude

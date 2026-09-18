@@ -161,17 +161,14 @@ public class ConnectionGroupServiceImpl implements ConnectionGroupService {
         log.info("更新分组连接: groupId={}, connectionIds={}", groupId, connectionIds);
     }
     
+    // @AI-Begin Gs9Vt 20260918 Claude
     @Override
     public List<ConnectionGroup> findGroupsByConnectionId(Long connectionId) {
-        List<ConnectionGroupRelation> relations = relationRepository.findByConnectionId(connectionId);
-        return relations.stream()
-            .map(relation -> {
-                // 由于是LAZY加载，需要手动获取
-                return groupRepository.findById(relation.getGroupId()).orElse(null);
-            })
-            .filter(group -> group != null)
-            .collect(Collectors.toList());
+        // 走子查询一条 SQL 取回真实实体；先查关联再回查会拿到一级缓存里未初始化的代理，
+        // 序列化时 Jackson 会撞上代理内部字段而失败。详见 ConnectionGroupRepository#findByConnectionId。
+        return groupRepository.findByConnectionId(connectionId);
     }
+    // @AI-End Gs9Vt 20260918 Claude
     
     /**
      * 转换为详情DTO

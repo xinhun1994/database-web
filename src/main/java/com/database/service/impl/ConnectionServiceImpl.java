@@ -191,9 +191,14 @@ public class ConnectionServiceImpl implements ConnectionService {
         } else {
             config.setPort(dto.getPort());
         }
-        config.setDatabase(dto.getDatabase() != null ? dto.getDatabase() : "");
-        config.setUsername(dto.getUsername() != null ? dto.getUsername() : "");
-        config.setPassword(dto.getPassword() != null ? dto.getPassword() : "");
+        // @AI-Begin Cn9Wq 20260918 Claude
+        // 空串统一归一为 null，不再兜底成空串：这三列已改为可空，Kafka/Redis 连接本就不使用它们。
+        // 归一之后两种内部库存的是同一个值——达梦会把 '' 当作 NULL，不归一就会出现 H2 存 ''、
+        // 达梦存 NULL 的分歧。这里不做 trim，避免破坏首尾含空格的密码。
+        config.setDatabase(emptyToNull(dto.getDatabase()));
+        config.setUsername(emptyToNull(dto.getUsername()));
+        config.setPassword(emptyToNull(dto.getPassword()));
+        // @AI-End Cn9Wq 20260918 Claude
         config.setSchema(dto.getSchema());
         config.setAutoCommit(dto.getAutoCommit() != null ? dto.getAutoCommit() : true);
 
@@ -221,6 +226,13 @@ public class ConnectionServiceImpl implements ConnectionService {
         }
     }
     
+    // @AI-Begin Cn5Zr 20260918 Claude
+    /** 空串归一为 null；不做 trim，密码首尾的空格可能是有效字符。包内可见以便单测。 */
+    static String emptyToNull(String value) {
+        return value == null || value.isEmpty() ? null : value;
+    }
+    // @AI-End Cn5Zr 20260918 Claude
+
     /**
      * 将实体转换为DTO（用于查询时）
      */

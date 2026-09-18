@@ -1,11 +1,17 @@
 package com.database.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import lombok.Data;
 import javax.persistence.*;
 import java.time.LocalDateTime;
 
 @Entity
 @Table(name = "connection_config")
+// @AI-Begin Gf2Hk 20260918 Claude
+// 与 ConnectionGroup 同理：connection_group_relation.connection 是 LAZY @ManyToOne，会把本类型做成
+// 代理子类，Jackson 序列化代理时会在 hibernateLazyInitializer/ByteBuddyInterceptor 上报错。
+@JsonIgnoreProperties({"hibernateLazyInitializer", "handler"})
+// @AI-End Gf2Hk 20260918 Claude
 @Data
 public class ConnectionConfig {
     @Id
@@ -24,14 +30,19 @@ public class ConnectionConfig {
     @Column(nullable = false)
     private Integer port;
     
-    @Column(nullable = false)
+    // @AI-Begin Cn7Lp 20260918 Claude
+    // Kafka / Redis 连接不需要数据库名、用户名、密码（validateConnectionDTO 对这两类只校验 host），
+    // 故这三列必须允许为空。反过来说，达梦把空串 '' 视作 NULL，若维持 NOT NULL，
+    // 这两类连接一保存就会撞非空约束，H2 上则因不区分两者而看不出问题。
+    @Column
     private String database;
-    
-    @Column(nullable = false)
+
+    @Column
     private String username;
-    
-    @Column(nullable = false)
+
+    @Column
     private String password;
+    // @AI-End Cn7Lp 20260918 Claude
     
     private String schema;
     

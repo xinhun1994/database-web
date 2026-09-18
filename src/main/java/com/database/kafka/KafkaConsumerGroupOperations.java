@@ -29,7 +29,9 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Component;
 
-import java.sql.Timestamp;
+// @AI-Begin Kc3Ty 20260918 Claude
+// 移除 java.sql.Timestamp 导入：聚合查询改用 LocalDateTime 参数后不再使用
+// @AI-End Kc3Ty 20260918 Claude
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -238,17 +240,20 @@ public class KafkaConsumerGroupOperations {
     }
 
     public List<KafkaHistorySummaryBucketDto> historySummary(long connectionId, String groupId, LocalDateTime from, LocalDateTime to, String granularity) {
-        Timestamp tf = Timestamp.valueOf(from);
-        Timestamp tt = Timestamp.valueOf(to);
+        // @AI-Begin Kc4Nv 20260918 Claude
+        // 移除 Timestamp 包装：4 条聚合查询已改为跨库 JPQL，时间参数统一用 LocalDateTime
+        // @AI-End Kc4Nv 20260918 Claude
         boolean day = "day".equalsIgnoreCase(granularity);
         List<Object[]> raw;
+        // @AI-Begin Kc8Rm 20260918 Claude
         if (groupId == null || groupId.isBlank()) {
-            raw = day ? consumeHistoryRepository.summarizeByDay(connectionId, tf, tt)
-                : consumeHistoryRepository.summarizeByHour(connectionId, tf, tt);
+            raw = day ? consumeHistoryRepository.summarizeByDay(connectionId, from, to)
+                : consumeHistoryRepository.summarizeByHour(connectionId, from, to);
         } else {
-            raw = day ? consumeHistoryRepository.summarizeByDayForGroup(connectionId, groupId, tf, tt)
-                : consumeHistoryRepository.summarizeByHourForGroup(connectionId, groupId, tf, tt);
+            raw = day ? consumeHistoryRepository.summarizeByDayForGroup(connectionId, groupId, from, to)
+                : consumeHistoryRepository.summarizeByHourForGroup(connectionId, groupId, from, to);
         }
+        // @AI-End Kc8Rm 20260918 Claude
         List<KafkaHistorySummaryBucketDto> out = new ArrayList<>();
         for (Object[] row : raw) {
             KafkaHistorySummaryBucketDto b = new KafkaHistorySummaryBucketDto();
