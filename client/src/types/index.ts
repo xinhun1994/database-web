@@ -497,13 +497,23 @@ export interface AIFeatureFlagsDTO {
   auditEnforceOnExecute: boolean;
 }
 
+// @AI-Begin k8Vn3 20260929 Claude Code
+/** Provider 协议方言：generic 覆盖任意 OpenAI 兼容端点 */
+export type AIModelProviderType = 'generic' | 'deepseek' | 'doubao';
+
+export interface AIModelProviderEntryDTO extends AIModelProviderConfigDTO {
+  id: string;
+  name?: string;
+  type?: AIModelProviderType;
+}
+
 export interface AIModelSettingsDTO {
   enabled: boolean;
   defaultProvider: string;
-  deepseek: AIModelProviderConfigDTO;
-  doubao: AIModelProviderConfigDTO;
+  providers: AIModelProviderEntryDTO[];
   features: AIFeatureFlagsDTO;
 }
+// @AI-End k8Vn3 20260929 Claude Code
 
 // 统计查询相关类型定义
 export interface StatisticsQueryRequest {

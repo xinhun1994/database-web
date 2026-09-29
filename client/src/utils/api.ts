@@ -7,7 +7,11 @@ import {
 } from './transmitCrypto';
 
 // 定义 API baseURL 常量，确保一致性
-const API_BASE_URL = '/api';
+// @AI-Begin c2Nv8 20260918 Claude Code
+// 子路径部署：统一从 CRA PUBLIC_URL 派生（生产构建为 /database-web，npm start 开发态为 ''）
+export const BASE_PATH = (process.env.PUBLIC_URL || '').replace(/\/$/, '');
+export const API_BASE_URL = `${BASE_PATH}/api`;
+// @AI-End c2Nv8 20260918 Claude Code
 
 const api = axios.create({
   baseURL: API_BASE_URL,
@@ -62,7 +66,10 @@ api.interceptors.response.use(
     if (error.response?.status === 401) {
       // 未授权，清除 token 并跳转到登录页
       localStorage.removeItem('token');
-      window.location.href = '/login';
+      // @AI-Begin x6Yk3 20260918 Claude Code
+      // 整页跳转不经过 react-router，需手动带上子路径前缀
+      window.location.href = `${BASE_PATH}/login`;
+      // @AI-End x6Yk3 20260918 Claude Code
     }
     const message = error.response?.data?.message || error.message || '请求失败';
     return Promise.reject(new Error(message));

@@ -1,6 +1,9 @@
 package com.database.service.ai;
 
 import com.database.config.AIConfig;
+// @AI-Begin y4Dp9 20260929 Claude Code
+import com.database.service.AIModelConfigService;
+// @AI-End y4Dp9 20260929 Claude Code
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -25,6 +28,9 @@ public class AIResponseCacheService {
 
     private final AIConfig aiConfig;
     private final ObjectMapper objectMapper;
+    // @AI-Begin y4Dp9 20260929 Claude Code
+    private final AIModelConfigService aiModelConfigService;
+    // @AI-End y4Dp9 20260929 Claude Code
 
     private Cache<String, String> cache;
 
@@ -68,7 +74,11 @@ public class AIResponseCacheService {
 
     private String buildKey(String cacheType, Object request) {
         try {
-            String raw = cacheType + ":" + objectMapper.writeValueAsString(request);
+            // @AI-Begin y4Dp9 20260929 Claude Code
+            // key 必须含默认 Provider：切换模型后旧模型的缓存结果不可复用
+            String raw = cacheType + ":" + aiModelConfigService.getDefaultProvider()
+                    + ":" + objectMapper.writeValueAsString(request);
+            // @AI-End y4Dp9 20260929 Claude Code
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] hash = digest.digest(raw.getBytes(StandardCharsets.UTF_8));
             return Base64.getUrlEncoder().withoutPadding().encodeToString(hash);

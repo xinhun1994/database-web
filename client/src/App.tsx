@@ -18,7 +18,10 @@ const App: React.FC = () => {
       <AuthProvider>
         <AIConfigProvider>
           <TransactionProvider>
-            <Router>
+            {/* @AI-Begin b4Rm7 20260918 Claude Code */}
+            {/* basename 取 CRA PUBLIC_URL：生产构建为 /database-web，npm start 开发态为 '' */}
+            <Router basename={process.env.PUBLIC_URL}>
+            {/* @AI-End b4Rm7 20260918 Claude Code */}
               <Routes>
                 <Route path="/login" element={<Login />} />
                 <Route path="/*" element={<AllRoutes />} />

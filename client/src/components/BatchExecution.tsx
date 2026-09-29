@@ -44,7 +44,9 @@ import {
   EditOutlined,
 } from '@ant-design/icons';
 import type { UploadProps } from 'antd/es/upload';
-import api from '../utils/api';
+// @AI-Begin B1eT6 20260918 Claude Code
+import api, { API_BASE_URL } from '../utils/api';
+// @AI-End B1eT6 20260918 Claude Code
 import axios from 'axios';
 import { ConnectionConfig, ConnectionGroupDetail } from '../types';
 import { splitSqlScript } from '../utils/sqlSplitter';
@@ -851,7 +853,9 @@ const BatchExecution: React.FC = () => {
     updateProgress: (percent: number) => void,
     token: string | null
   ) => {
-    const result = await axios.post('/api/batch-execution/upload', formData, {
+    // @AI-Begin n3Hr7 20260918 Claude Code
+    const result = await axios.post(`${API_BASE_URL}/batch-execution/upload`, formData, {
+    // @AI-End n3Hr7 20260918 Claude Code
       headers: {
         'Content-Type': 'multipart/form-data',
         ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
@@ -1021,7 +1025,9 @@ const BatchExecution: React.FC = () => {
     token: string | null
   ) => {
     // 1. 初始化分片上传
-    const initResponse = await axios.post('/api/batch-execution/chunk/init', null, {
+    // @AI-Begin k5Jw9 20260918 Claude Code
+    const initResponse = await axios.post(`${API_BASE_URL}/batch-execution/chunk/init`, null, {
+    // @AI-End k5Jw9 20260918 Claude Code
       params: {
         fileName: file.name,
         fileSize: file.size,
@@ -1048,7 +1054,9 @@ const BatchExecution: React.FC = () => {
       chunkFormData.append('chunk', chunk);
       
       // 并行上传分片（最多同时上传3个分片，避免过多并发）
-      const chunkPromise = axios.post('/api/batch-execution/chunk/upload', chunkFormData, {
+      // @AI-Begin p8Ls2 20260918 Claude Code
+      const chunkPromise = axios.post(`${API_BASE_URL}/batch-execution/chunk/upload`, chunkFormData, {
+      // @AI-End p8Ls2 20260918 Claude Code
         headers: {
           'Content-Type': 'multipart/form-data',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
@@ -1090,7 +1098,9 @@ const BatchExecution: React.FC = () => {
     });
     
     try {
-      const completeResponse = await axios.post('/api/batch-execution/chunk/complete', null, {
+      // @AI-Begin q6Mt4 20260918 Claude Code
+      const completeResponse = await axios.post(`${API_BASE_URL}/batch-execution/chunk/complete`, null, {
+      // @AI-End q6Mt4 20260918 Claude Code
         params: { uploadId },
         headers: token ? { 'Authorization': `Bearer ${token}` } : {},
       });
@@ -1239,7 +1249,9 @@ const BatchExecution: React.FC = () => {
       
         // 执行上传
         console.log('开始上传文件，大小:', (file as File).size, 'bytes');
-        const uploadResult = await axios.post('/api/batch-execution/upload', formData, {
+        // @AI-Begin v9Nw1 20260918 Claude Code
+        const uploadResult = await axios.post(`${API_BASE_URL}/batch-execution/upload`, formData, {
+        // @AI-End v9Nw1 20260918 Claude Code
           params: { parseSql: parseSqlOnUpload },
           headers: {
             'Content-Type': 'multipart/form-data',

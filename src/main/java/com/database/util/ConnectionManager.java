@@ -608,15 +608,11 @@ public class ConnectionManager {
                     errorMessage = "Redis集群连接失败: " + e.getClass().getSimpleName();
                 }
                 return ConnectionTestResult.error(errorMessage);
-            } finally {
-                if (cluster != null) {
-                    try {
-                        cluster.close();
-                    } catch (Exception e) {
-                        log.warn("关闭JedisCluster连接失败", e);
-                    }
-                }
             }
+            // @AI-Begin J0dE1 20260921 Claude Code
+            // 注意：这里的 JedisCluster 来自 redisClusterCache 缓存的共享实例，
+            // 绝不能在 finally 中 close——close 会销毁全应用共享连接，且缓存不会重建已关闭实例
+            // @AI-End J0dE1 20260921 Claude Code
         } else {
             // 单机模式测试
             // 如果host是"cluster"占位符，说明应该是集群模式但配置有误

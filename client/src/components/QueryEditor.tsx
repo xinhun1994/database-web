@@ -1,4 +1,6 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+// @AI-Begin Q8wE3 20260922 Claude Code
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+// @AI-End Q8wE3 20260922 Claude Code
 // @AI-Begin ET006 20260626 Claude
 import { useNavigate } from 'react-router-dom';
 // @AI-End ET006 20260626 Claude
@@ -52,13 +54,21 @@ import {
   // @AI-Begin Xp4aQ 20260814 Claude
   PartitionOutlined,
   // @AI-End Xp4aQ 20260814 Claude
+  // @AI-Begin N3fH6 20260922 Claude Code
+  FolderOutlined,
+  // @AI-End N3fH6 20260922 Claude Code
 } from '@ant-design/icons';
-import api from '../utils/api';
+// @AI-Begin r2Ku8 20260918 Claude Code
+import api, { API_BASE_URL } from '../utils/api';
+// @AI-End r2Ku8 20260918 Claude Code
 import { formatDateTimeForDisplay } from '../utils/dateFormat';
 import { copyToClipboard } from '../utils/copyToClipboard';
 import axios from 'axios';
 import {
   ConnectionConfig,
+  // @AI-Begin W5tB7 20260922 Claude Code
+  ConnectionGroupDetail,
+  // @AI-End W5tB7 20260922 Claude Code
   QueryResult,
   SQLOptimizationRequest,
   SQLOptimizationResponse,
@@ -1495,7 +1505,9 @@ const QueryEditor: React.FC = () => {
       // 添加超时设置（5分钟）
       const response = await axios({
         method: 'POST',
-        url: '/api/query/export',
+        // @AI-Begin w4Px7 20260918 Claude Code
+        url: `${API_BASE_URL}/query/export`,
+        // @AI-End w4Px7 20260918 Claude Code
         data: exportData,
         responseType: 'blob',
         timeout: 300000, // 5分钟超时
@@ -2016,7 +2028,9 @@ const QueryEditor: React.FC = () => {
         headers['Authorization'] = `Bearer ${token}`;
       }
 
-      const response = await fetch('/api/ai/database/insights/stream', {
+      // @AI-Begin y7Qa3 20260918 Claude Code
+      const response = await fetch(`${API_BASE_URL}/ai/database/insights/stream`, {
+      // @AI-End y7Qa3 20260918 Claude Code
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
@@ -2862,67 +2876,190 @@ const QueryEditor: React.FC = () => {
     });
   };
 
-  // @AI-Begin J7kL8 20260813 Claude
-  // 连接树相关状态：左侧树按数据库类型分组，替换原「选择连接」下拉框
+  // 连接树相关状态：左侧树按「分组 → 数据库类型 → 连接」三级展示，替换原「选择连接」下拉框
   const [connectionSearch, setConnectionSearch] = useState<string>('');
   const [connectionExpandedKeys, setConnectionExpandedKeys] = useState<React.Key[]>([]);
+  // @AI-Begin R7tY5 20260922 Claude Code
+  // 连接分组明细；加载失败时静默处理，整树退化为仅「未分组」一层
+  const [connectionGroups, setConnectionGroups] = useState<ConnectionGroupDetail[]>([]);
 
-  // 连接加载完成后默认展开所有数据库类型分组
+  // 挂载后加载分组明细，用于左侧连接树按分组展示
   useEffect(() => {
-    if (connections.length > 0) {
-      setConnectionExpandedKeys(Array.from(new Set(connections.map((c) => `type-${c.databaseType}`))));
-    }
-  }, [connections]);
+    api
+      .get('/connection-group/details')
+      .then((res) => setConnectionGroups(res.data || []))
+      .catch(() => {});
+  }, []);
 
-  // 按数据库类型分组生成左侧连接树
-  const connectionTreeData = useMemo<DataNode[]>(() => {
-    const dbTypeLabelMap: Record<string, string> = {
-      oracle: 'Oracle',
-      mysql: 'MySQL',
-      dm: '达梦 (DM)',
-      gaussdb: 'GaussDB',
-      postgresql: 'PostgreSQL',
-      redis: 'Redis',
-      kafka: 'Kafka',
-    };
-    const typeOrder = ['oracle', 'mysql', 'dm', 'gaussdb', 'postgresql', 'redis', 'kafka'];
-    const keyword = connectionSearch.trim().toLowerCase();
-    const filtered = keyword
-      ? connections.filter((c) =>
-          [c.name, c.host, c.database].some((v) => (v || '').toLowerCase().includes(keyword))
-        )
-      : connections;
-    return typeOrder
-      .map((type): DataNode | null => {
-        const group = filtered.filter((c) => c.databaseType === type);
-        if (group.length === 0) return null;
+  // 构建「分组 → 数据库类型 → 连接」三级连接树；
+  // 组内连接均为同一数据库类型时省略类型层，连接直接挂在分组节点下
+  const buildConnectionTree = useCallback(
+    (keyword: string): { treeData: DataNode[]; parentKeys: React.Key[] } => {
+      const dbTypeLabelMap: Record<string, string> = {
+        oracle: 'Oracle',
+        mysql: 'MySQL',
+        dm: '达梦 (DM)',
+        gaussdb: 'GaussDB',
+        postgresql: 'PostgreSQL',
+        redis: 'Redis',
+        kafka: 'Kafka',
+      };
+      const typeOrder: Array<ConnectionConfig['databaseType']> = [
+        'oracle',
+        'mysql',
+        'dm',
+        'gaussdb',
+        'postgresql',
+        'redis',
+        'kafka',
+      ];
+      const kw = keyword.trim().toLowerCase();
+      const filtered = kw
+        ? connections.filter((c) =>
+            [c.name, c.host, c.database].some((v) => (v || '').toLowerCase().includes(kw))
+          )
+        : connections;
+      const connById = new Map<number, ConnectionConfig>();
+      filtered.forEach((c) => {
+        if (c.id != null) connById.set(c.id, c);
+      });
+
+      const treeData: DataNode[] = [];
+      const parentKeys: React.Key[] = [];
+
+      // 连接叶子节点：key 带分组前缀，避免同一连接归属多个分组时 key 冲突
+      const buildConnNodes = (groupKey: string, list: ConnectionConfig[]): DataNode[] =>
+        list.map((c) => ({
+          key: `conn-${groupKey}-${c.id}`,
+          title: (
+            <span title={`${c.host}:${c.port}/${c.database}`}>{c.name}</span>
+          ),
+        }));
+
+      // 组内子节点：类型单一则连接直连分组，否则按类型再分一层
+      const buildGroupChildren = (groupKey: string, list: ConnectionConfig[]): DataNode[] => {
+        const presentTypes = Array.from(new Set(list.map((c) => c.databaseType)));
+        if (presentTypes.length <= 1) {
+          return buildConnNodes(groupKey, list);
+        }
+        return typeOrder
+          .filter((type) => presentTypes.includes(type))
+          .map((type): DataNode => {
+            const sameType = list.filter((c) => c.databaseType === type);
+            const typeKey = `${groupKey}-type-${type}`;
+            parentKeys.push(typeKey);
+            return {
+              key: typeKey,
+              selectable: false,
+              title: (
+                <span>
+                  <DatabaseTypeIcon type={type} />
+                  {dbTypeLabelMap[type] || type}
+                  <span style={{ color: '#999', marginLeft: 4 }}>({sameType.length})</span>
+                </span>
+              ),
+              children: buildConnNodes(groupKey, sameType),
+            };
+          });
+      };
+
+      // 分组节点：文件夹图标与类型层区分层级
+      const buildGroupNode = (groupKey: string, name: string, list: ConnectionConfig[]): DataNode => {
+        parentKeys.push(groupKey);
         return {
-          key: `type-${type}`,
+          key: groupKey,
           selectable: false,
           title: (
             <span>
-              {/* @AI-Begin Cd3eF 20260813 Claude */}
-              <DatabaseTypeIcon type={type} />
-              {/* @AI-End Cd3eF 20260813 Claude */}
-              {dbTypeLabelMap[type] || type}
-              <span style={{ color: '#999', marginLeft: 4 }}>({group.length})</span>
+              <FolderOutlined />
+              {name}
+              <span style={{ color: '#999', marginLeft: 4 }}>({list.length})</span>
             </span>
           ),
-          children: group.map((c) => ({
-            key: String(c.id),
-            title: <span title={`${c.host}:${c.port}/${c.database}`}>{c.name}</span>,
-          })),
+          children: buildGroupChildren(groupKey, list),
         };
-      })
-      .filter((n): n is DataNode => n !== null);
-  }, [connections, connectionSearch]);
-  // @AI-End J7kL8 20260813 Claude
+      };
+
+      // 已分组连接 id 集合，用于兜底计算「未分组」
+      const groupedConnIds = new Set<number>();
+      connectionGroups.forEach((g) =>
+        g.connections?.forEach((ci) => {
+          if (ci.id != null) groupedConnIds.add(ci.id);
+        })
+      );
+      connectionGroups
+        .slice()
+        .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+        .forEach((g) => {
+          // 与当前可访问连接取交集：权限过滤或搜索后不在列表内的连接不展示，空分组隐藏
+          const list = (g.connections || [])
+            .map((ci) => connById.get(ci.id))
+            .filter((c): c is ConnectionConfig => c != null);
+          if (list.length === 0) return;
+          treeData.push(buildGroupNode(`group-${g.id ?? g.name}`, g.name, list));
+        });
+      const ungrouped = filtered.filter((c) => c.id == null || !groupedConnIds.has(c.id));
+      if (ungrouped.length > 0) {
+        treeData.push(buildGroupNode('group-ungrouped', '未分组', ungrouped));
+      }
+      return { treeData, parentKeys };
+    },
+    [connections, connectionGroups]
+  );
+
+  const connectionTreeData = useMemo(
+    () => buildConnectionTree(connectionSearch).treeData,
+    [buildConnectionTree, connectionSearch]
+  );
+
+  // 连接与分组加载完成后默认展开分组及类型节点（不受搜索关键字影响）；
+  // 仅自动展开「新出现」的父级 key：连接与分组两个异步请求先后返回触发重跑时，
+  // 保留用户已手动折叠的节点
+  const autoExpandedParentKeysRef = useRef<Set<React.Key>>(new Set());
+  useEffect(() => {
+    if (connections.length === 0) return;
+    const parentKeys = buildConnectionTree('').parentKeys;
+    const seen = autoExpandedParentKeysRef.current;
+    const freshKeys = parentKeys.filter((k) => !seen.has(k));
+    if (freshKeys.length === 0) return;
+    freshKeys.forEach((k) => seen.add(k));
+    setConnectionExpandedKeys((prev) => Array.from(new Set([...prev, ...freshKeys])));
+  }, [connections, buildConnectionTree]);
+
+  // 选中连接对应的全部树节点 key（同一连接可能同时出现在多个分组下）
+  const connectionSelectedKeys = useMemo(() => {
+    if (selectedConnectionId == null) return [];
+    const suffix = `-${selectedConnectionId}`;
+    const keys: React.Key[] = [];
+    const walk = (nodes: DataNode[]) => {
+      nodes.forEach((n) => {
+        const k = String(n.key);
+        if (k.startsWith('conn-') && k.endsWith(suffix)) keys.push(n.key);
+        if (n.children) walk(n.children);
+      });
+    };
+    walk(connectionTreeData);
+    return keys;
+  }, [connectionTreeData, selectedConnectionId]);
+
+  // 仅连接叶子节点参与选中；分组/类型节点 selectable=false，此处再兜底校验
+  const handleConnectionTreeSelect = (keys: React.Key[]) => {
+    const key = keys[0];
+    if (key == null) return;
+    const k = String(key);
+    if (!k.startsWith('conn-')) return;
+    const id = Number(k.slice(k.lastIndexOf('-') + 1));
+    if (!Number.isNaN(id)) {
+      setSelectedConnectionId(id);
+    }
+  };
+  // @AI-End R7tY5 20260922 Claude Code
 
   // @AI-Begin wN2qV 20260626 Claude
   const sqlExecuteContent = (
     <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
       {/* @AI-Begin M9nO0 20260813 Claude */}
-      {/* 左侧连接树：按数据库类型分组展示，替换原「选择连接」下拉框 */}
+      {/* 左侧连接树：按「分组 → 数据库类型 → 连接」展示（组内类型单一时省略类型层），替换原「选择连接」下拉框 */}
       <Card style={{ width: 240, flexShrink: 0 }}>
         <Input
           allowClear
@@ -2932,20 +3069,17 @@ const QueryEditor: React.FC = () => {
           onChange={(e) => setConnectionSearch(e.target.value)}
           style={{ marginBottom: 12 }}
         />
+        {/* @AI-Begin U2iO9 20260922 Claude Code */}
         <Tree
           showLine
           blockNode
           expandedKeys={connectionExpandedKeys}
           onExpand={(keys) => setConnectionExpandedKeys(keys)}
-          selectedKeys={selectedConnectionId != null ? [String(selectedConnectionId)] : []}
-          onSelect={(keys) => {
-            const key = keys[0];
-            if (key != null) {
-              setSelectedConnectionId(Number(key));
-            }
-          }}
+          selectedKeys={connectionSelectedKeys}
+          onSelect={handleConnectionTreeSelect}
           treeData={connectionTreeData}
         />
+        {/* @AI-End U2iO9 20260922 Claude Code */}
       </Card>
       {/* @AI-End M9nO0 20260813 Claude */}
       <div style={{ flex: 1, minWidth: 0 }}>

@@ -17,7 +17,9 @@ import {
   Popconfirm,
 } from 'antd';
 import { DatabaseOutlined, SearchOutlined, CopyOutlined, FileTextOutlined, DownloadOutlined, EditOutlined, PlayCircleOutlined, PlusOutlined, DeleteOutlined } from '@ant-design/icons';
-import api from '../utils/api';
+// @AI-Begin h6Zy2 20260918 Claude Code
+import api, { API_BASE_URL, BASE_PATH } from '../utils/api';
+// @AI-End h6Zy2 20260918 Claude Code
 import { copyToClipboard } from '../utils/copyToClipboard';
 import { ConnectionConfig, DatabaseObject, TableStructure, TableExportRequest, TableExportInfo, TableExportProgressMessage } from '../types';
 import { useAuth } from '../contexts/AuthContext';
@@ -476,7 +478,9 @@ const DatabaseExplorer: React.FC = () => {
 
     try {
       const token = localStorage.getItem('token');
-      const url = `/api/object/${selectedConnectionId}/export-tables/stream`;
+      // @AI-Begin j3Cv7 20260918 Claude Code
+      const url = `${API_BASE_URL}/object/${selectedConnectionId}/export-tables/stream`;
+      // @AI-End j3Cv7 20260918 Claude Code
       
       const response = await fetch(url, {
         method: 'POST',
@@ -555,10 +559,12 @@ const DatabaseExplorer: React.FC = () => {
                 
                 // 触发文件下载
                 if (data.downloadUrl) {
-                  // 如果downloadUrl已经包含/api前缀，直接使用；否则添加/api前缀
-                  const downloadUrl = data.downloadUrl.startsWith('/api') 
-                    ? data.downloadUrl 
-                    : '/api' + data.downloadUrl;
+                  // @AI-Begin a8Bn4 20260918 Claude Code
+                  // 服务端可能下发 /api/... 或 context 内 /object/...，两种都统一补上子路径前缀
+                  const downloadUrl = data.downloadUrl.startsWith('/api')
+                    ? BASE_PATH + data.downloadUrl
+                    : `${API_BASE_URL}` + data.downloadUrl;
+                  // @AI-End a8Bn4 20260918 Claude Code
                   fetch(downloadUrl, {
                     headers: {
                       'Authorization': token ? `Bearer ${token}` : '',
@@ -641,8 +647,9 @@ const DatabaseExplorer: React.FC = () => {
                   
                   // 触发文件下载
                   if (data.downloadUrl) {
-                    // downloadUrl已经是相对路径（如/object/download/{fileId}），需要加上/api前缀
-                    const downloadUrl = '/api' + data.downloadUrl;
+                    // @AI-Begin s5Df9 20260918 Claude Code
+                    const downloadUrl = `${API_BASE_URL}` + data.downloadUrl;
+                    // @AI-End s5Df9 20260918 Claude Code
                     fetch(downloadUrl, {
                       headers: {
                         'Authorization': token ? `Bearer ${token}` : '',

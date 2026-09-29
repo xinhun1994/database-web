@@ -14,7 +14,9 @@
 #                    --build-arg NPM_DOWNLOAD_ROOT=https://npmmirror.com/mirrors/npm/ \
 #                    --build-arg NPM_REGISTRY=https://registry.npmmirror.com \
 #                    -t database-web:1.0.5 .
-# 运行：docker run -d -p 8083:8083 -v database-web-data:/app/data --name database-web database-web:1.0.5
+# @AI-Begin d3Xp7 20260929 Claude Code
+# 运行：docker run -d -p 8084:8084 -v database-web-data:/app/data --name database-web database-web:1.0.5
+# @AI-End d3Xp7 20260929 Claude Code
 #   - 安全提示：生产部署必须 -e JWT_SECRET=<随机长串> 覆盖 application.yml 内置默认密钥，
 #     并在首次登录后立即修改默认账号 query/query 的口令
 #   - 推荐命名卷持久化 /app/data；若 bind mount 宿主机目录，需先将其属主改为容器内 app 用户 uid
@@ -72,12 +74,22 @@ RUN mkdir -p /app/data /app/config && chown -R app:app /app
 USER app
 VOLUME ["/app/data"]
 
-EXPOSE 8083
+# @AI-Begin f8Kq2 20260929 Claude Code
+# 容器内默认走基础配置（application-local.yml 被 .dockerignore 排除），监听 8084
+EXPOSE 8084
+# @AI-End f8Kq2 20260929 Claude Code
 
 # 根路径 "/" 在 SecurityConfig 中为 permitAll，无需鉴权即可探活；
 # 端口经 shell 展开，-e SERVER_PORT 改端口后健康检查仍指向正确端口
+# @AI-Begin e9Gk3 20260918 Claude Code
+# 应用统一部署在 /database-web 子路径（server.servlet.context-path），
+# 探活必须带前缀，根路径返回 404；-e SERVER_SERVLET_CONTEXT_PATH 覆盖前缀时自动跟随
+# @AI-Begin h5Nw9 20260929 Claude Code
+# 健康检查默认端口随基础端口改为 8084（-e SERVER_PORT 仍可覆盖）
 HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
-    CMD curl -fsS "http://localhost:${SERVER_PORT:-8083}/" || exit 1
+    CMD curl -fsS "http://localhost:${SERVER_PORT:-8084}${SERVER_SERVLET_CONTEXT_PATH:-/database-web}/" || exit 1
+# @AI-End h5Nw9 20260929 Claude Code
+# @AI-End e9Gk3 20260918 Claude Code
 
 # sh -c + exec：展开 JAVA_OPTS 的同时保证 java 进程为 PID 1，可正常接收停止信号；
 # "$@" 透传 docker run 末尾追加的 Spring 参数（如 --server.port=9090）

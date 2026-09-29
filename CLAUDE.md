@@ -4,7 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-`database-web` is a Spring Boot web application for managing multiple database systems (Oracle, MySQL, 达梦/DM, GaussDB, Redis, Kafka) with an integrated AI assistant (NL2SQL, optimization, audit, chat). The React/TypeScript frontend is built and bundled into the same executable JAR as static resources, so one `java -jar` serves both UI and API on port **8083**.
+<!-- @AI-Begin kM2x8 20260918 Claude Code -->
+`database-web` is a Spring Boot web application for managing multiple database systems (Oracle, MySQL, 达梦/DM, GaussDB, Redis, Kafka) with an integrated AI assistant (NL2SQL, optimization, audit, chat). The React/TypeScript frontend is built and bundled into the same executable JAR as static resources, so one `java -jar` serves both UI and API under the context path **/database-web** (base `application.yml` port 8084; the `local` profile overrides to 8083).
+<!-- @AI-End kM2x8 20260918 Claude Code -->
 
 ## Build & Run
 
@@ -20,7 +22,9 @@ mvn spring-boot:run   # Run backend only (expects client/build to already exist 
 java -jar target/database-web-1.0.5.jar --server.port=8080
 ```
 
-Requires **JDK 21** and Maven 3.6+. App URL: `http://localhost:8083` (API under `/api`, H2 console at `/h2-console`).
+<!-- @AI-Begin qT7w3 20260918 Claude Code -->
+Requires **JDK 21** and Maven 3.6+. App URL: `http://localhost:<port>/database-web/` (API under `/database-web/api`, logical paths stay `/api/...`; H2 console at `/database-web/h2-console` in H2 mode). The context path is `server.servlet.context-path` (default `/database-web`, override with `SERVER_SERVLET_CONTEXT_PATH=/` for root deployment).
+<!-- @AI-End qT7w3 20260918 Claude Code -->
 
 ### Backend tests
 
@@ -35,7 +39,9 @@ mvn test -Dtest=ClassName#methodName       # single test method
 ```bash
 cd client
 npm install
-npm start        # CRA dev server on :3000, proxies /api to http://localhost:8083 (see package.json "proxy")
+<!-- @AI-Begin nB5r9 20260918 Claude Code -->
+npm start        # CRA dev server on :3000, proxies /api (rewritten to /database-web/api) to http://localhost:8083 (see package.json "proxy"); PUBLIC_URL is forced to '' in dev
+<!-- @AI-End nB5r9 20260918 Claude Code -->
 npm run build
 ```
 
@@ -74,7 +80,9 @@ React 18 + TypeScript + Ant Design 5, CRA (react-scripts). Routing in `component
 
 ## Configuration
 
-- `application.yml` — base config (port 8083, H2 datasource, Tomcat tuning, multipart 100MB, JWT, Redis, AI). Active profile defaults to `local` (`SPRING_PROFILES_ACTIVE`).
+<!-- @AI-Begin vC8p4 20260918 Claude Code -->
+- `application.yml` — base config (port 8084, `server.servlet.context-path: /database-web`, H2 datasource, Tomcat tuning, multipart 100MB, JWT, Redis, AI). Active profile defaults to `dm` (`SPRING_PROFILES_ACTIVE`); the `local` profile overrides the port to 8083.
+<!-- @AI-End vC8p4 20260918 Claude Code -->
 - `application-local.yml` — local overrides; copy from `application-local.yml.example`.
 - Override via CLI args (`--server.port=`, `--spring.config.location=`) or env vars (`SERVER_PORT`, `JWT_SECRET`, AI keys).
 

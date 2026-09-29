@@ -11,10 +11,17 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import redis.clients.jedis.Jedis;
 import redis.clients.jedis.JedisCluster;
+// @AI-Begin Q7mR2 20260921 Claude Code
+import redis.clients.jedis.JedisPool;
+// @AI-End Q7mR2 20260921 Claude Code
 import redis.clients.jedis.ScanParams;
 import redis.clients.jedis.ScanResult;
 
 import java.util.*;
+// @AI-Begin W2eT8 20260921 Claude Code
+import java.nio.charset.StandardCharsets;
+import java.util.function.Function;
+// @AI-End W2eT8 20260921 Claude Code
 
 @Service
 @RequiredArgsConstructor
@@ -167,29 +174,13 @@ public class RedisServiceImpl implements RedisService {
         Jedis jedis = null;
         
         try {
-            jedis = connectionManager.getJedis(connectionDTO, request.getDatabase());
-            
-            if (!jedis.exists(request.getKey())) {
-                throw new RuntimeException("Key不存在: " + request.getKey());
-            }
-            
-            String type = jedis.type(request.getKey());
-            long ttl = jedis.ttl(request.getKey());
-            
-            RedisValueDTO valueDTO = new RedisValueDTO();
-            valueDTO.setKey(request.getKey());
-            valueDTO.setType(type);
-            valueDTO.setTtl(ttl);
-            
-            // 根据类型获取值
-            Object value = getValueByType(jedis, request.getKey(), type);
-            valueDTO.setValue(value);
-            
-            // 设置大小
-            long size = getSizeByType(jedis, request.getKey(), type);
-            valueDTO.setSize(size);
-            
-            return valueDTO;
+            // @AI-Begin V3kP8 20260921 Claude Code
+            // 集群经 JedisCluster 自动路由，单机走连接池；经适配层统一，复用同一读取逻辑
+            RedisSingleKeyCommands commands = isClusterMode(connectionDTO)
+                    ? adapt(connectionManager.getJedisCluster(connectionDTO))
+                    : adapt(jedis = connectionManager.getJedis(connectionDTO, request.getDatabase()));
+            return buildValueDTO(commands, request);
+            // @AI-End V3kP8 20260921 Claude Code
         } catch (Exception e) {
             log.error("获取key值失败", e);
             throw new RuntimeException("获取key值失败: " + e.getMessage());
@@ -217,89 +208,13 @@ public class RedisServiceImpl implements RedisService {
         Jedis jedis = null;
         
         try {
-            jedis = connectionManager.getJedis(connectionDTO, request.getDatabase());
-            
-            String type = request.getType().toUpperCase();
-            
-            // 根据类型更新值
-            switch (type) {
-                case "STRING":
-                    if (!(request.getValue() instanceof String)) {
-                        throw new RuntimeException("String类型的值必须是字符串");
-                    }
-                    jedis.set(request.getKey(), (String) request.getValue());
-                    break;
-                case "LIST":
-                    if (!(request.getValue() instanceof List)) {
-                        throw new RuntimeException("List类型的值必须是列表");
-                    }
-                    @SuppressWarnings("unchecked")
-                    List<String> listValue = (List<String>) request.getValue();
-                    jedis.del(request.getKey()); // 删除旧值
-                    if (!listValue.isEmpty()) {
-                        jedis.rpush(request.getKey(), listValue.toArray(new String[0]));
-                    }
-                    break;
-                case "SET":
-                    if (!(request.getValue() instanceof List)) {
-                        throw new RuntimeException("Set类型的值必须是列表");
-                    }
-                    @SuppressWarnings("unchecked")
-                    List<String> setValue = (List<String>) request.getValue();
-                    jedis.del(request.getKey()); // 删除旧值
-                    if (!setValue.isEmpty()) {
-                        jedis.sadd(request.getKey(), setValue.toArray(new String[0]));
-                    }
-                    break;
-                case "HASH":
-                    if (!(request.getValue() instanceof Map)) {
-                        throw new RuntimeException("Hash类型的值必须是Map");
-                    }
-                    @SuppressWarnings("unchecked")
-                    Map<String, String> hashValue = (Map<String, String>) request.getValue();
-                    jedis.del(request.getKey()); // 删除旧值
-                    if (!hashValue.isEmpty()) {
-                        jedis.hset(request.getKey(), hashValue);
-                    }
-                    break;
-                case "ZSET":
-                    if (!(request.getValue() instanceof List)) {
-                        throw new RuntimeException("ZSet类型的值必须是列表");
-                    }
-                    @SuppressWarnings("unchecked")
-                    List<Map<String, Object>> zsetValue = (List<Map<String, Object>>) request.getValue();
-                    jedis.del(request.getKey()); // 删除旧值
-                    if (!zsetValue.isEmpty()) {
-                        Map<String, Double> scoreMap = new HashMap<>();
-                        for (Map<String, Object> item : zsetValue) {
-                            String member = (String) item.get("member");
-                            Object scoreObj = item.get("score");
-                            double score = 0;
-                            if (scoreObj instanceof Number) {
-                                score = ((Number) scoreObj).doubleValue();
-                            } else if (scoreObj instanceof String) {
-                                try {
-                                    score = Double.parseDouble((String) scoreObj);
-                                } catch (NumberFormatException e) {
-                                    throw new RuntimeException("Score必须是数字: " + scoreObj);
-                                }
-                            }
-                            scoreMap.put(member, score);
-                        }
-                        jedis.zadd(request.getKey(), scoreMap);
-                    }
-                    break;
-                default:
-                    throw new RuntimeException("不支持的类型: " + type);
-            }
-            
-            // 设置TTL
-            if (request.getTtl() != null && request.getTtl() > 0) {
-                jedis.expire(request.getKey(), request.getTtl().longValue());
-            } else if (request.getTtl() != null && request.getTtl() == -1) {
-                jedis.persist(request.getKey()); // 移除过期时间
-            }
-            
+            // @AI-Begin Z2fG9 20260921 Claude Code
+            // 集群/单机统一经适配接口写入：集群经 JedisCluster 自动路由，单机走连接池
+            RedisSingleKeyCommands commands = isClusterMode(connectionDTO)
+                    ? adapt(connectionManager.getJedisCluster(connectionDTO))
+                    : adapt(jedis = connectionManager.getJedis(connectionDTO, request.getDatabase()));
+            applyValueUpdate(commands, request);
+            // @AI-End Z2fG9 20260921 Claude Code
         } catch (Exception e) {
             log.error("更新key值失败", e);
             throw new RuntimeException("更新key值失败: " + e.getMessage());
@@ -313,6 +228,95 @@ public class RedisServiceImpl implements RedisService {
             }
         }
     }
+
+    // @AI-Begin A8cK1 20260921 Claude Code
+    /**
+     * 按适配接口执行值更新（单机 Jedis 与集群 JedisCluster 通用）。
+     * 注意：del+重写 两步非原子，与原有单机实现行为一致。
+     */
+    private void applyValueUpdate(RedisSingleKeyCommands commands, RedisValueUpdateRequest request) {
+        String type = request.getType().toUpperCase();
+
+        // 根据类型更新值
+        switch (type) {
+            case "STRING":
+                if (!(request.getValue() instanceof String)) {
+                    throw new RuntimeException("String类型的值必须是字符串");
+                }
+                commands.set(request.getKey(), (String) request.getValue());
+                break;
+            case "LIST":
+                if (!(request.getValue() instanceof List)) {
+                    throw new RuntimeException("List类型的值必须是列表");
+                }
+                @SuppressWarnings("unchecked")
+                List<String> listValue = (List<String>) request.getValue();
+                commands.del(request.getKey()); // 删除旧值
+                if (!listValue.isEmpty()) {
+                    commands.rpush(request.getKey(), listValue.toArray(new String[0]));
+                }
+                break;
+            case "SET":
+                if (!(request.getValue() instanceof List)) {
+                    throw new RuntimeException("Set类型的值必须是列表");
+                }
+                @SuppressWarnings("unchecked")
+                List<String> setValue = (List<String>) request.getValue();
+                commands.del(request.getKey()); // 删除旧值
+                if (!setValue.isEmpty()) {
+                    commands.sadd(request.getKey(), setValue.toArray(new String[0]));
+                }
+                break;
+            case "HASH":
+                if (!(request.getValue() instanceof Map)) {
+                    throw new RuntimeException("Hash类型的值必须是Map");
+                }
+                @SuppressWarnings("unchecked")
+                Map<String, String> hashValue = (Map<String, String>) request.getValue();
+                commands.del(request.getKey()); // 删除旧值
+                if (!hashValue.isEmpty()) {
+                    commands.hset(request.getKey(), hashValue);
+                }
+                break;
+            case "ZSET":
+                if (!(request.getValue() instanceof List)) {
+                    throw new RuntimeException("ZSet类型的值必须是列表");
+                }
+                @SuppressWarnings("unchecked")
+                List<Map<String, Object>> zsetValue = (List<Map<String, Object>>) request.getValue();
+                commands.del(request.getKey()); // 删除旧值
+                if (!zsetValue.isEmpty()) {
+                    Map<String, Double> scoreMap = new HashMap<>();
+                    for (Map<String, Object> item : zsetValue) {
+                        String member = (String) item.get("member");
+                        Object scoreObj = item.get("score");
+                        double score = 0;
+                        if (scoreObj instanceof Number) {
+                            score = ((Number) scoreObj).doubleValue();
+                        } else if (scoreObj instanceof String) {
+                            try {
+                                score = Double.parseDouble((String) scoreObj);
+                            } catch (NumberFormatException e) {
+                                throw new RuntimeException("Score必须是数字: " + scoreObj);
+                            }
+                        }
+                        scoreMap.put(member, score);
+                    }
+                    commands.zadd(request.getKey(), scoreMap);
+                }
+                break;
+            default:
+                throw new RuntimeException("不支持的类型: " + type);
+        }
+
+        // 设置TTL
+        if (request.getTtl() != null && request.getTtl() > 0) {
+            commands.expire(request.getKey(), request.getTtl().longValue());
+        } else if (request.getTtl() != null && request.getTtl() == -1) {
+            commands.persist(request.getKey()); // 移除过期时间
+        }
+    }
+    // @AI-End A8cK1 20260921 Claude Code
     
     @Override
     public void deleteKeys(RedisDeleteRequest request) {
@@ -327,8 +331,20 @@ public class RedisServiceImpl implements RedisService {
         Jedis jedis = null;
         
         try {
+            // @AI-Begin B5mN4 20260921 Claude Code
+            if (isClusterMode(connectionDTO)) {
+                // 集群多 key 一次 del 跨 slot 会被客户端拒绝（CROSSSLOT），必须逐 key 删除
+                if (request.getKeys() != null && !request.getKeys().isEmpty()) {
+                    JedisCluster cluster = connectionManager.getJedisCluster(connectionDTO);
+                    for (String key : request.getKeys()) {
+                        cluster.del(key);
+                    }
+                }
+                return;
+            }
+            // @AI-End B5mN4 20260921 Claude Code
             jedis = connectionManager.getJedis(connectionDTO, request.getDatabase());
-            
+
             if (request.getKeys() != null && !request.getKeys().isEmpty()) {
                 jedis.del(request.getKeys().toArray(new String[0]));
             }
@@ -360,6 +376,20 @@ public class RedisServiceImpl implements RedisService {
         Jedis jedis = null;
         
         try {
+            // @AI-Begin C1pQ6 20260921 Claude Code
+            if (isClusterMode(connectionDTO)) {
+                // 集群只有 db0，拒绝按非 0 db 清空，避免用户误以为只清了局部数据
+                if (request.getDatabase() != null && request.getDatabase() != 0) {
+                    throw new RuntimeException("Redis集群模式只支持清空整个集群（database 0）");
+                }
+                // JedisCluster 无 flushAll，需逐 master 节点执行；replica 靠复制同步，无需操作
+                forEachClusterMaster(connectionManager.getJedisCluster(connectionDTO), node -> {
+                    node.flushAll();
+                    return null;
+                });
+                return;
+            }
+            // @AI-End C1pQ6 20260921 Claude Code
             if (request.getDatabase() != null) {
                 // 清空指定database
                 jedis = connectionManager.getJedis(connectionDTO, request.getDatabase());
@@ -397,6 +427,17 @@ public class RedisServiceImpl implements RedisService {
         Jedis jedis = null;
         
         try {
+            // @AI-Begin D7sR0 20260921 Claude Code
+            if (isClusterMode(connectionDTO)) {
+                // 前端会对 db0-15 逐一调用本接口，集群只有 db0，统一返回全集群 key 总数，不报错；
+                // JedisCluster 无 dbSize，对各 master 节点 dbSize 求和（replica 数据重复，必须跳过）
+                long total = 0;
+                for (Long size : forEachClusterMaster(connectionManager.getJedisCluster(connectionDTO), Jedis::dbSize)) {
+                    total += size;
+                }
+                return total;
+            }
+            // @AI-End D7sR0 20260921 Claude Code
             jedis = connectionManager.getJedis(connectionDTO, database);
             return jedis.dbSize();
         } catch (Exception e) {
@@ -413,22 +454,47 @@ public class RedisServiceImpl implements RedisService {
         }
     }
     
+    // @AI-Begin X4jB7 20260921 Claude Code
     /**
-     * 根据类型获取值
+     * 按适配接口读取 key 详情（单机 Jedis 与集群 JedisCluster 通用）
      */
-    private Object getValueByType(Jedis jedis, String key, String type) {
+    private RedisValueDTO buildValueDTO(RedisSingleKeyCommands commands, RedisValueRequest request) {
+        if (!commands.exists(request.getKey())) {
+            throw new RuntimeException("Key不存在: " + request.getKey());
+        }
+
+        String type = commands.type(request.getKey());
+        long ttl = commands.ttl(request.getKey());
+
+        RedisValueDTO valueDTO = new RedisValueDTO();
+        valueDTO.setKey(request.getKey());
+        valueDTO.setType(type);
+        valueDTO.setTtl(ttl);
+
+        // 根据类型获取值
+        valueDTO.setValue(getValueByType(commands, request.getKey(), type));
+        // 设置大小
+        valueDTO.setSize(getSizeByType(commands, request.getKey(), type));
+
+        return valueDTO;
+    }
+
+    /**
+     * 根据类型获取值（参数为单 key 命令适配接口，单机/集群实现均可传入）
+     */
+    private Object getValueByType(RedisSingleKeyCommands commands, String key, String type) {
         switch (type.toUpperCase()) {
             case "STRING":
-                return jedis.get(key);
+                return commands.get(key);
             case "LIST":
-                long listLen = jedis.llen(key);
-                return jedis.lrange(key, 0, listLen - 1);
+                long listLen = commands.llen(key);
+                return commands.lrange(key, 0, listLen - 1);
             case "SET":
-                return new ArrayList<>(jedis.smembers(key));
+                return new ArrayList<>(commands.smembers(key));
             case "HASH":
-                return jedis.hgetAll(key);
+                return commands.hgetAll(key);
             case "ZSET":
-                Set<redis.clients.jedis.Tuple> tuples = jedis.zrangeWithScores(key, 0, -1);
+                Set<redis.clients.jedis.Tuple> tuples = commands.zrangeWithScores(key, 0, -1);
                 List<Map<String, Object>> result = new ArrayList<>();
                 for (redis.clients.jedis.Tuple tuple : tuples) {
                     Map<String, Object> item = new HashMap<>();
@@ -441,27 +507,28 @@ public class RedisServiceImpl implements RedisService {
                 return null;
         }
     }
-    
+
     /**
-     * 根据类型获取大小
+     * 根据类型获取大小（参数为单 key 命令适配接口，单机/集群实现均可传入）
      */
-    private long getSizeByType(Jedis jedis, String key, String type) {
+    private long getSizeByType(RedisSingleKeyCommands commands, String key, String type) {
         switch (type.toUpperCase()) {
             case "STRING":
-                String str = jedis.get(key);
+                String str = commands.get(key);
                 return str != null ? str.length() : 0;
             case "LIST":
-                return jedis.llen(key);
+                return commands.llen(key);
             case "SET":
-                return jedis.scard(key);
+                return commands.scard(key);
             case "HASH":
-                return jedis.hlen(key);
+                return commands.hlen(key);
             case "ZSET":
-                return jedis.zcard(key);
+                return commands.zcard(key);
             default:
                 return 0;
         }
     }
+    // @AI-End X4jB7 20260921 Claude Code
     
     /**
      * 转换ConnectionConfig为ConnectionDTO
@@ -528,17 +595,16 @@ public class RedisServiceImpl implements RedisService {
             
             // 使用SCAN遍历所有节点
             ScanParams scanParams = new ScanParams().match(pattern).count(100);
-            String cursor = "0";
             Set<String> keySet = new LinkedHashSet<>();
-            
-            // 集群模式下，需要遍历所有节点
-            // 这里简化处理，只扫描主节点
-            do {
-                ScanResult<String> scanResult = cluster.scan(cursor, scanParams);
-                cursor = scanResult.getCursor();
-                keySet.addAll(scanResult.getResult());
-            } while (!"0".equals(cursor));
-            
+
+            // @AI-Begin E3tU8 20260921 Claude Code
+            // JedisCluster.scan 要求 MATCH pattern 含 hash-tag {}（且只扫单个节点），普通 pattern 直接被拒；
+            // 改为逐 master 节点本地 SCAN 后汇总，覆盖全集群（replica 与 master 数据重复，必须跳过）
+            for (Set<String> nodeKeys : forEachClusterMaster(cluster, node -> scanNodeKeys(node, scanParams))) {
+                keySet.addAll(nodeKeys);
+            }
+            // @AI-End E3tU8 20260921 Claude Code
+
             long totalKeys = keySet.size();
             
             // 转换为列表并排序
@@ -611,7 +677,161 @@ public class RedisServiceImpl implements RedisService {
             // JedisCluster不需要手动关闭，连接池会自动管理
         }
     }
-    
+
+    // @AI-Begin F9vW2 20260921 Claude Code
+    /**
+     * 遍历集群所有 master 节点执行操作并收集结果。
+     * getClusterNodes() 同时包含 master 与 replica，replica 与 master 数据重复，统计/扫描前必须过滤；
+     * 单节点失败只记录日志并跳过，避免拓扑变更导致整体失败。
+     */
+    private <T> List<T> forEachClusterMaster(JedisCluster cluster, Function<Jedis, T> action) {
+        List<T> results = new ArrayList<>();
+        for (Map.Entry<String, JedisPool> entry : cluster.getClusterNodes().entrySet()) {
+            try (Jedis node = entry.getValue().getResource()) {
+                if (!isClusterMasterNode(node)) {
+                    continue;
+                }
+                results.add(action.apply(node));
+            } catch (Exception e) {
+                log.warn("访问集群节点 {} 失败，跳过该节点: {}", entry.getKey(), e.getMessage());
+            }
+        }
+        return results;
+    }
+
+    /**
+     * 通过 info("replication") 判断节点是否为 master
+     */
+    private boolean isClusterMasterNode(Jedis node) {
+        String info = node.info("replication");
+        for (String line : info.split("\\r?\\n")) {
+            if (line.startsWith("role:")) {
+                return "role:master".equals(line.trim());
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 在单个集群节点上执行完整 SCAN（节点级 SCAN 无 hash-tag 限制）
+     */
+    private Set<String> scanNodeKeys(Jedis node, ScanParams scanParams) {
+        Set<String> keys = new LinkedHashSet<>();
+        String cursor = ScanParams.SCAN_POINTER_START;
+        do {
+            ScanResult<String> scanResult = node.scan(cursor, scanParams);
+            keys.addAll(scanResult.getResult());
+            cursor = scanResult.getCursor();
+        } while (!ScanParams.SCAN_POINTER_START.equals(cursor));
+        return keys;
+    }
+    // @AI-End F9vW2 20260921 Claude Code
+
+    // @AI-Begin T6yU3 20260921 Claude Code
+    /**
+     * 单 key Redis 命令适配层：统一单机 Jedis 与集群 JedisCluster 的调用。
+     * jedis 3.x 中 JedisCommands 与 JedisClusterCommands 为平行接口（无共同父接口），
+     * 无法直接用接口统一分派，故定义本窄接口；所有方法均为单 key 命令，
+     * 集群下由 JedisCluster 按 slot 自动路由，无 CROSSSLOT 风险。
+     */
+    private interface RedisSingleKeyCommands {
+        Boolean exists(String key);
+        String type(String key);
+        Long ttl(String key);
+        String get(String key);
+        Long llen(String key);
+        List<String> lrange(String key, long start, long stop);
+        Set<String> smembers(String key);
+        Long scard(String key);
+        Map<String, String> hgetAll(String key);
+        Long hlen(String key);
+        Set<redis.clients.jedis.Tuple> zrangeWithScores(String key, long start, long stop);
+        Long zcard(String key);
+        String set(String key, String value);
+        Long del(String key);
+        Long rpush(String key, String... values);
+        Long sadd(String key, String... members);
+        Long hset(String key, Map<String, String> hash);
+        Long hset(String key, String field, String value);
+        Long hdel(String key, String... fields);
+        Long zadd(String key, Map<String, Double> scoreMembers);
+        Long expire(String key, long seconds);
+        Long persist(String key);
+        byte[] getBytes(byte[] key);
+        Map<byte[], byte[]> hgetAllBytes(byte[] key);
+        byte[] hgetBytes(byte[] key, byte[] field);
+        String hget(String key, String field);
+    }
+
+    /**
+     * 适配单机 Jedis
+     */
+    private RedisSingleKeyCommands adapt(Jedis jedis) {
+        return new RedisSingleKeyCommands() {
+            @Override public Boolean exists(String key) { return jedis.exists(key); }
+            @Override public String type(String key) { return jedis.type(key); }
+            @Override public Long ttl(String key) { return jedis.ttl(key); }
+            @Override public String get(String key) { return jedis.get(key); }
+            @Override public Long llen(String key) { return jedis.llen(key); }
+            @Override public List<String> lrange(String key, long start, long stop) { return jedis.lrange(key, start, stop); }
+            @Override public Set<String> smembers(String key) { return jedis.smembers(key); }
+            @Override public Long scard(String key) { return jedis.scard(key); }
+            @Override public Map<String, String> hgetAll(String key) { return jedis.hgetAll(key); }
+            @Override public Long hlen(String key) { return jedis.hlen(key); }
+            @Override public Set<redis.clients.jedis.Tuple> zrangeWithScores(String key, long start, long stop) { return jedis.zrangeWithScores(key, start, stop); }
+            @Override public Long zcard(String key) { return jedis.zcard(key); }
+            @Override public String set(String key, String value) { return jedis.set(key, value); }
+            @Override public Long del(String key) { return jedis.del(key); }
+            @Override public Long rpush(String key, String... values) { return jedis.rpush(key, values); }
+            @Override public Long sadd(String key, String... members) { return jedis.sadd(key, members); }
+            @Override public Long hset(String key, Map<String, String> hash) { return jedis.hset(key, hash); }
+            @Override public Long hset(String key, String field, String value) { return jedis.hset(key, field, value); }
+            @Override public Long hdel(String key, String... fields) { return jedis.hdel(key, fields); }
+            @Override public Long zadd(String key, Map<String, Double> scoreMembers) { return jedis.zadd(key, scoreMembers); }
+            @Override public Long expire(String key, long seconds) { return jedis.expire(key, seconds); }
+            @Override public Long persist(String key) { return jedis.persist(key); }
+            @Override public byte[] getBytes(byte[] key) { return jedis.get(key); }
+            @Override public Map<byte[], byte[]> hgetAllBytes(byte[] key) { return jedis.hgetAll(key); }
+            @Override public byte[] hgetBytes(byte[] key, byte[] field) { return jedis.hget(key, field); }
+            @Override public String hget(String key, String field) { return jedis.hget(key, field); }
+        };
+    }
+
+    /**
+     * 适配集群 JedisCluster（单 key 命令按 slot 自动路由）
+     */
+    private RedisSingleKeyCommands adapt(JedisCluster cluster) {
+        return new RedisSingleKeyCommands() {
+            @Override public Boolean exists(String key) { return cluster.exists(key); }
+            @Override public String type(String key) { return cluster.type(key); }
+            @Override public Long ttl(String key) { return cluster.ttl(key); }
+            @Override public String get(String key) { return cluster.get(key); }
+            @Override public Long llen(String key) { return cluster.llen(key); }
+            @Override public List<String> lrange(String key, long start, long stop) { return cluster.lrange(key, start, stop); }
+            @Override public Set<String> smembers(String key) { return cluster.smembers(key); }
+            @Override public Long scard(String key) { return cluster.scard(key); }
+            @Override public Map<String, String> hgetAll(String key) { return cluster.hgetAll(key); }
+            @Override public Long hlen(String key) { return cluster.hlen(key); }
+            @Override public Set<redis.clients.jedis.Tuple> zrangeWithScores(String key, long start, long stop) { return cluster.zrangeWithScores(key, start, stop); }
+            @Override public Long zcard(String key) { return cluster.zcard(key); }
+            @Override public String set(String key, String value) { return cluster.set(key, value); }
+            @Override public Long del(String key) { return cluster.del(key); }
+            @Override public Long rpush(String key, String... values) { return cluster.rpush(key, values); }
+            @Override public Long sadd(String key, String... members) { return cluster.sadd(key, members); }
+            @Override public Long hset(String key, Map<String, String> hash) { return cluster.hset(key, hash); }
+            @Override public Long hset(String key, String field, String value) { return cluster.hset(key, field, value); }
+            @Override public Long hdel(String key, String... fields) { return cluster.hdel(key, fields); }
+            @Override public Long zadd(String key, Map<String, Double> scoreMembers) { return cluster.zadd(key, scoreMembers); }
+            @Override public Long expire(String key, long seconds) { return cluster.expire(key, seconds); }
+            @Override public Long persist(String key) { return cluster.persist(key); }
+            @Override public byte[] getBytes(byte[] key) { return cluster.get(key); }
+            @Override public Map<byte[], byte[]> hgetAllBytes(byte[] key) { return cluster.hgetAll(key); }
+            @Override public byte[] hgetBytes(byte[] key, byte[] field) { return cluster.hget(key, field); }
+            @Override public String hget(String key, String field) { return cluster.hget(key, field); }
+        };
+    }
+    // @AI-End T6yU3 20260921 Claude Code
+
     @Override
     public void updateHashField(RedisHashFieldUpdateRequest request) {
         ConnectionConfig config = repository.findById(Objects.requireNonNull(request.getConnectionId(), "connectionId"))
@@ -625,8 +845,13 @@ public class RedisServiceImpl implements RedisService {
         Jedis jedis = null;
         
         try {
-            jedis = connectionManager.getJedis(connectionDTO, request.getDatabase());
-            jedis.hset(request.getKey(), request.getField(), request.getValue());
+            // @AI-Begin G4xY7 20260921 Claude Code
+            // hset 为单 key 命令，集群经 JedisCluster 自动路由
+            RedisSingleKeyCommands commands = isClusterMode(connectionDTO)
+                    ? adapt(connectionManager.getJedisCluster(connectionDTO))
+                    : adapt(jedis = connectionManager.getJedis(connectionDTO, request.getDatabase()));
+            commands.hset(request.getKey(), request.getField(), request.getValue());
+            // @AI-End G4xY7 20260921 Claude Code
         } catch (Exception e) {
             log.error("更新Hash字段失败", e);
             throw new RuntimeException("更新Hash字段失败: " + e.getMessage());
@@ -654,8 +879,13 @@ public class RedisServiceImpl implements RedisService {
         Jedis jedis = null;
         
         try {
-            jedis = connectionManager.getJedis(connectionDTO, request.getDatabase());
-            jedis.hdel(request.getKey(), request.getField());
+            // @AI-Begin H2zA5 20260921 Claude Code
+            // hdel 为单 key 命令，集群经 JedisCluster 自动路由
+            RedisSingleKeyCommands commands = isClusterMode(connectionDTO)
+                    ? adapt(connectionManager.getJedisCluster(connectionDTO))
+                    : adapt(jedis = connectionManager.getJedis(connectionDTO, request.getDatabase()));
+            commands.hdel(request.getKey(), request.getField());
+            // @AI-End H2zA5 20260921 Claude Code
         } catch (Exception e) {
             log.error("删除Hash字段失败", e);
             throw new RuntimeException("删除Hash字段失败: " + e.getMessage());
@@ -683,36 +913,46 @@ public class RedisServiceImpl implements RedisService {
         Jedis jedis = null;
         
         try {
-            jedis = connectionManager.getJedis(connectionDTO, request.getDatabase());
-            
-            if (!jedis.exists(request.getKey())) {
+            // @AI-Begin I6bC9 20260921 Claude Code
+            // 字符串与二进制命令统一经适配层分发：单机/集群复用同一读取逻辑
+            RedisSingleKeyCommands commands = isClusterMode(connectionDTO)
+                    ? adapt(connectionManager.getJedisCluster(connectionDTO))
+                    : adapt(jedis = connectionManager.getJedis(connectionDTO, request.getDatabase()));
+            // @AI-End I6bC9 20260921 Claude Code
+
+            if (!commands.exists(request.getKey())) {
                 throw new RuntimeException("Key不存在: " + request.getKey());
             }
-            
-            String type = jedis.type(request.getKey());
+
+            String type = commands.type(request.getKey());
             byte[] rawBytes = null;
-            
+
             // 获取原始字节数据
             if ("hash".equalsIgnoreCase(type) && request.getField() != null && !request.getField().isEmpty()) {
                 // Hash类型的字段
                 // 由于字段名可能是二进制数据，需要遍历所有字段来匹配
-                Map<byte[], byte[]> allFields = jedis.hgetAll(request.getKey().getBytes());
+                // @AI-Begin K2fH6 20260921 Claude Code
+                // key/field 的字节化必须显式 UTF-8，平台默认 charset（中文 Windows 为 GBK）会转坏非 ASCII 数据
+                Map<byte[], byte[]> allFields = commands.hgetAllBytes(request.getKey().getBytes(StandardCharsets.UTF_8));
                 String fieldStr = request.getField();
                 boolean found = false;
-                
+
                 // 首先尝试字符串匹配
                 for (Map.Entry<byte[], byte[]> entry : allFields.entrySet()) {
-                    String keyStr = new String(entry.getKey());
+                    String keyStr = new String(entry.getKey(), StandardCharsets.UTF_8);
                     if (keyStr.equals(fieldStr)) {
                         rawBytes = entry.getValue();
                         found = true;
                         break;
                     }
                 }
-                
+                // @AI-End K2fH6 20260921 Claude Code
+
                 // 如果字符串匹配失败，尝试字节数组匹配
                 if (!found) {
-                    byte[] fieldBytes = request.getField().getBytes();
+                    // @AI-Begin L8mP3 20260921 Claude Code
+                    byte[] fieldBytes = request.getField().getBytes(StandardCharsets.UTF_8);
+                    // @AI-End L8mP3 20260921 Claude Code
                     for (Map.Entry<byte[], byte[]> entry : allFields.entrySet()) {
                         if (java.util.Arrays.equals(entry.getKey(), fieldBytes)) {
                             rawBytes = entry.getValue();
@@ -721,30 +961,34 @@ public class RedisServiceImpl implements RedisService {
                         }
                     }
                 }
-                
-                // 如果还是没找到，尝试使用jedis的hget方法
+
+                // 如果还是没找到，尝试使用hget方法
                 if (!found) {
+                    // @AI-Begin M5nQ9 20260921 Claude Code
                     // 优先使用字节数组方式，避免二进制数据被字符串转换损坏
-                    byte[] fieldBytes = request.getField().getBytes();
-                    rawBytes = jedis.hget(request.getKey().getBytes(), fieldBytes);
+                    byte[] fieldBytes = request.getField().getBytes(StandardCharsets.UTF_8);
+                    rawBytes = commands.hgetBytes(request.getKey().getBytes(StandardCharsets.UTF_8), fieldBytes);
                     if (rawBytes != null) {
                         found = true;
                     } else {
                         // 如果字节数组方式失败，再尝试字符串方式（仅用于文本字段）
-                        String fieldValue = jedis.hget(request.getKey(), request.getField());
+                        String fieldValue = commands.hget(request.getKey(), request.getField());
                         if (fieldValue != null) {
-                            rawBytes = fieldValue.getBytes();
+                            rawBytes = fieldValue.getBytes(StandardCharsets.UTF_8);
                             found = true;
                         }
                     }
+                    // @AI-End M5nQ9 20260921 Claude Code
                 }
-                
+
                 if (!found || rawBytes == null) {
                     throw new RuntimeException("Hash字段不存在: " + request.getField());
                 }
             } else if ("string".equalsIgnoreCase(type)) {
-                // String类型
-                rawBytes = jedis.get(request.getKey().getBytes());
+                // @AI-Begin N1rT4 20260921 Claude Code
+                // String类型（key 显式按 UTF-8 字节化）
+                rawBytes = commands.getBytes(request.getKey().getBytes(StandardCharsets.UTF_8));
+                // @AI-End N1rT4 20260921 Claude Code
                 if (rawBytes == null) {
                     throw new RuntimeException("值为空");
                 }

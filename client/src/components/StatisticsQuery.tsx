@@ -32,7 +32,9 @@ import {
   EyeOutlined,
 } from '@ant-design/icons';
 import { ConnectionConfig, ConnectionGroupDetail, StatisticsQueryRequest, StatisticsQueryResult, StatisticsQueryStreamMessage, StatisticsQueryRecord, Result, PageResult } from '../types';
-import api from '../utils/api';
+// @AI-Begin u5Rm2 20260918 Claude Code
+import api, { API_BASE_URL } from '../utils/api';
+// @AI-End u5Rm2 20260918 Claude Code
 import SqlEditor from './SqlEditor';
 import { formatDateTimeForDisplay } from '../utils/dateFormat';
 
@@ -180,7 +182,9 @@ const StatisticsQuery: React.FC = () => {
       
       // 使用fetch来处理SSE流
       const token = localStorage.getItem('token');
-      const response = await fetch('/api/statistics-query/stream', {
+      // @AI-Begin d8Sk6 20260918 Claude Code
+      const response = await fetch(`${API_BASE_URL}/statistics-query/stream`, {
+      // @AI-End d8Sk6 20260918 Claude Code
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -600,7 +604,9 @@ const StatisticsQuery: React.FC = () => {
       };
 
       const token = localStorage.getItem('token');
-      const response = await fetch('/api/statistics-query/export/excel', {
+      // @AI-Begin f2Tv9 20260918 Claude Code
+      const response = await fetch(`${API_BASE_URL}/statistics-query/export/excel`, {
+      // @AI-End f2Tv9 20260918 Claude Code
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -687,7 +693,9 @@ const StatisticsQuery: React.FC = () => {
 
           const token = localStorage.getItem('token');
           const response = await fetch(
-            `/api/statistics-query/export/insert-sql?tableName=${encodeURIComponent(tableName)}`,
+            // @AI-Begin g4Wx5 20260918 Claude Code
+            `${API_BASE_URL}/statistics-query/export/insert-sql?tableName=${encodeURIComponent(tableName)}`,
+            // @AI-End g4Wx5 20260918 Claude Code
             {
               method: 'POST',
               headers: {

@@ -2,7 +2,9 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import Editor, { OnMount, useMonaco } from '@monaco-editor/react';
 import type * as monaco from 'monaco-editor';
 import { Button, message, Space } from 'antd';
-import { BgColorsOutlined } from '@ant-design/icons';
+// @AI-Begin R7kX2 20260921 Claude Code
+import { BgColorsOutlined, ExpandOutlined, CompressOutlined } from '@ant-design/icons';
+// @AI-End R7kX2 20260921 Claude Code
 import MonacoErrorBoundary from './MonacoErrorBoundary';
 
 // @monaco-editor/react 会自动从 node_modules 加载 Monaco Editor
@@ -51,6 +53,10 @@ interface SqlEditorProps {
   connectionId?: number;
   connection?: ConnectionConfig;
   height?: string;
+// @AI-Begin M4qP9 20260921 Claude Code
+  /** 展开态高度，默认 60vh，可由调用方覆盖 */
+  expandedHeight?: string;
+// @AI-End M4qP9 20260921 Claude Code
   placeholder?: string;
   onSelectionChange?: (selectedText: string) => void;
 }
@@ -61,6 +67,9 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
   connectionId,
   connection,
   height = '300px',
+// @AI-Begin T8wN5 20260921 Claude Code
+  expandedHeight = '60vh',
+// @AI-End T8wN5 20260921 Claude Code
   placeholder = '请输入SQL语句...',
   onSelectionChange,
 }) => {
@@ -73,6 +82,13 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
   // 使用 useMonaco hook 检查 Monaco 加载状态
   const monacoInstance = useMonaco();
   const [, forceUpdate] = useState(0);
+
+// @AI-Begin K3zL7 20260921 Claude Code
+  // 就地放大状态：展开后编辑器撑高，页面下方内容被下推
+  const [expanded, setExpanded] = useState(false);
+  // 实际生效高度：展开用 expandedHeight，收起用调用方传入的 height
+  const effectiveHeight = expanded ? expandedHeight : height;
+// @AI-End K3zL7 20260921 Claude Code
   
   // 直接使用全局 monaco 作为后备方案
   const globalMonacoRef = useRef<any>(null);
@@ -614,13 +630,28 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
           >
             美化
           </Button>
+{/* @AI-Begin F6hJ4 20260921 Claude Code */}
+          <Button
+            type="text"
+            size="small"
+            icon={expanded ? <CompressOutlined /> : <ExpandOutlined />}
+            onClick={() => setExpanded(prev => !prev)}
+            title={expanded ? '恢复编辑器高度' : '放大编辑器高度'}
+          >
+            {expanded ? '恢复' : '放大'}
+          </Button>
+{/* @AI-End F6hJ4 20260921 Claude Code */}
         </Space>
       </div>
       {useDirectMonaco && globalMonacoRef.current ? (
-        <div ref={editorContainerRef} style={{ height, border: '1px solid #d9d9d9' }} />
+        // @AI-Begin P9vB6 20260921 Claude Code
+        <div ref={editorContainerRef} style={{ height: effectiveHeight, border: '1px solid #d9d9d9' }} />
+        // @AI-End P9vB6 20260921 Claude Code
       ) : (
         <Editor
-          height={height}
+          // @AI-Begin D5sG8 20260921 Claude Code
+          height={effectiveHeight}
+          // @AI-End D5sG8 20260921 Claude Code
           defaultLanguage="sql"
           defaultValue={initialValueRef.current}
           onChange={(val) => onChange(val || '')}

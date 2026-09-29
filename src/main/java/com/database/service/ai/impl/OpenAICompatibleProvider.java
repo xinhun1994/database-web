@@ -5,55 +5,80 @@ import com.database.dto.ai.LLMConfig;
 import com.database.dto.ai.LLMRequest;
 import com.database.dto.ai.LLMResponse;
 import com.database.dto.ai.Message;
+import com.database.enums.AIModelProviderType;
 import com.database.exception.AiServiceException;
 import com.database.model.ai.AIModelProviderRuntimeConfig;
-import com.database.service.AIModelConfigService;
 import com.database.service.ai.LLMProvider;
 import com.database.service.ai.OpenAICompatibleModelsApi;
-import com.database.service.impl.AIModelConfigServiceImpl;
 import com.database.util.OkHttpSslUtils;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
-import okhttp3.*;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 import okio.BufferedSource;
 import org.apache.commons.lang3.StringUtils;
-import org.springframework.context.annotation.Lazy;
-import org.springframework.context.event.EventListener;
-import org.springframework.stereotype.Service;
 
 import javax.net.ssl.X509TrustManager;
 import java.io.IOException;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
-@Service
+/**
+ * 通用 OpenAI 协议 Provider：一个实例对应一条配置条目。
+ *
+ * <p>与旧版 DeepSeek / 豆包两个类最大的区别是：连接配置在构造时以「快照」注入，不再回调
+ * {@code AIModelConfigService.getProviderConfig("<写死的名字>")}。因此同一个类可以承载任意数量的条目，
+ * 而厂商差异收敛为一个方言枚举（见 {@link AIModelProviderType}）。
+ *
+ * <p>本类不是 Spring Bean，由 {@code OpenAICompatibleProviderFactory} 按条目创建。
+ */
+// @AI-Begin q3Fd7 20260929 Claude Code
 @Slf4j
-public class DeepseekProvider implements LLMProvider {
+public class OpenAICompatibleProvider implements LLMProvider {
 
-    private final AIModelConfigService aiModelConfigService;
+    private final String id;
+    private final String name;
+    private final AIModelProviderType type;
+    private final AIModelProviderRuntimeConfig config;
     private final ObjectMapper objectMapper;
-
-    public DeepseekProvider(@Lazy AIModelConfigService aiModelConfigService, ObjectMapper objectMapper) {
-        this.aiModelConfigService = aiModelConfigService;
-        this.objectMapper = objectMapper;
-    }
 
     private volatile OkHttpClient httpClient;
     private volatile int clientFingerprint;
 
-    @EventListener
-    public void onConfigChanged(AIModelConfigServiceImpl.AIModelConfigChangedEvent event) {
-        synchronized (this) {
-            httpClient = null;
-            clientFingerprint = 0;
+    public OpenAICompatibleProvider(String id, String name, AIModelProviderType type,
+                                    AIModelProviderRuntimeConfig config, ObjectMapper objectMapper) {
+        this.id = id;
+        this.name = StringUtils.defaultIfBlank(name, id);
+        this.type = type != null ? type : AIModelProviderType.GENERIC;
+        this.config = config != null ? config : new AIModelProviderRuntimeConfig();
+        this.objectMapper = objectMapper;
+    }
+
+    /** 错误文案里的厂商标签，便于用户定位是哪条配置出了问题 */
+    private String label() {
+        switch (type) {
+            case DOUBAO:
+                return "豆包 API";
+            case DEEPSEEK:
+                return "DeepSeek API";
+            default:
+                return StringUtils.isNotBlank(name) ? name + " API" : "OpenAI 兼容 API";
         }
     }
 
     private AIModelProviderRuntimeConfig config() {
-        return aiModelConfigService.getProviderConfig("deepseek");
+        return config;
     }
 
     private OkHttpClient httpClient() {
@@ -62,7 +87,6 @@ public class DeepseekProvider implements LLMProvider {
         if (httpClient == null || fingerprint != clientFingerprint) {
             synchronized (this) {
                 if (httpClient == null || fingerprint != clientFingerprint) {
-                    // @AI-Begin R5tYw 20260707 Claude
                     X509TrustManager trustManager = OkHttpSslUtils.getTrustAllManager();
                     httpClient = new OkHttpClient.Builder()
                             .connectTimeout(cfg.getConnectTimeout(), TimeUnit.MILLISECONDS)
@@ -72,7 +96,6 @@ public class DeepseekProvider implements LLMProvider {
                             .sslSocketFactory(OkHttpSslUtils.getTrustAllSslContext().getSocketFactory(), trustManager)
                             .hostnameVerifier((hostname, session) -> true)
                             .build();
-                    // @AI-End R5tYw 20260707 Claude
                     clientFingerprint = fingerprint;
                 }
             }
@@ -82,25 +105,17 @@ public class DeepseekProvider implements LLMProvider {
 
     @Override
     public String getName() {
-        return "deepseek";
+        return id;
     }
 
     @Override
     public LLMResponse chat(LLMRequest request) {
         AIModelProviderRuntimeConfig cfg = config();
-        Map<String, Object> requestBody = new HashMap<>();
-        requestBody.put("model", cfg.getModel());
-        requestBody.put("messages", convertMessages(request.getMessages()));
-        requestBody.put("temperature", request.getTemperature() != null ? request.getTemperature() : cfg.getTemperature());
-        requestBody.put("max_tokens", request.getMaxTokens() != null ? request.getMaxTokens() : cfg.getMaxTokens());
-
+        Map<String, Object> requestBody = buildRequestBody(request, cfg, false);
         String url = normalizeBaseUrl(cfg.getBaseUrl()) + "/chat/completions";
         Exception lastException = null;
-        int attempts = 0;
         int maxAttempts = cfg.getRetryCount() > 0 ? cfg.getRetryCount() + 1 : 1;
-
-        while (attempts < maxAttempts) {
-            attempts++;
+        for (int attempts = 1; attempts <= maxAttempts; attempts++) {
             try {
                 String jsonBody = objectMapper.writeValueAsString(requestBody);
                 Request httpRequest = new Request.Builder()
@@ -109,15 +124,15 @@ public class DeepseekProvider implements LLMProvider {
                         .header("Content-Type", "application/json")
                         .post(RequestBody.create(jsonBody, MediaType.parse("application/json")))
                         .build();
-
                 try (Response response = httpClient().newCall(httpRequest).execute()) {
                     if (!response.isSuccessful()) {
                         if (response.code() >= 500 && attempts < maxAttempts) {
                             lastException = new IOException("服务器错误: " + response.code());
+                            sleepBackoff(attempts);
                             continue;
                         }
                         throw AiServiceException.providerUnavailable(
-                                "DeepSeek API调用失败: " + response.code() + " " + response.message());
+                                label() + "调用失败: " + response.code() + " " + response.message());
                     }
                     return parseResponse(response.body().string());
                 }
@@ -132,7 +147,7 @@ public class DeepseekProvider implements LLMProvider {
             }
         }
         throw AiServiceException.providerUnavailable(
-                "调用DeepSeek API失败: 已重试" + Math.max(0, maxAttempts - 1) + "次", lastException);
+                "调用" + label() + "失败: 已重试" + Math.max(0, maxAttempts - 1) + "次", lastException);
     }
 
     @Override
@@ -140,13 +155,7 @@ public class DeepseekProvider implements LLMProvider {
                            Consumer<Exception> onError) {
         try {
             AIModelProviderRuntimeConfig cfg = config();
-            Map<String, Object> requestBody = new HashMap<>();
-            requestBody.put("model", cfg.getModel());
-            requestBody.put("messages", convertMessages(request.getMessages()));
-            requestBody.put("temperature", request.getTemperature() != null ? request.getTemperature() : cfg.getTemperature());
-            requestBody.put("max_tokens", request.getMaxTokens() != null ? request.getMaxTokens() : cfg.getMaxTokens());
-            requestBody.put("stream", true);
-
+            Map<String, Object> requestBody = buildRequestBody(request, cfg, true);
             String url = normalizeBaseUrl(cfg.getBaseUrl()) + "/chat/completions";
             String jsonBody = objectMapper.writeValueAsString(requestBody);
             Request httpRequest = new Request.Builder()
@@ -155,10 +164,9 @@ public class DeepseekProvider implements LLMProvider {
                     .header("Content-Type", "application/json")
                     .post(RequestBody.create(jsonBody, MediaType.parse("application/json")))
                     .build();
-
             try (Response response = httpClient().newCall(httpRequest).execute()) {
                 if (!response.isSuccessful()) {
-                    onError.accept(new RuntimeException("DeepSeek API调用失败: " + response.code()));
+                    onError.accept(new RuntimeException(label() + "调用失败: " + response.code()));
                     return;
                 }
                 ResponseBody responseBody = response.body();
@@ -173,16 +181,35 @@ public class DeepseekProvider implements LLMProvider {
         }
     }
 
+    /**
+     * 组装请求体。只有豆包方言才带 {@code enable_thinking} —— 该字段是厂商扩展，
+     * 发给严格的 OpenAI 兼容服务会被判为非法参数。
+     */
+    Map<String, Object> buildRequestBody(LLMRequest request, AIModelProviderRuntimeConfig cfg, boolean stream) {
+        Map<String, Object> requestBody = new HashMap<>();
+        requestBody.put("model", cfg.getModel());
+        requestBody.put("messages", convertMessages(request.getMessages()));
+        requestBody.put("temperature", request.getTemperature() != null ? request.getTemperature() : cfg.getTemperature());
+        requestBody.put("max_tokens", request.getMaxTokens() != null ? request.getMaxTokens() : cfg.getMaxTokens());
+        if (stream) {
+            requestBody.put("stream", true);
+        }
+        if (type == AIModelProviderType.DOUBAO && cfg.isEnableThinking()) {
+            requestBody.put("enable_thinking", true);
+        }
+        return requestBody;
+    }
+
     private void sleepBackoff(int attempts) {
         try {
             Thread.sleep(1000L * attempts);
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
-            throw AiServiceException.providerUnavailable("调用DeepSeek API被中断", ie);
+            throw AiServiceException.providerUnavailable("调用" + label() + "被中断", ie);
         }
     }
 
-    private String normalizeBaseUrl(String baseUrl) {
+    String normalizeBaseUrl(String baseUrl) {
         if (StringUtils.isBlank(baseUrl)) {
             return "";
         }
@@ -200,14 +227,16 @@ public class DeepseekProvider implements LLMProvider {
                 .collect(Collectors.toList());
     }
 
-    private LLMResponse parseResponse(String responseBody) throws IOException {
+    /**
+     * 解析非流式响应。{@code content} 为空时回退到 {@code reasoning_content}：
+     * 推理模型（DeepSeek-R1、vLLM/Ollama 上的同类模型、豆包思考模式）会把思考过程放在该字段。
+     */
+    LLMResponse parseResponse(String responseBody) throws IOException {
         JsonNode jsonNode = objectMapper.readTree(responseBody);
         JsonNode choices = jsonNode.get("choices");
         if (choices == null || !choices.isArray() || choices.isEmpty()) {
-            throw AiServiceException.providerUnavailable("DeepSeek API响应格式错误: choices为空");
+            throw AiServiceException.providerUnavailable(label() + "响应格式错误: choices为空");
         }
-        // @AI-Begin Ds1aB 20260814 Claude
-        // 推理模型（如 deepseek-v4-flash）把思考过程放在 reasoning_content，content 可能为空；此时回退到 reasoning_content，避免返回空内容
         JsonNode message = choices.get(0).get("message");
         String content = null;
         if (message != null) {
@@ -222,7 +251,6 @@ public class DeepseekProvider implements LLMProvider {
                 }
             }
         }
-        // @AI-End Ds1aB 20260814 Claude
         JsonNode usage = jsonNode.get("usage");
         LLMResponse response = new LLMResponse();
         response.setContent(content);
@@ -234,8 +262,11 @@ public class DeepseekProvider implements LLMProvider {
         return response;
     }
 
-    private void parseStreamResponse(BufferedSource source, Consumer<String> onChunk,
-                                       Consumer<LLMResponse> onComplete, Consumer<Exception> onError) {
+    /**
+     * 解析 SSE 流式响应。{@code delta.thinking} 是豆包扩展字段，仅豆包方言解析。
+     */
+    void parseStreamResponse(BufferedSource source, Consumer<String> onChunk,
+                             Consumer<LLMResponse> onComplete, Consumer<Exception> onError) {
         try {
             StringBuilder fullContent = new StringBuilder();
             String line;
@@ -250,22 +281,7 @@ public class DeepseekProvider implements LLMProvider {
                     onComplete.accept(response);
                     return;
                 }
-                try {
-                    JsonNode jsonNode = objectMapper.readTree(data);
-                    JsonNode choices = jsonNode.get("choices");
-                    if (choices != null && choices.isArray() && !choices.isEmpty()) {
-                        JsonNode delta = choices.get(0).get("delta");
-                        if (delta != null && delta.has("content")) {
-                            String content = delta.get("content").asText();
-                            if (StringUtils.isNotBlank(content)) {
-                                fullContent.append(content);
-                                onChunk.accept(content);
-                            }
-                        }
-                    }
-                } catch (Exception e) {
-                    log.warn("解析流式数据失败: {}", data, e);
-                }
+                appendDelta(data, fullContent, onChunk);
             }
             if (fullContent.length() > 0) {
                 LLMResponse response = new LLMResponse();
@@ -276,6 +292,35 @@ public class DeepseekProvider implements LLMProvider {
             }
         } catch (IOException e) {
             onError.accept(e);
+        }
+    }
+
+    private void appendDelta(String data, StringBuilder fullContent, Consumer<String> onChunk) {
+        try {
+            JsonNode jsonNode = objectMapper.readTree(data);
+            JsonNode choices = jsonNode.get("choices");
+            if (choices == null || !choices.isArray() || choices.isEmpty()) {
+                return;
+            }
+            JsonNode delta = choices.get(0).get("delta");
+            if (delta == null) {
+                return;
+            }
+            if (type == AIModelProviderType.DOUBAO && delta.has("thinking")) {
+                appendChunk(delta.get("thinking").asText(), fullContent, onChunk);
+            }
+            if (delta.has("content")) {
+                appendChunk(delta.get("content").asText(), fullContent, onChunk);
+            }
+        } catch (Exception e) {
+            log.warn("解析流式数据失败: {}", data, e);
+        }
+    }
+
+    private void appendChunk(String chunk, StringBuilder fullContent, Consumer<String> onChunk) {
+        if (StringUtils.isNotBlank(chunk)) {
+            fullContent.append(chunk);
+            onChunk.accept(chunk);
         }
     }
 
@@ -290,17 +335,19 @@ public class DeepseekProvider implements LLMProvider {
     @Override
     public LLMConfig getConfig() {
         AIModelProviderRuntimeConfig cfg = config();
-        LLMConfig config = new LLMConfig();
-        config.setName("deepseek");
-        config.setBaseUrl(cfg.getBaseUrl());
-        config.setModel(cfg.getModel());
-        config.setTemperature(cfg.getTemperature());
-        config.setMaxTokens(cfg.getMaxTokens());
-        return config;
+        LLMConfig llmConfig = new LLMConfig();
+        llmConfig.setName(id);
+        llmConfig.setBaseUrl(cfg.getBaseUrl());
+        llmConfig.setModel(cfg.getModel());
+        llmConfig.setTemperature(cfg.getTemperature());
+        llmConfig.setMaxTokens(cfg.getMaxTokens());
+        return llmConfig;
     }
 
     @Override
-    public List<AIModelOptionDTO> listModels(AIModelProviderRuntimeConfig cfg) {
-        return OpenAICompatibleModelsApi.fetchModels(cfg.getBaseUrl(), cfg.getApiKey(), objectMapper);
+    public List<AIModelOptionDTO> listModels(AIModelProviderRuntimeConfig runtimeConfig) {
+        return OpenAICompatibleModelsApi.fetchModels(
+                runtimeConfig.getBaseUrl(), runtimeConfig.getApiKey(), objectMapper);
     }
 }
+// @AI-End q3Fd7 20260929 Claude Code

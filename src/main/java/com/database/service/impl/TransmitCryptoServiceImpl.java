@@ -8,12 +8,19 @@ import org.springframework.stereotype.Service;
 import javax.annotation.PostConstruct;
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
+// @AI-Begin m8Wq4 20260929 Claude Code
+import javax.crypto.spec.OAEPParameterSpec;
+import javax.crypto.spec.PSource;
+// @AI-End m8Wq4 20260929 Claude Code
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.*;
+// @AI-Begin p2Hf6 20260929 Claude Code
+import java.security.spec.MGF1ParameterSpec;
+// @AI-End p2Hf6 20260929 Claude Code
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.Base64;
@@ -29,6 +36,17 @@ public class TransmitCryptoServiceImpl implements TransmitCryptoService {
 
     private static final String RSA_ALGORITHM = "RSA";
     private static final String RSA_TRANSFORMATION = "RSA/ECB/OAEPWithSHA-256AndMGF1Padding";
+    // @AI-Begin r5Tn7 20260929 Claude Code
+    /**
+     * OAEP 参数必须显式指定，不能依赖 JDK 默认值。
+     *
+     * <p>JDK 对 {@code ...AndMGF1Padding} 的默认 MGF1 摘要是 SHA-1，而前端 WebCrypto 以
+     * {@code hash: 'SHA-256'} 导入公钥时，OAEP 的摘要与 MGF1 都用 SHA-256。两侧 MGF1 不一致会
+     * 直接抛 {@code BadPaddingException}，导致所有敏感端点开启传输加密后一律解密失败。
+     */
+    private static final OAEPParameterSpec RSA_OAEP_SPEC = new OAEPParameterSpec(
+            "SHA-256", "MGF1", MGF1ParameterSpec.SHA256, PSource.PSpecified.DEFAULT);
+    // @AI-End r5Tn7 20260929 Claude Code
     private static final String AES_ALGORITHM = "AES";
     private static final String AES_TRANSFORMATION = "AES/GCM/NoPadding";
     private static final int GCM_TAG_LENGTH = 128;
@@ -117,7 +135,9 @@ public class TransmitCryptoServiceImpl implements TransmitCryptoService {
             byte[] encryptedData = Base64.getDecoder().decode(encryptedDataBase64);
 
             Cipher rsaCipher = Cipher.getInstance(RSA_TRANSFORMATION);
-            rsaCipher.init(Cipher.DECRYPT_MODE, privateKey);
+            // @AI-Begin k3Zx9 20260929 Claude Code
+            rsaCipher.init(Cipher.DECRYPT_MODE, privateKey, RSA_OAEP_SPEC);
+            // @AI-End k3Zx9 20260929 Claude Code
             byte[] aesKeyBytes = rsaCipher.doFinal(encryptedKey);
             SecretKeySpec aesKey = new SecretKeySpec(aesKeyBytes, AES_ALGORITHM);
 

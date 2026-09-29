@@ -4,6 +4,10 @@ import com.database.annotation.AIEndpoint;
 import com.database.annotation.RequireRole;
 import com.database.config.AIConfig;
 import com.database.service.ai.AIGovernanceService;
+// @AI-Begin p2Wm6 20260929 Claude Code
+import com.database.service.ai.LLMProvider;
+import com.database.service.ai.LLMProviderResolver;
+// @AI-End p2Wm6 20260929 Claude Code
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
@@ -31,6 +35,9 @@ public class RoleAspect {
 
     private final AIGovernanceService aiGovernanceService;
     private final AIConfig aiConfig;
+    // @AI-Begin p2Wm6 20260929 Claude Code
+    private final LLMProviderResolver llmProviderResolver;
+    // @AI-End p2Wm6 20260929 Claude Code
 
     @Before("@annotation(requireRole)")
     public void checkMethodRole(JoinPoint joinPoint, RequireRole requireRole) {
@@ -56,7 +63,9 @@ public class RoleAspect {
                     requestType,
                     requestBody,
                     result,
-                    aiConfig.getDefaultProvider(),
+                    // @AI-Begin p2Wm6 20260929 Claude Code
+                    resolveProviderName(),
+                    // @AI-End p2Wm6 20260929 Claude Code
                     System.currentTimeMillis() - start,
                     true,
                     null
@@ -67,7 +76,9 @@ public class RoleAspect {
                     requestType,
                     requestBody,
                     null,
-                    aiConfig.getDefaultProvider(),
+                    // @AI-Begin p2Wm6 20260929 Claude Code
+                    resolveProviderName(),
+                    // @AI-End p2Wm6 20260929 Claude Code
                     System.currentTimeMillis() - start,
                     false,
                     ex.getMessage()
@@ -75,6 +86,15 @@ public class RoleAspect {
             throw ex;
         }
     }
+
+    // @AI-Begin p2Wm6 20260929 Claude Code
+    /** 记录真正服务本次请求的条目 id，而非配置里的默认值（多 Provider 下二者可能不同） */
+    private String resolveProviderName() {
+        LLMProvider provider = llmProviderResolver.getAvailableProvider();
+        return provider != null ? StringUtils.defaultIfBlank(provider.getName(), aiConfig.getDefaultProvider())
+                : aiConfig.getDefaultProvider();
+    }
+    // @AI-End p2Wm6 20260929 Claude Code
 
     private AIEndpoint resolveAIEndpoint(ProceedingJoinPoint joinPoint) {
         MethodSignature signature = (MethodSignature) joinPoint.getSignature();

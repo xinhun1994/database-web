@@ -43,7 +43,11 @@ public class EncryptedPayloadFilter extends org.springframework.web.filter.OnceP
             Pattern.compile("^/api/ai/query/analyze$"),
             Pattern.compile("^/api/ai/chat"),
             Pattern.compile("^/api/ai/database/insights"),
-            Pattern.compile("^/api/batch-execution/start$")
+            Pattern.compile("^/api/batch-execution/start$"),
+            // @AI-Begin h3Kv8 20260929 Claude Code
+            // AI 模型配置携带 API Key，读写与连通性测试均需加密
+            Pattern.compile("^/api/settings/ai-model(/test|/models)?$")
+            // @AI-End h3Kv8 20260929 Claude Code
     );
 
     private final TransmitCryptoService transmitCryptoService;
@@ -64,7 +68,11 @@ public class EncryptedPayloadFilter extends org.springframework.web.filter.OnceP
             return;
         }
 
-        String path = request.getRequestURI();
+        // @AI-Begin h7Wp2 20260918 Claude Code
+        // getRequestURI() 含 context-path（子路径部署时为 /database-web/api/...），
+        // 敏感路径正则按 context 内路径（/api/...）锚定，匹配前必须剥掉 context-path
+        String path = request.getRequestURI().substring(request.getContextPath().length());
+        // @AI-End h7Wp2 20260918 Claude Code
         if (!isSensitivePath(path)) {
             filterChain.doFilter(request, response);
             return;

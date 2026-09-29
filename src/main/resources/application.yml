@@ -1,7 +1,12 @@
 server:
-  port: 8083
-  # 移除context-path，让前端页面和API在同一服务器上运行
-  # API路径通过Controller的@RequestMapping("/api")来区分
+  port: 8084
+  # @AI-Begin f3Kq8 20260918 Claude Code
+  servlet:
+    # 页面、静态资源、/api 接口、H2 控制台统一部署在 /database-web 子路径下
+    # 可用环境变量 SERVER_SERVLET_CONTEXT_PATH=/ 回退到根路径部署
+    context-path: ${SERVER_SERVLET_CONTEXT_PATH:/database-web}
+  # @AI-End f3Kq8 20260918 Claude Code
+  # API路径通过Controller的@RequestMapping("/api")来区分（context 内相对路径，无需加前缀）
   tomcat:
     connection-timeout: 60000        # 连接超时时间（毫秒）
     keep-alive-timeout: 60000        # Keep-Alive超时时间（毫秒）
@@ -17,7 +22,11 @@ spring:
     name: database-web
   # 本地开发默认激活 local 配置（见 application-local.yml）
   profiles:
+    # @AI-Begin q4Wm8 20260929 Claude Code
+    # 默认回到 local（H2 内嵌库），保证裸 java -jar 与 mvn test 开箱即用；
+    # 达梦 DM8 模式由部署方显式 SPRING_PROFILES_ACTIVE=dm 启用
     active: ${SPRING_PROFILES_ACTIVE:local}
+    # @AI-End q4Wm8 20260929 Claude Code
   # 配置静态资源路径
   web:
     resources:
@@ -118,6 +127,12 @@ logging:
 # AI 配置
 # ---------------------------------------------------------------------------
 # 模型参数、Provider 切换、功能开关：请在「系统设置 → AI 大模型配置」中管理。
+# @AI-Begin t4Vm9 20260929 Claude Code
+# 模型配置已改为「Provider 条目列表」：可增删任意数量的 OpenAI 兼容端点
+# （vLLM / Ollama / OneAPI / 自建网关等），每条指定一个默认项。
+# 注意：yml 只能播种 DeepSeek / 豆包两个内置条目（@Value 无法表达 N 个条目），
+#       新增 Provider 请走页面。
+# @AI-End t4Vm9 20260929 Claude Code
 # 首次部署或未在页面保存前，可通过环境变量注入 API Key：
 #   DEEPSEEK_API_KEY、DOUBAO_API_KEY、DOUBAO_MODEL（豆包 Endpoint ID，可选）
 # 以下为运行时治理与调优项，仍由配置文件管理。

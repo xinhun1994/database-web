@@ -36,7 +36,9 @@ public class AIModelSettingsController {
 
     @PostMapping("/test")
     public Result<Map<String, String>> testProvider(@Valid @RequestBody AIModelTestRequestDTO request) {
-        aiModelConfigService.testProvider(request.getProvider());
+        // @AI-Begin f6Yn2 20260929 Claude Code
+        aiModelConfigService.testProvider(request);
+        // @AI-End f6Yn2 20260929 Claude Code
         Map<String, String> data = new HashMap<>();
         data.put("message", "连接测试成功");
         return Result.success(data);

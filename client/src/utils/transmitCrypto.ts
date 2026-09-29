@@ -116,6 +116,10 @@ export async function encryptPayload(
  * 判断当前接口是否为“敏感接口”（需要加密 body）。
  * 登录/修改密码不加密，避免 RSA 与浏览器差异导致解密失败，确保登录可用。
  */
+// @AI-Begin z8Pw5 20260918 Claude Code
+// 子路径部署前缀（生产构建为 /database-web，开发态为 ''）
+const PUBLIC_PREFIX = (process.env.PUBLIC_URL || '').replace(/\/$/, '');
+// @AI-End z8Pw5 20260918 Claude Code
 const SENSITIVE_PATH_PATTERNS = [
   /^\/api\/connection(\/test)?$/,
   /^\/api\/connection\/\d+$/,
@@ -125,11 +129,21 @@ const SENSITIVE_PATH_PATTERNS = [
   /^\/api\/ai\/chat/,
   /^\/api\/ai\/database\/insights/,
   /^\/api\/batch-execution\/start$/,
+  // @AI-Begin r5Zb8 20260929 Claude Code
+  // AI 模型配置携带 API Key，读写与连通性测试均需加密
+  /^\/api\/settings\/ai-model(\/test|\/models)?$/,
+  // @AI-End r5Zb8 20260929 Claude Code
 ];
 
 export function isSensitivePath(url: string): boolean {
   try {
-    const path = new URL(url, window.location.origin).pathname;
+    // @AI-Begin m4Vq9 20260918 Claude Code
+    // 先剥掉 /database-web 等子路径前缀，保证 ^/api/... 锚定正则在子路径部署下仍能命中
+    let path = new URL(url, window.location.origin).pathname;
+    if (PUBLIC_PREFIX && path.startsWith(PUBLIC_PREFIX + '/')) {
+      path = path.substring(PUBLIC_PREFIX.length);
+    }
+    // @AI-End m4Vq9 20260918 Claude Code
     return SENSITIVE_PATH_PATTERNS.some((p) => p.test(path));
   } catch {
     return false;

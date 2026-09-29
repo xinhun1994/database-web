@@ -145,9 +145,11 @@ java -jar target/database-web-1.0.5.jar --server.port=8080
 java -jar target/database-web-1.0.5.jar --spring.config.location=application.yml
 ```
 
-项目启动后，访问地址：
-- 前端页面：http://localhost:8083
-- API接口：http://localhost:8083/api
+<!-- @AI-Begin rD4m8 20260918 Claude Code -->
+项目启动后，访问地址（应用统一部署在子路径 /database-web 下）：
+- 前端页面：http://localhost:8083/database-web/（登录页 http://localhost:8083/database-web/login）
+- API接口：http://localhost:8083/database-web/api（逻辑路径仍为 /api/...，如 /database-web/api/connection）
+<!-- @AI-End rD4m8 20260918 Claude Code -->
 
 ## API接口
 
@@ -279,7 +281,9 @@ npm start
 npm run build
 ```
 
-前端开发服务器会自动代理API请求到后端（http://localhost:8083）
+<!-- @AI-Begin pL6s2 20260918 Claude Code -->
+前端开发服务器会自动代理 API 请求到后端（http://localhost:8083）。开发态 `npm start` 下 PUBLIC_URL 为空，前端仍请求 `/api/**`，由 `client/package.json` 的 proxy 配置重写为后端的 `/database-web/api/**`
+<!-- @AI-End pL6s2 20260918 Claude Code -->
 
 ### 后端开发
 
@@ -300,7 +304,9 @@ mvn test
 
 默认数据库文件位置：`./data/database.mv.db`
 
-访问H2控制台：http://localhost:8083/h2-console
+<!-- @AI-Begin wF9t5 20260918 Claude Code -->
+访问H2控制台：http://localhost:8083/database-web/h2-console（仅 H2 内置库模式开放）
+<!-- @AI-End wF9t5 20260918 Claude Code -->
 
 ## 用户角色说明
 
@@ -358,7 +364,10 @@ mvn test
 
 主要配置项：
 
-- `server.port`: 服务端口（默认8083）
+<!-- @AI-Begin zH3v7 20260918 Claude Code -->
+- `server.servlet.context-path`: 子路径前缀（默认 /database-web，可用环境变量 SERVER_SERVLET_CONTEXT_PATH=/ 回退根路径部署）
+- `server.port`: 服务端口（基础配置 8084，application-local.yml 覆盖为 8083）
+<!-- @AI-End zH3v7 20260918 Claude Code -->
 - `spring.datasource.url`: H2数据库连接URL
 - `jwt.secret`: JWT密钥（生产环境请修改）
 - `jwt.expiration`: Token过期时间（毫秒）
