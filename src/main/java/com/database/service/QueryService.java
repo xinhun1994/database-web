@@ -20,11 +20,14 @@ public interface QueryService {
     // @AI-End Qs7In 20260625 Claude
     
     void updateRecord(UpdateDTO dto);
-    
-    void setAutoCommit(Long connectionId, boolean autoCommit);
-    
-    void commit(Long connectionId);
-    
-    void rollback(Long connectionId);
+
+    // @AI-Begin J1bT3 20261016 Claude Code
+    // 事务操作增加页签会话维度：sessionId 非空时作用于该页签独立的物理连接，页签间事务互不干扰
+    void setAutoCommit(Long connectionId, boolean autoCommit, String sessionId);
+
+    void commit(Long connectionId, String sessionId);
+
+    void rollback(Long connectionId, String sessionId);
+    // @AI-End J1bT3 20261016 Claude Code
 }
 

@@ -420,6 +420,12 @@ public class SQLOptimizationServiceImpl implements SQLOptimizationService {
         dto.setUsername(config.getUsername());
         dto.setPassword(config.getPassword());
         dto.setAutoCommit(config.getAutoCommit());
+        // @AI-Begin Qd6Yw 20261009 Claude Code
+        // 该 DTO 用于建立物理连接：必须带上 Oracle 连接方式与登录身份，
+        // 否则 SERVICE_NAME 会被兜底成 SID，SYSDBA/SYSOPER 会退化为普通登录。
+        dto.setConnectType(config.getConnectType());
+        dto.setOracleLoginRole(config.getOracleLoginRole());
+        // @AI-End Qd6Yw 20261009 Claude Code
         return dto;
     }
 }

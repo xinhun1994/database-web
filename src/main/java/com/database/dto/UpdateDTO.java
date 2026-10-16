@@ -18,5 +18,10 @@ public class UpdateDTO {
     
     @NotNull(message = "条件不能为空")
     private Map<String, Object> where;
+
+    // @AI-Begin H8zR1 20261016 Claude Code
+    /** 查询页签会话 id：携带后行内编辑并入该页签独立的事务上下文 */
+    private String sessionId;
+    // @AI-End H8zR1 20261016 Claude Code
 }
 

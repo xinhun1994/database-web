@@ -33,6 +33,11 @@ public class ExportDTO {
     
     // 分片大小（用于导出所有数据时的分批处理，默认10000）
     private Integer batchSize = 10000;
+
+    // @AI-Begin I9aS2 20261016 Claude Code
+    /** 查询页签会话 id：携带后导出与该页签的查询/未提交更改处于同一事务上下文 */
+    private String sessionId;
+    // @AI-End I9aS2 20261016 Claude Code
 }
 
 

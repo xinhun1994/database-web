@@ -1105,10 +1105,36 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
     }
     
     private String generateViewDdl(Connection conn, DatabaseType dbType, String schema, String viewName) throws SQLException {
-        String sql;
+        // @AI-Begin q7Xm4 20261016 Claude Code
+        // Oracle/达梦：优先 DBMS_METADATA.GET_DDL（达梦 ALL_VIEWS.TEXT 实测可能取不到；
+        // Oracle 上也可避免 LONG 列读取截断），失败或为空时再回退 ALL_VIEWS.TEXT
         if (dbType == DatabaseType.ORACLE || dbType == DatabaseType.DM) {
-            sql = "SELECT TEXT FROM ALL_VIEWS WHERE OWNER = ? AND VIEW_NAME = ?";
-        } else if (dbType == DatabaseType.MYSQL) {
+            String metadataDdl = getViewDdlFromDbmsMetadata(conn, dbType, schema, viewName);
+            if (metadataDdl != null && !metadataDdl.trim().isEmpty()) {
+                return metadataDdl.trim();
+            }
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT TEXT FROM ALL_VIEWS WHERE OWNER = ? AND VIEW_NAME = ?")) {
+                ps.setString(1, schema);
+                ps.setString(2, viewName);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        String viewDefinition = rs.getString(1);
+                        if (viewDefinition != null && !viewDefinition.trim().isEmpty()) {
+                            return String.format("CREATE OR REPLACE VIEW %s.%s AS\n%s;",
+                                    quoteIdentifier(dbType, schema),
+                                    quoteIdentifier(dbType, viewName),
+                                    viewDefinition);
+                        }
+                    }
+                }
+            }
+            return "-- 视图不存在或无法获取视图定义";
+        }
+        // @AI-End q7Xm4 20261016 Claude Code
+
+        String sql;
+        if (dbType == DatabaseType.MYSQL) {
             sql = "SELECT VIEW_DEFINITION FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?";
         // @AI-Begin P4vDl 20260721 Claude
         } else if (dbType == DatabaseType.GAUSSDB || dbType == DatabaseType.POSTGRESQL) {
@@ -1164,7 +1190,44 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
         }
         return "-- 视图不存在或无法获取视图定义";
     }
-    
+
+    // @AI-Begin q7Xm4 20261016 Claude Code
+    /**
+     * 通过 DBMS_METADATA.GET_DDL 获取视图定义（Oracle/达梦）。
+     * schema 为空时使用两参数版本，按当前会话 schema 解析（与用户在客户端手工执行的语句一致）；
+     * 达梦不设置 transform 参数（裸 GET_DDL 已验证可用），任何异常返回 null 交由上层回退。
+     */
+    private String getViewDdlFromDbmsMetadata(Connection conn, DatabaseType dbType, String schema, String viewName) {
+        try {
+            if (dbType == DatabaseType.ORACLE) {
+                try (Statement stmt = conn.createStatement()) {
+                    stmt.execute("BEGIN DBMS_METADATA.SET_TRANSFORM_PARAM(DBMS_METADATA.SESSION_TRANSFORM, 'SQLTERMINATOR', TRUE); END;");
+                    stmt.execute("BEGIN DBMS_METADATA.SET_TRANSFORM_PARAM(DBMS_METADATA.SESSION_TRANSFORM, 'PRETTY', TRUE); END;");
+                    stmt.execute("BEGIN DBMS_METADATA.SET_TRANSFORM_PARAM(DBMS_METADATA.SESSION_TRANSFORM, 'SEGMENT_ATTRIBUTES', FALSE); END;");
+                    stmt.execute("BEGIN DBMS_METADATA.SET_TRANSFORM_PARAM(DBMS_METADATA.SESSION_TRANSFORM, 'STORAGE', FALSE); END;");
+                }
+            }
+            String ddlSql = (schema == null || schema.isEmpty())
+                    ? "SELECT DBMS_METADATA.GET_DDL('VIEW', ?) AS DDL FROM DUAL"
+                    : "SELECT DBMS_METADATA.GET_DDL('VIEW', ?, ?) AS DDL FROM DUAL";
+            try (PreparedStatement ps = conn.prepareStatement(ddlSql)) {
+                ps.setString(1, viewName);
+                if (schema != null && !schema.isEmpty()) {
+                    ps.setString(2, schema);
+                }
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        return rs.getString("DDL");
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            log.warn("使用DBMS_METADATA.GET_DDL获取视图DDL失败，回退ALL_VIEWS: {}", e.getMessage());
+        }
+        return null;
+    }
+    // @AI-End q7Xm4 20261016 Claude Code
+
     private String generateIndexDdl(Connection conn, DatabaseType dbType, String schema, String indexName) throws SQLException {
         DatabaseMetaData metaData = conn.getMetaData();
         StringBuilder ddl = new StringBuilder();
@@ -1591,6 +1654,12 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
         dto.setPassword(config.getPassword());
         dto.setSchema(config.getSchema());
         dto.setAutoCommit(config.getAutoCommit());
+        // @AI-Begin Nb9Wu 20261009 Claude Code
+        // 该 DTO 用于建立物理连接：必须带上 Oracle 连接方式与登录身份，
+        // 否则 SERVICE_NAME 会被兜底成 SID，SYSDBA/SYSOPER 会退化为普通登录。
+        dto.setConnectType(config.getConnectType());
+        dto.setOracleLoginRole(config.getOracleLoginRole());
+        // @AI-End Nb9Wu 20261009 Claude Code
         return dto;
     }
     

@@ -66,6 +66,12 @@ public class AIConfig {
     public boolean isChatEnabled() {
         return aiModelConfigService.isChatEnabled();
     }
+
+    // @AI-Begin Af0bG 20261015 Claude Code
+    public boolean isAgentEnabled() {
+        return aiModelConfigService.isAgentEnabled();
+    }
+    // @AI-End Af0bG 20261015 Claude Code
     
     public boolean isSqlAuditEnabled() {
         return aiModelConfigService.isSqlAuditEnabled();
@@ -93,6 +99,9 @@ public class AIConfig {
         statuses.put("sqlOptimization", isSqlOptimizationEnabled());
         statuses.put("queryAnalysis", isQueryAnalysisEnabled());
         statuses.put("chat", isChatEnabled());
+        // @AI-Begin Af1bG 20261015 Claude Code
+        statuses.put("agent", isAgentEnabled());
+        // @AI-End Af1bG 20261015 Claude Code
         statuses.put("sqlAudit", isSqlAuditEnabled());
         statuses.put("errorFix", isErrorFixEnabled());
         statuses.put("autocomplete", isAutocompleteEnabled());

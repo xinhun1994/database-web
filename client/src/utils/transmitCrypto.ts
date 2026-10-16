@@ -126,7 +126,10 @@ const SENSITIVE_PATH_PATTERNS = [
   /^\/api\/query\/(execute|update|export|update-record)$/,
   /^\/api\/ai\/sql\/(audit|optimize|generate|autocomplete|error-fix)$/,
   /^\/api\/ai\/query\/analyze$/,
-  /^\/api\/ai\/chat/,
+  // @AI-Begin Ef2pH 20261015 Claude Code
+  // 与后端 EncryptedPayloadFilter 对齐：覆盖 /api/ai/chat 及全部子路径（stream、poll、agent）
+  /^\/api\/ai\/chat(\/.*)?$/,
+  // @AI-End Ef2pH 20261015 Claude Code
   /^\/api\/ai\/database\/insights/,
   /^\/api\/batch-execution\/start$/,
   // @AI-Begin r5Zb8 20260929 Claude Code

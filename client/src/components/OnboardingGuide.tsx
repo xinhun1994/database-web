@@ -73,8 +73,8 @@ const OnboardingGuide: React.FC<OnboardingGuideProps> = ({ onChangePassword, onG
             ),
           }] : []),
           {
-            title: '开始查询与可视化',
-            description: <Text type="secondary">在「SQL查询」执行语句，或在「数据看板」把结果一键出图。</Text>,
+            title: '开始查询',
+            description: <Text type="secondary">在「SQL查询」中执行语句，也可以让 AI 小助手帮你查库。</Text>,
           },
         ]}
       />

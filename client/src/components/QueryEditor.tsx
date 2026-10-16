@@ -28,7 +28,6 @@ import {
   Spin,
   Dropdown,
   Menu,
-  Drawer,
   // @AI-Begin A1bC2 20260813 Claude
   Tree,
   // @AI-End A1bC2 20260813 Claude
@@ -50,13 +49,27 @@ import {
   BulbOutlined,
   RobotOutlined,
   CopyOutlined,
+  // @AI-Begin Qe8yN 20261015 Claude Code
+  // AI助手按钮保留评论图标，点击改为唤起全局悬浮助手
   CommentOutlined,
+  // @AI-End Qe8yN 20261015 Claude Code
   // @AI-Begin Xp4aQ 20260814 Claude
   PartitionOutlined,
   // @AI-End Xp4aQ 20260814 Claude
   // @AI-Begin N3fH6 20260922 Claude Code
   FolderOutlined,
   // @AI-End N3fH6 20260922 Claude Code
+  // @AI-Begin k3Qx7 20261016 Claude Code
+  // 连接树右键菜单与连接信息弹窗使用的图标
+  ExportOutlined,
+  InfoCircleOutlined,
+  EyeOutlined,
+  EyeInvisibleOutlined,
+  // @AI-End k3Qx7 20261016 Claude Code
+  // @AI-Begin L9mQ2 20261016 Claude Code
+  // 执行中页签标题的转圈图标
+  LoadingOutlined,
+  // @AI-End L9mQ2 20261016 Claude Code
 } from '@ant-design/icons';
 // @AI-Begin r2Ku8 20260918 Claude Code
 import api, { API_BASE_URL } from '../utils/api';
@@ -76,16 +89,21 @@ import {
   QueryAnalysisResponse,
   SQLAuditRequest,
   SQLAuditResponse,
-  SQLGenerationRequestPayload,
   SQLGenerationResponseData,
-  DatabaseInsightsRequest,
-  DatabaseInsightsResponse,
   SQLErrorFixRequest,
   SQLErrorFixResponse,
 } from '../types';
 import EditableTable from './EditableTable';
 import SqlEditor from './SqlEditor';
-import AIChatPanel from './AIChatPanel';
+// @AI-Begin Qe1aS 20261015 Claude Code
+// 悬浮 AI 小助手：唤起全局浮窗；AI 请求构造与浮窗共用 builder
+import { useFloatingAssistant } from '../contexts/FloatingAssistantContext';
+import {
+  buildErrorFixRequest,
+  buildGenerationRequest,
+  buildOptimizeRequest,
+} from '../services/aiSqlActions';
+// @AI-End Qe1aS 20261015 Claude Code
 // @AI-Begin Ab2cD 20260813 Claude
 import DatabaseTypeIcon from './DatabaseTypeIcon';
 // @AI-End Ab2cD 20260813 Claude
@@ -119,9 +137,65 @@ const RESULT_TABLE_MAX_ROWS = 8;
 const RESULT_TABLE_ROW_HEIGHT = 22; // 估算行高（11px 字号 + 2px 上下内边距 + 边框）
 // @AI-End Kl7mN 20260813 Claude
 
+// @AI-Begin m8Vt2 20261016 Claude Code
+// 数据库类型中文展示名，连接树类型层与「连接信息」弹窗共用
+const CONN_TYPE_LABELS: Record<string, string> = {
+  oracle: 'Oracle',
+  mysql: 'MySQL',
+  dm: '达梦 (DM)',
+  gaussdb: 'GaussDB',
+  postgresql: 'PostgreSQL',
+  redis: 'Redis',
+  kafka: 'Kafka',
+};
+
+// 动态参数键中疑似敏感信息（密码/密钥/凭据/令牌）的匹配规则
+const SECRET_PARAM_KEY_PATTERN = /password|secret|credential|token/i;
+
+// 解析连接动态参数：实体中可能是 JSON 字符串，也可能直接是对象；统一转成键值对数组
+const parseDynamicParams = (
+  value: ConnectionConfig['dynamicParams']
+): Array<{ key: string; value: string }> => {
+  if (value == null || value === '') return [];
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      if (typeof parsed !== 'object' || parsed === null) return [{ key: '', value: String(parsed) }];
+      return Object.entries(parsed).map(([key, v]) => ({
+        key,
+        value: v == null ? '' : typeof v === 'string' ? v : JSON.stringify(v),
+      }));
+    } catch {
+      // 非合法 JSON 时按原始字符串整体展示
+      return [{ key: '', value }];
+    }
+  }
+  return Object.entries(value).map(([key, v]) => ({
+    key,
+    value: v == null ? '' : typeof v === 'string' ? v : JSON.stringify(v),
+  }));
+};
+// @AI-End m8Vt2 20261016 Claude Code
+
+// @AI-Begin K3dR8 20261016 Claude Code
+// 环境标签颜色映射：查询页连接信息条与「连接信息」弹窗共用
+const ENV_TAG_COLORS: Record<string, string> = {
+  DEV: 'default',
+  TEST: 'blue',
+  STAGING: 'orange',
+  PROD: 'red',
+};
+// @AI-End K3dR8 20261016 Claude Code
+
+// @AI-Begin I6aS0 20261016 Claude Code
+// 生成查询页签的服务端会话 id：后端按 (连接id, 会话id) 持有独立物理连接，页签间事务互不干扰
+const newQuerySessionId = (): string =>
+  `qs-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+// @AI-End I6aS0 20261016 Claude Code
+
 const QueryEditor: React.FC = () => {
   const { hasAnyRole, user } = useAuth();
-  const { aiEnabled, features, auditEnforceOnExecute, insightsMaxTablesWithoutSelection } = useAIConfig();
+  const { aiEnabled, features, auditEnforceOnExecute } = useAIConfig();
   // @AI-Begin Qx2Ev 20260625 Claude
   // @AI-Begin WM4kT 20260807 WorkBuddy
   // 需读取 hasUncommitted：手动提交模式下存在未提交更改时，提交/回滚按钮要红色警示并给出提示
@@ -135,9 +209,8 @@ const QueryEditor: React.FC = () => {
   const sqlOptimizationAvailable = aiEnabled && features.sqlOptimization;
   const sqlAuditAvailable = aiEnabled && features.sqlAudit;
   const queryAnalysisAvailable = aiEnabled && features.queryAnalysis;
-  const insightsAvailable = aiEnabled && features.insights;
   const errorFixAvailable = aiEnabled && features.errorFix;
-  const chatAvailable = aiEnabled && features.chat;
+  const chatAvailable = aiEnabled && features.agent;
   const canExecuteUpdate = hasAnyRole(['ADMIN', 'EXECUTE']);
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
   const [selectedConnectionId, setSelectedConnectionId] = useState<number | undefined>();
@@ -145,7 +218,10 @@ const QueryEditor: React.FC = () => {
   const [sql, setSql] = useState<string>('');
   const [queryResults, setQueryResults] = useState<Array<{ sql: string; result: QueryResult | null; error?: string }>>([]);
   const [activeTab, setActiveTab] = useState<string>('0');
-  const [loading, setLoading] = useState(false);
+  // @AI-Begin N4pT6 20261016 Claude Code
+  // 执行态按页签归属：记录各页签是否执行中（执行中允许切走，结果回写到发起页签）；兼容旧单值 setLoading 调用
+  const [loadingTabs, setLoadingTabs] = useState<Record<string, boolean>>({});
+  // @AI-End N4pT6 20261016 Claude Code
   const [autoCommit, setAutoCommit] = useState(true);
   const [current, setCurrent] = useState(1);
   const [size, setSize] = useState(20);
@@ -166,7 +242,10 @@ const QueryEditor: React.FC = () => {
   const [selectedColumns, setSelectedColumns] = useState<Record<string, string[]>>({});
   const [selectedSqlText, setSelectedSqlText] = useState<string>('');
   // @AI-Begin Qa1bC 20260813 Claude
-  // 多查询页签：每个页签保存独立的 SQL 内容与查询结果快照；切换时先快照当前页签、再恢复目标页签
+  // 多查询页签：切换时先快照当前页签、再恢复目标页签
+  // @AI-Begin P7sW1 20261016 Claude Code
+  // 快照内容：SQL/结果等状态 + 连接、提交模式、未提交标记、分页参数（每页签独立连接，互不干扰）
+  // @AI-End P7sW1 20261016 Claude Code
   interface QueryTabSnapshot {
     id: string;
     title: string;
@@ -178,10 +257,27 @@ const QueryEditor: React.FC = () => {
     filteredRecords: Record<string, Record<string, any>[]>;
     localPagination: Record<string, { current: number; pageSize: number }>;
     selectedColumns: Record<string, string[]>;
+    // @AI-Begin R2vY5 20261016 Claude Code
+    connectionId?: number;
+    autoCommit: boolean;
+    hasUncommitted: boolean;
+    current: number;
+    size: number;
+    // @AI-End R2vY5 20261016 Claude Code
+    // @AI-Begin J7bT1 20261016 Claude Code
+    // 服务端会话 id：每页签唯一，执行/事务/导出请求携带，后端按 (连接id, 会话id) 持有独立物理连接
+    sessionId: string;
+    // @AI-End J7bT1 20261016 Claude Code
   }
 
-  // 生成一个空查询页签快照
-  const createEmptyTab = (id: string, seq: number): QueryTabSnapshot => ({
+  // 生成一个空查询页签快照；新增页签默认继承当前激活页签的连接与提交模式（由调用方传入）
+  // @AI-Begin T8xB3 20261016 Claude Code
+  const createEmptyTab = (
+    id: string,
+    seq: number,
+    inherit?: { connectionId?: number; autoCommit: boolean; size: number }
+  ): QueryTabSnapshot => ({
+  // @AI-End T8xB3 20261016 Claude Code
     id,
     title: `查询 ${seq}`,
     sql: '',
@@ -192,13 +288,45 @@ const QueryEditor: React.FC = () => {
     filteredRecords: {},
     localPagination: {},
     selectedColumns: {},
+    // @AI-Begin V6zF9 20261016 Claude Code
+    connectionId: inherit?.connectionId,
+    autoCommit: inherit?.autoCommit ?? true,
+    hasUncommitted: false,
+    current: 1,
+    size: inherit?.size ?? 20,
+    // @AI-End V6zF9 20261016 Claude Code
+    // @AI-Begin K8cU2 20261016 Claude Code
+    sessionId: newQuerySessionId(),
+    // @AI-End K8cU2 20261016 Claude Code
   });
 
-  const [queryTabs, setQueryTabs] = useState<QueryTabSnapshot[]>([createEmptyTab('qt-1', 1)]);
+  // @AI-Begin L9dV3 20261016 Claude Code
+  // 首个页签只创建一次：其服务端会话 id 同时供 queryTabs 与 querySessionId 初始化
+  const [initialTab] = useState<QueryTabSnapshot>(() => createEmptyTab('qt-1', 1));
+  // @AI-End L9dV3 20261016 Claude Code
+  const [queryTabs, setQueryTabs] = useState<QueryTabSnapshot[]>([initialTab]);
   const [activeQueryTabId, setActiveQueryTabId] = useState<string>('qt-1');
   const queryTabSeqRef = useRef(1);
   // 恢复快照时置位，让两个派生 effect 跳过本次提交，避免覆盖恢复值
   const restoringRef = useRef(false);
+  // @AI-Begin M0eW4 20261016 Claude Code
+  // 当前激活页签的服务端会话 id：随页签快照持久/恢复；执行、事务、行内编辑、导出请求携带它走后端会话级物理连接
+  const [querySessionId, setQuerySessionId] = useState<string>(initialTab.sessionId);
+  // @AI-End M0eW4 20261016 Claude Code
+  // @AI-Begin X1cH4 20261016 Claude Code
+  // 激活页签 id 与快照数组的实时引用：供异步执行回调判断结果归属（避免闭包陈旧值）
+  const activeQueryTabIdRef = useRef<string>('qt-1');
+  const queryTabsRef = useRef<QueryTabSnapshot[]>([]);
+  useEffect(() => {
+    activeQueryTabIdRef.current = activeQueryTabId;
+    queryTabsRef.current = queryTabs;
+  }, [activeQueryTabId, queryTabs]);
+  // 兼容旧调用：setLoading 作用于当前激活页签；loading 表示激活页签是否执行中
+  const setLoading = (on: boolean) => {
+    setLoadingTabs((prev) => ({ ...prev, [activeQueryTabIdRef.current]: on }));
+  };
+  const loading = !!loadingTabs[activeQueryTabId];
+  // @AI-End X1cH4 20261016 Claude Code
 
   // 把当前 8 个单实例状态写入当前页签快照
   const persistActiveSnapshot = (): QueryTabSnapshot => ({
@@ -212,6 +340,16 @@ const QueryEditor: React.FC = () => {
     filteredRecords,
     localPagination,
     selectedColumns,
+    // @AI-Begin Z5kJ7 20261016 Claude Code
+    connectionId: selectedConnectionId,
+    autoCommit,
+    hasUncommitted,
+    current,
+    size,
+    // @AI-End Z5kJ7 20261016 Claude Code
+    // @AI-Begin N1fX5 20261016 Claude Code
+    sessionId: querySessionId,
+    // @AI-End N1fX5 20261016 Claude Code
   });
 
   // 把目标快照恢复到 8 个单实例状态
@@ -225,11 +363,36 @@ const QueryEditor: React.FC = () => {
     setFilteredRecords(snap.filteredRecords);
     setLocalPagination(snap.localPagination);
     setSelectedColumns(snap.selectedColumns);
+    // @AI-Begin B9nM2 20261016 Claude Code
+    // 恢复页签自己的连接与事务显示态：选连接 effect 在恢复批次内跳过，故此处同步派生连接对象并同步顶栏事务条
+    setSelectedConnectionId(snap.connectionId);
+    setSelectedConnection(connections.find((c) => c.id === snap.connectionId));
+    setAutoCommit(snap.autoCommit);
+    setCurrent(snap.current);
+    setSize(snap.size);
+    updateTx({
+      connectionId: snap.connectionId ?? null,
+      connectionName: connections.find((c) => c.id === snap.connectionId)?.name,
+      autoCommit: snap.autoCommit,
+      hasUncommitted: snap.hasUncommitted,
+    });
+    // @AI-End B9nM2 20261016 Claude Code
+    // @AI-Begin O2gY6 20261016 Claude Code
+    // 恢复该页签的服务端会话 id，并对齐会话连接的提交模式（后端会话初始取连接配置值，可能与本页签不一致）
+    setQuerySessionId(snap.sessionId);
+    alignSessionAutoCommit(snap.connectionId, snap.sessionId, snap.autoCommit);
+    // @AI-End O2gY6 20261016 Claude Code
     setActiveQueryTabId(snap.id);
   };
 
   // 清空当前页签为全新空页签（用于新增页签或关闭最后一个页签后）
-  const resetToEmptyTab = (newId: string) => {
+  // @AI-Begin D4qP8 20261016 Claude Code
+  const resetToEmptyTab = (
+    newId: string,
+    inherit: { connectionId?: number; autoCommit: boolean; size: number } | undefined,
+    newSessionId: string
+  ) => {
+  // @AI-End D4qP8 20261016 Claude Code
     restoringRef.current = true;
     setSql('');
     setQueryResults([]);
@@ -239,15 +402,49 @@ const QueryEditor: React.FC = () => {
     setFilteredRecords({});
     setLocalPagination({});
     setSelectedColumns({});
+    // @AI-Begin F7tR1 20261016 Claude Code
+    // 新页签继承当前页签连接与提交模式（保持原有行为）；顶栏事务条同步为「该连接、无未提交」
+    const nextConnectionId = inherit?.connectionId;
+    const nextAutoCommit = inherit?.autoCommit ?? true;
+    const nextSize = inherit?.size ?? 20;
+    setSelectedConnectionId(nextConnectionId);
+    setSelectedConnection(connections.find((c) => c.id === nextConnectionId));
+    setAutoCommit(nextAutoCommit);
+    setCurrent(1);
+    setSize(nextSize);
+    updateTx({
+      connectionId: nextConnectionId ?? null,
+      connectionName: connections.find((c) => c.id === nextConnectionId)?.name,
+      autoCommit: nextAutoCommit,
+      hasUncommitted: false,
+    });
+    // @AI-End F7tR1 20261016 Claude Code
+    // @AI-Begin P3hZ7 20261016 Claude Code
+    // 新页签使用自己的服务端会话 id（与 createEmptyTab 生成的快照保持一致），并对齐会话提交模式
+    setQuerySessionId(newSessionId);
+    alignSessionAutoCommit(nextConnectionId, newSessionId, nextAutoCommit);
+    // @AI-End P3hZ7 20261016 Claude Code
     setActiveQueryTabId(newId);
   };
 
+  // @AI-Begin Q4iA8 20261016 Claude Code
+  // 对齐服务端会话的提交模式：后端会话连接初始 autoCommit 取连接配置值，
+  // 页签与其不一致时（如继承了手动提交）静默补一次会话级设置，避免界面开关与服务端会话模式错位
+  const alignSessionAutoCommit = (connectionId: number | undefined, sessionId: string, tabAutoCommit: boolean) => {
+    if (connectionId == null) return;
+    const cfgAutoCommit = connections.find((c) => c.id === connectionId)?.autoCommit ?? true;
+    if (tabAutoCommit === cfgAutoCommit) return;
+    api
+      .post(`/query/${connectionId}/autocommit?autoCommit=${tabAutoCommit}&sessionId=${encodeURIComponent(sessionId)}`)
+      .catch(() => {});
+  };
+  // @AI-End Q4iA8 20261016 Claude Code
+
   // 切换查询页签
   const switchTab = (targetId: string) => {
-    if (loading) {
-      message.info('查询执行中，请稍候再切换');
-      return;
-    }
+    // @AI-Begin H2wU6 20261016 Claude Code
+    // 执行中允许切换：执行态按页签归属（loadingTabs），结果回写到发起页签，故不再用全局 loading 拦截
+    // @AI-End H2wU6 20261016 Claude Code
     if (targetId === activeQueryTabId) return;
     const currentSnapshot = persistActiveSnapshot();
     const target = queryTabs.find((t) => t.id === targetId);
@@ -258,35 +455,45 @@ const QueryEditor: React.FC = () => {
 
   // 新增查询页签
   const addTab = () => {
-    if (loading) {
-      message.info('查询执行中，请稍候再新建');
-      return;
-    }
     const currentSnapshot = persistActiveSnapshot();
     const seq = queryTabSeqRef.current + 1;
     queryTabSeqRef.current = seq;
     const newId = `qt-${seq}`;
+    // @AI-Begin J5yA9 20261016 Claude Code
+    // 新页签继承当前页签的连接与提交模式（保持原有行为），但持有自己的服务端会话（物理连接隔离）
+    const inherit = { connectionId: selectedConnectionId, autoCommit, size };
+    const newTab = createEmptyTab(newId, seq, inherit);
     setQueryTabs((prev) => [
       ...prev.map((t) => (t.id === activeQueryTabId ? currentSnapshot : t)),
-      createEmptyTab(newId, seq),
+      newTab,
     ]);
-    resetToEmptyTab(newId);
+    resetToEmptyTab(newId, inherit, newTab.sessionId);
+    // @AI-End J5yA9 20261016 Claude Code
   };
 
   // 关闭查询页签
   const closeTab = (targetId: string) => {
-    if (loading) {
-      message.info('查询执行中，请稍候再关闭');
-      return;
-    }
     const remaining = queryTabs.filter((t) => t.id !== targetId);
+    // @AI-Begin N8gK7 20261016 Claude Code
+    // 关闭页签时清理其执行中标记（含最后一个页签分支）；若该页签有在途查询，结果回来时因快照不存在会被丢弃
+    setLoadingTabs((prev) => {
+      if (!(targetId in prev)) return prev;
+      const next = { ...prev };
+      delete next[targetId];
+      return next;
+    });
+    // @AI-End N8gK7 20261016 Claude Code
     if (remaining.length === 0) {
-      // 关闭最后一个页签时，重置为一个全新的空页签
+      // 关闭最后一个页签时，重置为一个全新的空页签（继承当前连接与提交模式）
       const seq = queryTabSeqRef.current + 1;
       queryTabSeqRef.current = seq;
       const newId = `qt-${seq}`;
-      setQueryTabs([createEmptyTab(newId, seq)]);
-      resetToEmptyTab(newId);
+      // @AI-Begin L3eD4 20261016 Claude Code
+      const inherit = { connectionId: selectedConnectionId, autoCommit, size };
+      const newTab = createEmptyTab(newId, seq, inherit);
+      setQueryTabs([newTab]);
+      resetToEmptyTab(newId, inherit, newTab.sessionId);
+      // @AI-End L3eD4 20261016 Claude Code
       return;
     }
     setQueryTabs(remaining);
@@ -324,22 +531,10 @@ const QueryEditor: React.FC = () => {
   const [analysisModalVisible, setAnalysisModalVisible] = useState(false);
   const [analysisLoading, setAnalysisLoading] = useState(false);
   const [analysisResult, setAnalysisResult] = useState<QueryAnalysisResponse | null>(null);
-  const [auditModalVisible, setAuditModalVisible] = useState(false);
-  const [auditLoading, setAuditLoading] = useState(false);
-  const [auditResult, setAuditResult] = useState<SQLAuditResponse | null>(null);
-  const [insightsModalVisible, setInsightsModalVisible] = useState(false);
-  const [insightsLoading, setInsightsLoading] = useState(false);
-  const [insightsResult, setInsightsResult] = useState<DatabaseInsightsResponse | null>(null);
-  const [insightsProgress, setInsightsProgress] = useState<string>('');
-  const [insightsAbortController, setInsightsAbortController] = useState<AbortController | null>(null);
   const [optimizationError, setOptimizationError] = useState<string | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
-  const [auditError, setAuditError] = useState<string | null>(null);
-  const [insightsError, setInsightsError] = useState<string | null>(null);
   const [lastOptimizationRequest, setLastOptimizationRequest] = useState<SQLOptimizationRequest | null>(null);
   const [lastAnalysisPayload, setLastAnalysisPayload] = useState<QueryAnalysisRequest | null>(null);
-  const [lastAuditPayload, setLastAuditPayload] = useState<SQLAuditRequest | null>(null);
-  const [lastInsightsPayload, setLastInsightsPayload] = useState<DatabaseInsightsRequest | null>(null);
   const [generationModalVisible, setGenerationModalVisible] = useState(false);
   const [generationLoading, setGenerationLoading] = useState(false);
   const [generationResult, setGenerationResult] = useState<SQLGenerationResponseData | null>(null);
@@ -349,14 +544,9 @@ const QueryEditor: React.FC = () => {
   const [errorFixResult, setErrorFixResult] = useState<SQLErrorFixResponse | null>(null);
   const [errorFixError, setErrorFixError] = useState<string | null>(null);
   const [errorFixPayload, setErrorFixPayload] = useState<SQLErrorFixRequest | null>(null);
-  const [copilotDrawerVisible, setCopilotDrawerVisible] = useState(false);
-  const [insightsSetupVisible, setInsightsSetupVisible] = useState(false);
   // @AI-Begin Yd8Nw 20260626 Claude
   const [snippets, setSnippets] = useState<Array<{ id: number; name: string; content: string }>>([]);
   // @AI-End Yd8Nw 20260626 Claude
-  const [insightsTargetTables, setInsightsTargetTables] = useState<string[]>([]);
-  const [availableInsightTables, setAvailableInsightTables] = useState<string[]>([]);
-  const [insightsSetupLoading, setInsightsSetupLoading] = useState(false);
   // @AI-Begin Xp6cS 20260814 Claude
   // 执行计划弹窗相关状态：计划树、加载、AI 解读
   const [explainModalVisible, setExplainModalVisible] = useState(false);
@@ -366,19 +556,13 @@ const QueryEditor: React.FC = () => {
   const [explainAnalysis, setExplainAnalysis] = useState<string>('');
   const [explainAnalyzing, setExplainAnalyzing] = useState(false);
   // @AI-End Xp6cS 20260814 Claude
+  // @AI-Begin Qe2dF 20261015 Claude Code
+  // 悬浮助手桥接：只取唤起方法，SQL 操作由 agent 在后端经工具完成
+  const { openAssistant } = useFloatingAssistant();
+  // @AI-End Qe2dF 20261015 Claude Code
   
   const { Text } = Typography;
   const { Panel } = Collapse;
-  const riskColorMap: Record<string, string> = {
-    HIGH: 'red',
-    MEDIUM: 'orange',
-    LOW: 'green',
-  };
-  const riskAlertTypeMap: Record<string, 'success' | 'warning' | 'error' | 'info'> = {
-    HIGH: 'error',
-    MEDIUM: 'warning',
-    LOW: 'success',
-  };
 
   useEffect(() => {
     loadConnections();
@@ -431,6 +615,10 @@ const QueryEditor: React.FC = () => {
   }, [queryResults]);
 
   useEffect(() => {
+    // @AI-Begin Q1jN2 20261016 Claude Code
+    // 页签快照恢复批次内跳过：恢复函数已同步连接对象与事务显示态，避免重拉 /connection 并覆盖恢复的未提交标记
+    if (restoringRef.current) return;
+    // @AI-End Q1jN2 20261016 Claude Code
     if (selectedConnectionId) {
       loadConnectionInfo();
       // 查找选中的连接信息
@@ -692,13 +880,30 @@ const QueryEditor: React.FC = () => {
     return statements.length > 0 ? statements : [trimmedSql];
   };
 
+  // @AI-Begin T5sL8 20261016 Claude Code
+  // 当前选中连接 id 的实时引用：loadConnectionInfo 响应到达时校验是否已切走，丢弃过期结果
+  const selectedConnectionIdRef = useRef<number | undefined>(selectedConnectionId);
+  useEffect(() => {
+    selectedConnectionIdRef.current = selectedConnectionId;
+  }, [selectedConnectionId]);
+  // @AI-End T5sL8 20261016 Claude Code
+
   const loadConnectionInfo = async () => {
     if (!selectedConnectionId) return;
+    // @AI-Begin U6tM9 20261016 Claude Code
+    // 记录发起时的连接 id 与页签 id：多页签下切换频繁，响应到达时若已切走则丢弃，避免覆盖新页签的连接与事务显示态
+    const requestConnId = selectedConnectionId;
+    const requestTabId = activeQueryTabIdRef.current;
+    // @AI-End U6tM9 20261016 Claude Code
     try {
-      const result = await api.get(`/connection/${selectedConnectionId}`);
+      const result = await api.get(`/connection/${requestConnId}`);
+      // @AI-Begin V7uN1 20261016 Claude Code
+      // 两个页签持有同一连接时，仅比对连接 id 会误放行另一页签的迟到响应，需同时校验页签归属
+      if (selectedConnectionIdRef.current !== requestConnId || activeQueryTabIdRef.current !== requestTabId) return;
+      // @AI-End V7uN1 20261016 Claude Code
       setAutoCommit(result.data?.autoCommit ?? true);
       // @AI-Begin Qx7Ev 20260625 Claude
-      updateTx({ connectionId: selectedConnectionId, connectionName: result.data?.name, autoCommit: result.data?.autoCommit ?? true, hasUncommitted: false });
+      updateTx({ connectionId: requestConnId, connectionName: result.data?.name, autoCommit: result.data?.autoCommit ?? true, hasUncommitted: false });
       // @AI-End Qx7Ev 20260625 Claude
     } catch (error: any) {
       message.error('加载连接信息失败: ' + error.message);
@@ -1190,18 +1395,91 @@ const QueryEditor: React.FC = () => {
       }
     }
 
+    // @AI-Begin Z2aB4 20261016 Claude Code
+    // 归属固定在点击执行时的页签：审计/危险预检 await 期间用户可能已切走，不能到执行体里再取当前页签
+    const ownerTabId = activeQueryTabIdRef.current;
     if (allSelect) {
-      await doExecuteQuery(sqlStatements);
+      await doExecuteQuery(sqlStatements, ownerTabId);
     } else {
-      await doExecuteUpdate(sqlStatements);
+      await doExecuteUpdate(sqlStatements, ownerTabId);
     }
+    // @AI-End Z2aB4 20261016 Claude Code
   };
   // @AI-End K3mP9 20260706 Claude
 
+  // @AI-Begin S6lP5 20261016 Claude Code
+  // 执行结果按页签归属回写：发起页签在前台走实时状态，在后台则合并进其快照（已关闭则丢弃）
+  const applyExecutionOutcome = (
+    ownerTabId: string,
+    results: Array<{ sql: string; result: QueryResult | null; error?: string }>,
+    derived: {
+      searchTexts: Record<string, string>;
+      filteredRecords: Record<string, Record<string, any>[]>;
+      localPagination: Record<string, { current: number; pageSize: number }>;
+      selectedColumns: Record<string, string[]>;
+    }
+  ) => {
+    if (activeQueryTabIdRef.current === ownerTabId) {
+      setQueryResults(results);
+      if (results.length > 0) setActiveTab('0');
+      setSearchTexts((prev) => ({ ...prev, ...derived.searchTexts }));
+      setFilteredRecords((prev) => ({ ...prev, ...derived.filteredRecords }));
+      setLocalPagination((prev) => ({ ...prev, ...derived.localPagination }));
+      setSelectedColumns((prev) => ({ ...prev, ...derived.selectedColumns }));
+      return;
+    }
+    const ownerExists = queryTabsRef.current.some((t) => t.id === ownerTabId);
+    if (!ownerExists) return;
+    setQueryTabs((prev) =>
+      prev.map((t) =>
+        t.id === ownerTabId
+          ? {
+              ...t,
+              queryResults: results,
+              activeTab: results.length > 0 ? '0' : t.activeTab,
+              searchTexts: { ...t.searchTexts, ...derived.searchTexts },
+              filteredRecords: { ...t.filteredRecords, ...derived.filteredRecords },
+              localPagination: { ...t.localPagination, ...derived.localPagination },
+              selectedColumns: { ...t.selectedColumns, ...derived.selectedColumns },
+            }
+          : t
+      )
+    );
+  };
+
+  // 标记发起页签存在未提交更改：页签在前台更新顶栏事务条，在后台只写入其快照
+  const markOwnerUncommitted = (
+    ownerTabId: string,
+    info: { connectionId?: number; connectionName?: string; autoCommit: boolean }
+  ) => {
+    if (activeQueryTabIdRef.current === ownerTabId) {
+      updateTx({
+        connectionId: info.connectionId,
+        connectionName: info.connectionName,
+        autoCommit: info.autoCommit,
+        hasUncommitted: true,
+      });
+      return;
+    }
+    setQueryTabs((prev) =>
+      prev.map((t) => (t.id === ownerTabId ? { ...t, hasUncommitted: true } : t))
+    );
+  };
+  // @AI-End S6lP5 20261016 Claude Code
+
   // @AI-Begin K4nQ8 20260706 Claude
-  const doExecuteQuery = async (sqlStatements: string[]) => {
-    setLoading(true);
+  // @AI-Begin C6dE8 20261016 Claude Code
+  // ownerTabId 由 handleExecute 在点击时捕获传入；派生状态先累积到局部 map，完成时按页签归属一次性回写
+  const doExecuteQuery = async (sqlStatements: string[], ownerTabId: string) => {
+    setLoadingTabs((prev) => ({ ...prev, [ownerTabId]: true }));
     const results: Array<{ sql: string; result: QueryResult | null; error?: string }> = [];
+    const derived = {
+      searchTexts: {} as Record<string, string>,
+      filteredRecords: {} as Record<string, Record<string, any>[]>,
+      localPagination: {} as Record<string, { current: number; pageSize: number }>,
+      selectedColumns: {} as Record<string, string[]>,
+    };
+    // @AI-End C6dE8 20261016 Claude Code
 
     try {
       for (let i = 0; i < sqlStatements.length; i++) {
@@ -1214,6 +1492,10 @@ const QueryEditor: React.FC = () => {
             sql: sqlStatement,
             current: 1,
             size,
+            // @AI-Begin R5jB9 20261016 Claude Code
+            // 携带当前页签的服务端会话 id：同连接不同页签各持物理连接，事务互不干扰
+            sessionId: querySessionId,
+            // @AI-End R5jB9 20261016 Claude Code
           };
 
           if (selectedConnection?.databaseType === 'redis') {
@@ -1226,11 +1508,13 @@ const QueryEditor: React.FC = () => {
             result: result.data,
           });
 
+          // @AI-Begin W4rT3 20261016 Claude Code
           const tabKey = String(i);
-          setSearchTexts(prev => ({ ...prev, [tabKey]: '' }));
-          setFilteredRecords(prev => ({ ...prev, [tabKey]: result.data?.records || [] }));
-          setLocalPagination(prev => ({ ...prev, [tabKey]: { current: 1, pageSize: size } }));
-          setSelectedColumns(prev => ({ ...prev, [tabKey]: [] }));
+          derived.searchTexts[tabKey] = '';
+          derived.filteredRecords[tabKey] = result.data?.records || [];
+          derived.localPagination[tabKey] = { current: 1, pageSize: size };
+          derived.selectedColumns[tabKey] = [];
+          // @AI-End W4rT3 20261016 Claude Code
         } catch (error: any) {
           results.push({
             sql: sqlStatement,
@@ -1240,10 +1524,9 @@ const QueryEditor: React.FC = () => {
         }
       }
 
-      setQueryResults(results);
-      if (results.length > 0) {
-        setActiveTab('0');
-      }
+      // @AI-Begin Y6uV1 20261016 Claude Code
+      applyExecutionOutcome(ownerTabId, results, derived);
+      // @AI-End Y6uV1 20261016 Claude Code
 
       const successCount = results.filter(r => r.result !== null).length;
       const failCount = results.filter(r => r.error).length;
@@ -1255,14 +1538,20 @@ const QueryEditor: React.FC = () => {
     } catch (error: any) {
       message.error('执行查询失败: ' + error.message);
     } finally {
-      setLoading(false);
+      // @AI-Begin A2xC5 20261016 Claude Code
+      setLoadingTabs((prev) => ({ ...prev, [ownerTabId]: false }));
+      // @AI-End A2xC5 20261016 Claude Code
     }
   };
   // @AI-End K4nQ8 20260706 Claude
 
   // @AI-Begin L5pR9 20260706 Claude
-  const doExecuteUpdate = async (sqlStatements: string[]) => {
-    setLoading(true);
+  // @AI-Begin C3zD6 20261016 Claude Code
+  // ownerTabId 由 handleExecute 在点击时捕获传入；提交模式取发起时的值，完成时结果按页签归属回写
+  const doExecuteUpdate = async (sqlStatements: string[], ownerTabId: string) => {
+    const ownerAutoCommit = autoCommit;
+    setLoadingTabs((prev) => ({ ...prev, [ownerTabId]: true }));
+    // @AI-End C3zD6 20261016 Claude Code
     const results: Array<{ sql: string; result: QueryResult | null; error?: string }> = [];
     let totalAffectedRows = 0;
 
@@ -1276,6 +1565,9 @@ const QueryEditor: React.FC = () => {
             connectionId: selectedConnectionId,
             sql: sqlStatement,
             confirmed: true,
+            // @AI-Begin S6kC0 20261016 Claude Code
+            sessionId: querySessionId,
+            // @AI-End S6kC0 20261016 Claude Code
           };
 
           if (selectedConnection?.databaseType === 'redis') {
@@ -1310,14 +1602,23 @@ const QueryEditor: React.FC = () => {
         }
       }
 
-      setQueryResults(results);
-      if (results.length > 0) {
-        setActiveTab('0');
-      }
+      // @AI-Begin E5bE7 20261016 Claude Code
+      // 更新语句无筛选/分页等派生状态，传空 map；未提交标记按发起页签归属处理
+      applyExecutionOutcome(ownerTabId, results, {
+        searchTexts: {},
+        filteredRecords: {},
+        localPagination: {},
+        selectedColumns: {},
+      });
 
-      if (!autoCommit && results.some(r => r.result !== null)) {
-        updateTx({ connectionId: selectedConnectionId, connectionName: selectedConnection?.name, autoCommit, hasUncommitted: true });
+      if (!ownerAutoCommit && results.some(r => r.result !== null)) {
+        markOwnerUncommitted(ownerTabId, {
+          connectionId: selectedConnectionId,
+          connectionName: selectedConnection?.name,
+          autoCommit: ownerAutoCommit,
+        });
       }
+      // @AI-End E5bE7 20261016 Claude Code
 
       const successCount = results.filter(r => r.result !== null).length;
       const failCount = results.filter(r => r.error).length;
@@ -1329,11 +1630,19 @@ const QueryEditor: React.FC = () => {
     } catch (error: any) {
       message.error('执行更新失败: ' + error.message);
       if (results.length > 0) {
-        setQueryResults(results);
-        setActiveTab('0');
+        // @AI-Begin G7dF9 20261016 Claude Code
+        applyExecutionOutcome(ownerTabId, results, {
+          searchTexts: {},
+          filteredRecords: {},
+          localPagination: {},
+          selectedColumns: {},
+        });
+        // @AI-End G7dF9 20261016 Claude Code
       }
     } finally {
-      setLoading(false);
+      // @AI-Begin H9eG1 20261016 Claude Code
+      setLoadingTabs((prev) => ({ ...prev, [ownerTabId]: false }));
+      // @AI-End H9eG1 20261016 Claude Code
     }
   };
   // @AI-End L5pR9 20260706 Claude
@@ -1341,7 +1650,10 @@ const QueryEditor: React.FC = () => {
   const handleAutoCommitChange = async (checked: boolean) => {
     if (!selectedConnectionId) return;
     try {
-      await api.post(`/query/${selectedConnectionId}/autocommit?autoCommit=${checked}`);
+      // @AI-Begin X1pH5 20261016 Claude Code
+      // 会话级设置：只作用于当前页签的物理连接，不写回连接配置
+      await api.post(`/query/${selectedConnectionId}/autocommit?autoCommit=${checked}&sessionId=${encodeURIComponent(querySessionId)}`);
+      // @AI-End X1pH5 20261016 Claude Code
       setAutoCommit(checked);
       // @AI-Begin Qx3Ev 20260625 Claude
       updateTx({ connectionId: selectedConnectionId, connectionName: selectedConnection?.name, autoCommit: checked, hasUncommitted: false });
@@ -1355,7 +1667,9 @@ const QueryEditor: React.FC = () => {
   const handleCommit = async () => {
     if (!selectedConnectionId) return;
     try {
-      await api.post(`/query/${selectedConnectionId}/commit`);
+      // @AI-Begin Y2qI6 20261016 Claude Code
+      await api.post(`/query/${selectedConnectionId}/commit?sessionId=${encodeURIComponent(querySessionId)}`);
+      // @AI-End Y2qI6 20261016 Claude Code
       // @AI-Begin Qx4Ev 20260625 Claude
       updateTx({ hasUncommitted: false });
       // @AI-End Qx4Ev 20260625 Claude
@@ -1368,7 +1682,9 @@ const QueryEditor: React.FC = () => {
   const handleRollback = async () => {
     if (!selectedConnectionId) return;
     try {
-      await api.post(`/query/${selectedConnectionId}/rollback`);
+      // @AI-Begin Z3rJ7 20261016 Claude Code
+      await api.post(`/query/${selectedConnectionId}/rollback?sessionId=${encodeURIComponent(querySessionId)}`);
+      // @AI-End Z3rJ7 20261016 Claude Code
       // @AI-Begin Qx5Ev 20260625 Claude
       updateTx({ hasUncommitted: false });
       // @AI-End Qx5Ev 20260625 Claude
@@ -1497,6 +1813,10 @@ const QueryEditor: React.FC = () => {
         current: scope === 'CURRENT_PAGE' ? currentPage : undefined,
         size: scope === 'CURRENT_PAGE' ? pageSize : undefined,
         batchSize: 10000, // 分片大小，默认10000条
+        // @AI-Begin W0oG4 20261016 Claude Code
+        // 导出与当前页签的查询/未提交更改处于同一事务上下文
+        sessionId: querySessionId,
+        // @AI-End W0oG4 20261016 Claude Code
       };
 
       // 使用axios直接调用，因为需要处理文件下载
@@ -1668,6 +1988,10 @@ const QueryEditor: React.FC = () => {
         tableName: tableName,
         data,
         where,
+        // @AI-Begin U8mE2 20261016 Claude Code
+        // 行内编辑并入当前页签独立的事务上下文
+        sessionId: querySessionId,
+        // @AI-End U8mE2 20261016 Claude Code
       });
 
       // @AI-Begin Nv3qK 20260807 WorkBuddy
@@ -1689,6 +2013,9 @@ const QueryEditor: React.FC = () => {
           sql: sqlStatement,
           current: currentResult.result.current || 1,
           size: currentResult.result.size || 20,
+          // @AI-Begin V9nF3 20261016 Claude Code
+          sessionId: querySessionId,
+          // @AI-End V9nF3 20261016 Claude Code
         };
         
         if (selectedConnection?.databaseType === 'redis') {
@@ -1725,6 +2052,9 @@ const QueryEditor: React.FC = () => {
         sql: sqlStatement,
         current: page,
         size: pageSize,
+        // @AI-Begin T7lD1 20261016 Claude Code
+        sessionId: querySessionId,
+        // @AI-End T7lD1 20261016 Claude Code
       };
       
       if (selectedConnection?.databaseType === 'redis') {
@@ -1869,21 +2199,14 @@ const QueryEditor: React.FC = () => {
     }
   };
 
-  const executeAudit = async (payload: SQLAuditRequest) => {
-    setAuditLoading(true);
-    setAuditError(null);
-    setAuditResult(null);
+  const executeAudit = async (request: SQLAuditRequest) => {
     try {
-      const result = await api.post('/ai/sql/audit', payload);
-      setAuditResult(result.data);
+      const result = await api.post('/ai/sql/audit', request);
       return result.data as SQLAuditResponse;
     } catch (error: any) {
       const errorMessage = error?.message || 'SQL审计失败';
-      setAuditError(errorMessage);
       message.error('SQL审计失败: ' + errorMessage);
       return null;
-    } finally {
-      setAuditLoading(false);
     }
   };
 
@@ -2005,138 +2328,6 @@ const QueryEditor: React.FC = () => {
     }
   };
 
-  const executeInsights = async (payload: DatabaseInsightsRequest) => {
-    // 取消之前的请求
-    if (insightsAbortController) {
-      insightsAbortController.abort();
-    }
-
-    const abortController = new AbortController();
-    setInsightsAbortController(abortController);
-    setInsightsLoading(true);
-    setInsightsError(null);
-    setInsightsResult(null);
-    setInsightsProgress('');
-
-    try {
-      // 获取认证 token
-      const token = localStorage.getItem('token');
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-      };
-      if (token) {
-        headers['Authorization'] = `Bearer ${token}`;
-      }
-
-      // @AI-Begin y7Qa3 20260918 Claude Code
-      const response = await fetch(`${API_BASE_URL}/ai/database/insights/stream`, {
-      // @AI-End y7Qa3 20260918 Claude Code
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-        signal: abortController.signal,
-      });
-
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
-      }
-
-      if (!response.body) {
-        throw new Error('无法读取响应流');
-      }
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-
-      let buffer = '';
-      let currentEvent = '';
-      let isComplete = false;
-
-      const processLine = (line: string) => {
-        const trimmedLine = line.trim();
-        if (!trimmedLine) return;
-
-        console.log('处理SSE行:', trimmedLine);
-
-        if (trimmedLine.startsWith('event:')) {
-          currentEvent = trimmedLine.substring('event:'.length).trim();
-          console.log('事件类型:', currentEvent);
-        } else if (trimmedLine.startsWith('data:')) {
-          try {
-            const jsonStr = trimmedLine.substring('data:'.length).trim();
-            console.log('解析JSON:', jsonStr);
-            const data = JSON.parse(jsonStr);
-            console.log('解析后的数据:', data);
-
-            if (data.type === 'progress' && data.message) {
-              // 更新进度信息
-              setInsightsProgress(data.message);
-            } else if (data.type === 'complete') {
-              // 完成事件，保存结果
-              console.log('收到完成事件，响应数据:', data.response);
-              if (data.response) {
-                setInsightsResult(data.response);
-              }
-              setInsightsProgress('');
-              setInsightsLoading(false);
-              isComplete = true;
-            } else if (data.type === 'error') {
-              throw new Error(data.message || '生成数据库洞察失败');
-            } else {
-              console.warn('未知的数据类型:', data.type, data);
-            }
-          } catch (e) {
-            console.error('解析流式数据失败:', e, '原始数据:', trimmedLine);
-          }
-        }
-      };
-
-      while (true) {
-        const { done, value } = await reader.read();
-        
-        if (value) {
-          buffer += decoder.decode(value, { stream: true });
-        }
-
-        // 处理完整的行
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-
-        for (const line of lines) {
-          processLine(line);
-        }
-
-        if (done) {
-          // 流结束时，处理 buffer 中剩余的数据
-          if (buffer.trim()) {
-            processLine(buffer);
-          }
-          console.log('流结束，isComplete:', isComplete);
-          break;
-        }
-      }
-
-      // 确保在流结束后，如果还没有收到完成事件，设置为完成
-      if (!isComplete) {
-        console.warn('流结束但未收到完成事件，强制停止加载');
-        setInsightsLoading(false);
-        setInsightsProgress('');
-      }
-    } catch (error: any) {
-      if (error.name === 'AbortError') {
-        message.info('请求已取消');
-      } else {
-        const errorMessage = error?.message || '生成数据库洞察失败';
-        setInsightsError(errorMessage);
-        message.error('生成数据库洞察失败: ' + errorMessage);
-      }
-      setInsightsLoading(false);
-      setInsightsProgress('');
-    } finally {
-      setInsightsAbortController(null);
-    }
-  };
-
   const handleOpenGenerationModal = () => {
     if (!sqlGenerationAvailable) {
       message.warning('AI生成SQL功能已禁用');
@@ -2179,7 +2370,9 @@ const QueryEditor: React.FC = () => {
         message.warning('AI生成SQL功能已禁用');
         return;
       }
-      const payload: SQLGenerationRequestPayload = {
+      // @AI-Begin Qe6xC 20261015 Claude Code
+      // 与悬浮小助手共用同一处 NL2SQL 请求构造
+      const payload = buildGenerationRequest({
         connectionId: selectedConnectionId,
         requirement: values.requirement.trim(),
         resultType: values.resultType,
@@ -2189,7 +2382,8 @@ const QueryEditor: React.FC = () => {
         limit: values.limit,
         includeExplanation: values.includeExplanation,
         businessContext: values.businessContext?.trim() || undefined,
-      };
+      });
+      // @AI-End Qe6xC 20261015 Claude Code
       setGenerationLoading(true);
       setGenerationError(null);
       const result = await api.post('/ai/sql/generate', payload);
@@ -2471,11 +2665,10 @@ const QueryEditor: React.FC = () => {
 
     setOptimizationModalVisible(true);
     
-    const request: SQLOptimizationRequest = {
-      connectionId: selectedConnectionId,
-      sql: sqlToOptimize,
-      includeExecutionPlan: true,
-    };
+    // @AI-Begin Qe4jK 20261015 Claude Code
+    // 与悬浮小助手共用同一处优化请求构造，避免 payload 漂移
+    const request = buildOptimizeRequest(selectedConnectionId, sqlToOptimize);
+    // @AI-End Qe4jK 20261015 Claude Code
     setLastOptimizationRequest(request);
     await executeOptimization(request);
   };
@@ -2526,37 +2719,6 @@ const QueryEditor: React.FC = () => {
   };
   // @AI-End Xp7dT 20260814 Claude
 
-  // SQL安全审计
-  const handleAuditSQL = async () => {
-    if (!selectedConnectionId) {
-      message.warning('请先选择连接');
-      return;
-    }
-    if (!sql.trim()) {
-      message.warning('请输入SQL语句');
-      return;
-    }
-    if (!sqlAuditAvailable) {
-      message.warning('SQL安全审计功能已禁用');
-      return;
-    }
-
-    const sqlToAudit = selectedSqlText && selectedSqlText.trim()
-      ? selectedSqlText.trim()
-      : sql.trim();
-
-    setAuditModalVisible(true);
-    
-    const payload: SQLAuditRequest = {
-      connectionId: selectedConnectionId,
-      sql: sqlToAudit,
-      userId: user?.id,
-      userRole: user?.role,
-    };
-    setLastAuditPayload(payload);
-    await executeAudit(payload);
-  };
-
   // 查询结果分析处理函数
   const handleAnalyzeQueryResult = async (queryResult: QueryResult, sql: string) => {
     if (!selectedConnectionId) {
@@ -2592,60 +2754,6 @@ const QueryEditor: React.FC = () => {
     };
     setLastAnalysisPayload(request);
     await executeAnalysis(request);
-  };
-
-  // 数据库洞察
-  const handleGenerateInsights = async () => {
-    if (!selectedConnectionId) {
-      message.warning('请先选择连接');
-      return;
-    }
-    if (!insightsAvailable) {
-      message.warning('数据库洞察功能已禁用');
-      return;
-    }
-
-    setInsightsSetupLoading(true);
-    setInsightsSetupVisible(true);
-    try {
-      const sqlTables = extractTableNames(sql);
-      const result = await api.get(`/object/${selectedConnectionId}/tables`);
-      const tableNames = (result.data || [])
-        .map((item: { tableName?: string; name?: string }) => item.tableName || item.name)
-        .filter(Boolean) as string[];
-      setAvailableInsightTables(tableNames);
-      const defaultSelection =
-        sqlTables.length > 0
-          ? sqlTables.filter((name) => tableNames.includes(name))
-          : tableNames.slice(0, insightsMaxTablesWithoutSelection);
-      setInsightsTargetTables(defaultSelection);
-    } catch (error: any) {
-      message.error('加载表列表失败: ' + (error?.message || '未知错误'));
-      setInsightsSetupVisible(false);
-    } finally {
-      setInsightsSetupLoading(false);
-    }
-  };
-
-  const handleConfirmInsights = async () => {
-    if (!selectedConnectionId) {
-      return;
-    }
-    if (insightsTargetTables.length === 0) {
-      message.warning('请至少选择一个目标表');
-      return;
-    }
-
-    setInsightsSetupVisible(false);
-    setInsightsModalVisible(true);
-
-    const payload: DatabaseInsightsRequest = {
-      connectionId: selectedConnectionId,
-      analysisTypes: ['RELATIONSHIPS', 'PATTERNS', 'BUSINESS_RULES', 'DATA_QUALITY'],
-      targetTables: insightsTargetTables,
-    };
-    setLastInsightsPayload(payload);
-    await executeInsights(payload);
   };
 
   // SQL错误分析与修复
@@ -2684,11 +2792,10 @@ const QueryEditor: React.FC = () => {
       return;
     }
 
-    const payload: SQLErrorFixRequest = {
-      connectionId: selectedConnectionId,
-      sql: sql,
-      errorMessage: errorMessage,
-    };
+    // @AI-Begin Qe5lZ 20261015 Claude Code
+    // 与悬浮小助手共用同一处纠错请求构造
+    const payload = buildErrorFixRequest(selectedConnectionId, sql, errorMessage);
+    // @AI-End Qe5lZ 20261015 Claude Code
     setErrorFixPayload(payload);
     setErrorFixResult(null);
     setErrorFixError(null);
@@ -2883,6 +2990,102 @@ const QueryEditor: React.FC = () => {
   // 连接分组明细；加载失败时静默处理，整树退化为仅「未分组」一层
   const [connectionGroups, setConnectionGroups] = useState<ConnectionGroupDetail[]>([]);
 
+  // @AI-Begin s6Np4 20261016 Claude Code
+  // 连接树右键「查看连接信息」弹窗：当前展示的连接，以及密码/密钥是否明文展示
+  const [connInfoRecord, setConnInfoRecord] = useState<ConnectionConfig | null>(null);
+  const [connInfoShowSecrets, setConnInfoShowSecrets] = useState<boolean>(false);
+
+  // 打开连接信息弹窗前重置敏感信息为掩码态
+  const openConnectionInfo = (conn: ConnectionConfig | null) => {
+    setConnInfoShowSecrets(false);
+    setConnInfoRecord(conn);
+  };
+
+  // 连接树叶子右键菜单：跳转数据库对象 / 查看连接信息；仅对 conn- 叶子节点返回菜单项
+  const renderConnectionTreeTitle = (node: DataNode): React.ReactNode => {
+    const k = String(node.key);
+    if (!k.startsWith('conn-')) return node.title as React.ReactNode;
+    const id = Number(k.slice(k.lastIndexOf('-') + 1));
+    if (Number.isNaN(id)) return node.title as React.ReactNode;
+    const items: MenuProps['items'] = [
+      { key: 'jump-explorer', icon: <ExportOutlined />, label: '跳转数据库对象' },
+      { key: 'connection-info', icon: <InfoCircleOutlined />, label: '查看连接信息' },
+    ];
+    return (
+      <Dropdown
+        trigger={['contextMenu']}
+        onOpenChange={(open) => {
+          // 右键展开菜单时同步把该连接切换为当前连接（等同左键选中）
+          if (open) setSelectedConnectionId(id);
+        }}
+        menu={{
+          items,
+          onClick: ({ key }) => {
+            if (key === 'jump-explorer') {
+              navigate(`/explorer?connectionId=${id}`);
+            } else if (key === 'connection-info') {
+              const conn = connections.find((c) => c.id === id) ?? null;
+              if (!conn) {
+                message.warning('未找到连接信息');
+                return;
+              }
+              openConnectionInfo(conn);
+            }
+          },
+        }}
+      >
+        {node.title as React.ReactElement}
+      </Dropdown>
+    );
+  };
+  // @AI-End s6Np4 20261016 Claude Code
+
+  // @AI-Begin h5Ju9 20261016 Claude Code
+  // 编辑器内「查看DDL」只读弹窗状态
+  const [objectDdlVisible, setObjectDdlVisible] = useState(false);
+  const [objectDdlLoading, setObjectDdlLoading] = useState(false);
+  const [objectDdlContent, setObjectDdlContent] = useState('');
+  const [objectDdlTitle, setObjectDdlTitle] = useState('查看DDL');
+
+  // SqlEditor 右键/Ctrl+单击回调：按解析出的表或视图名请求 DDL 并弹窗
+  const handleViewObjectDdl = useCallback(
+    async (payload: { objectName: string; objectType: 'table' | 'view'; schema?: string }) => {
+      if (!selectedConnectionId) {
+        message.warning('请先选择连接');
+        return;
+      }
+      setObjectDdlTitle(
+        `${payload.objectType === 'table' ? '表' : '视图'} ${payload.objectName} 的 DDL`
+      );
+      setObjectDdlContent('');
+      setObjectDdlVisible(true);
+      setObjectDdlLoading(true);
+      try {
+        const params: Record<string, string> = {
+          objectType: payload.objectType,
+          objectName: payload.objectName,
+        };
+        if (payload.schema) params.schema = payload.schema;
+        const result = await api.get(`/object/${selectedConnectionId}/ddl`, { params });
+        setObjectDdlContent(result.data || '暂无DDL内容');
+      } catch (error: any) {
+        const errorContent = '生成DDL失败: ' + error.message;
+        message.error(errorContent);
+        setObjectDdlContent(errorContent);
+      } finally {
+        setObjectDdlLoading(false);
+      }
+    },
+    [selectedConnectionId]
+  );
+
+  // 复制 DDL 文本
+  const handleCopyObjectDdl = () => {
+    copyToClipboard(objectDdlContent);
+    message.success('DDL已复制到剪贴板');
+  };
+  // @AI-End h5Ju9 20261016 Claude Code
+
   // 挂载后加载分组明细，用于左侧连接树按分组展示
   useEffect(() => {
     api
@@ -2895,15 +3098,9 @@ const QueryEditor: React.FC = () => {
   // 组内连接均为同一数据库类型时省略类型层，连接直接挂在分组节点下
   const buildConnectionTree = useCallback(
     (keyword: string): { treeData: DataNode[]; parentKeys: React.Key[] } => {
-      const dbTypeLabelMap: Record<string, string> = {
-        oracle: 'Oracle',
-        mysql: 'MySQL',
-        dm: '达梦 (DM)',
-        gaussdb: 'GaussDB',
-        postgresql: 'PostgreSQL',
-        redis: 'Redis',
-        kafka: 'Kafka',
-      };
+      // @AI-Begin g2Yc8 20261016 Claude Code
+      // 数据库类型中文名改用模块级 CONN_TYPE_LABELS（连接信息弹窗共用同一份映射）
+      // @AI-End g2Yc8 20261016 Claude Code
       const typeOrder: Array<ConnectionConfig['databaseType']> = [
         'oracle',
         'mysql',
@@ -2954,7 +3151,10 @@ const QueryEditor: React.FC = () => {
               title: (
                 <span>
                   <DatabaseTypeIcon type={type} />
-                  {dbTypeLabelMap[type] || type}
+                  {/* @AI-Begin r7Kf3 20261016 Claude Code */}
+                  {/* 类型中文名统一取模块级 CONN_TYPE_LABELS */}
+                  {CONN_TYPE_LABELS[type] || type}
+                  {/* @AI-End r7Kf3 20261016 Claude Code */}
                   <span style={{ color: '#999', marginLeft: 4 }}>({sameType.length})</span>
                 </span>
               ),
@@ -3042,6 +3242,49 @@ const QueryEditor: React.FC = () => {
     return keys;
   }, [connectionTreeData, selectedConnectionId]);
 
+  // @AI-Begin K2fH3 20261016 Claude Code
+  // 连接信息条「切换连接」下拉选项：按分组聚合（同一连接只出现在其首个分组），支持按名称/主机/库搜索
+  const connectionSwitchOptions = useMemo(() => {
+    const connById = new Map<number, ConnectionConfig>();
+    connections.forEach((c) => {
+      if (c.id != null) connById.set(c.id, c);
+    });
+    const assigned = new Set<number>();
+    const makeOption = (c: ConnectionConfig) => ({
+      value: c.id as number,
+      searchText: `${c.name || ''} ${c.host || ''} ${c.database || ''}`.toLowerCase(),
+      displayLabel: c.name,
+      label: (
+        <span>
+          <DatabaseTypeIcon type={c.databaseType} /> {c.name}
+          <span style={{ color: '#999', fontSize: 12, marginLeft: 8 }}>
+            {c.host}:{c.port}/{c.database}
+          </span>
+        </span>
+      ),
+    });
+    const groups = connectionGroups
+      .slice()
+      .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+      .map((g) => {
+        const options = (g.connections || [])
+          .map((ci) => connById.get(ci.id))
+          .filter((c): c is ConnectionConfig => c != null && !assigned.has(c.id as number))
+          .map((c) => {
+            assigned.add(c.id as number);
+            return makeOption(c);
+          });
+        return { label: g.name, options };
+      })
+      .filter((g) => g.options.length > 0);
+    const ungrouped = connections
+      .filter((c) => c.id != null && !assigned.has(c.id))
+      .map(makeOption);
+    if (ungrouped.length > 0) groups.push({ label: '未分组', options: ungrouped });
+    return groups;
+  }, [connections, connectionGroups]);
+  // @AI-End K2fH3 20261016 Claude Code
+
   // 仅连接叶子节点参与选中；分组/类型节点 selectable=false，此处再兜底校验
   const handleConnectionTreeSelect = (keys: React.Key[]) => {
     const key = keys[0];
@@ -3078,6 +3321,10 @@ const QueryEditor: React.FC = () => {
           selectedKeys={connectionSelectedKeys}
           onSelect={handleConnectionTreeSelect}
           treeData={connectionTreeData}
+          // @AI-Begin t9Rw5 20261016 Claude Code
+          // 连接叶子节点通过 titleRender 包裹右键菜单（跳转数据库对象 / 查看连接信息）
+          titleRender={renderConnectionTreeTitle}
+          // @AI-End t9Rw5 20261016 Claude Code
         />
         {/* @AI-End U2iO9 20260922 Claude Code */}
       </Card>
@@ -3093,9 +3340,130 @@ const QueryEditor: React.FC = () => {
         onEdit={handleTabEdit}
         hideAdd={false}
         style={{ marginBottom: 4 }}
-        items={queryTabs.map((t) => ({ key: t.id, label: t.title, children: null }))}
+        items={queryTabs.map((t) => ({
+          key: t.id,
+          // @AI-Begin M4gI5 20261016 Claude Code
+          // 页签标题追加所属连接名与执行中转圈，便于多页签辨识
+          label: (
+            <span style={{ display: 'inline-flex', flexDirection: 'column', lineHeight: 1.15, padding: '2px 0' }}>
+              <span>
+                {t.title}
+                {loadingTabs[t.id] && <LoadingOutlined style={{ marginLeft: 6, fontSize: 11 }} />}
+              </span>
+              {t.connectionId != null && (
+                <span
+                  style={{
+                    fontSize: 11,
+                    color: '#999',
+                    maxWidth: 110,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {connections.find((c) => c.id === t.connectionId)?.name || ''}
+                </span>
+              )}
+            </span>
+          ),
+          // @AI-End M4gI5 20261016 Claude Code
+          children: null,
+        }))}
       />
       {/* @AI-End Qj5kL 20260813 Claude */}
+      {/* @AI-Begin P6hJ7 20261016 Claude Code */}
+      {/* 当前连接信息条：展示当前页签连接的关键信息（非敏感字段），可随时切换连接或查看详情 */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 12,
+          padding: '6px 12px',
+          marginBottom: 8,
+          background: '#fafafa',
+          border: '1px solid #f0f0f0',
+          borderRadius: 6,
+        }}
+      >
+        <Space size={8} style={{ minWidth: 0, flex: 1 }}>
+          {selectedConnection ? (
+            <>
+              <DatabaseTypeIcon type={selectedConnection.databaseType} />
+              {/* @AI-Begin F0gH2 20261016 Claude Code */}
+              {/* 连接名与地址均限制最大宽度并省略号截断，避免长文本把右侧切换控件挤出 */}
+              <span
+                style={{
+                  fontWeight: 600,
+                  display: 'inline-block',
+                  maxWidth: 220,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  verticalAlign: 'middle',
+                }}
+              >
+                {selectedConnection.name}
+              </span>
+              <span
+                style={{
+                  color: '#999',
+                  fontSize: 12,
+                  display: 'inline-block',
+                  maxWidth: 360,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  verticalAlign: 'middle',
+                }}
+              >
+                {selectedConnection.host}:{selectedConnection.port}/{selectedConnection.database}
+                {selectedConnection.schema ? ` · ${selectedConnection.schema}` : ''}
+              </span>
+              {/* @AI-End F0gH2 20261016 Claude Code */}
+              <Tag
+                color={ENV_TAG_COLORS[selectedConnection.env || 'DEV'] || 'default'}
+                style={{ marginInlineEnd: 0 }}
+              >
+                {selectedConnection.env || 'DEV'}
+              </Tag>
+              {(selectedConnection.writeProtection || 'NONE') !== 'NONE' && (
+                <Tag
+                  color={selectedConnection.writeProtection === 'READ_ONLY' ? 'red' : 'orange'}
+                  style={{ marginInlineEnd: 0 }}
+                >
+                  {selectedConnection.writeProtection === 'READ_ONLY' ? '只读' : '执行确认'}
+                </Tag>
+              )}
+            </>
+          ) : (
+            <span style={{ color: '#999' }}>未选择连接，请在左侧连接树或右侧下拉中选择</span>
+          )}
+        </Space>
+        <Space size={8} style={{ flexShrink: 0 }}>
+          <Select
+            showSearch
+            size="small"
+            style={{ width: 240 }}
+            placeholder="切换连接"
+            value={selectedConnectionId ?? undefined}
+            onChange={(v: number) => setSelectedConnectionId(v)}
+            optionFilterProp="searchText"
+            optionLabelProp="displayLabel"
+            popupMatchSelectWidth={360}
+            options={connectionSwitchOptions}
+          />
+          <Tooltip title="查看连接信息">
+            <Button
+              size="small"
+              icon={<InfoCircleOutlined />}
+              disabled={!selectedConnection}
+              onClick={() => openConnectionInfo(selectedConnection ?? null)}
+            />
+          </Tooltip>
+        </Space>
+      </div>
+      {/* @AI-End P6hJ7 20261016 Claude Code */}
       <Card style={{ marginBottom: 8 }} bodyStyle={{ padding: 16 }}>
         <Space direction="vertical" style={{ width: '100%' }} size="small">
           <Space>
@@ -3146,9 +3514,12 @@ const QueryEditor: React.FC = () => {
             {/* @AI-End rT9wQ 20260824 Claude */}
             <Button
               icon={<CommentOutlined />}
-              onClick={() => setCopilotDrawerVisible(true)}
+              // @AI-Begin Qe7vB 20261015 Claude Code
+              // 改为唤起全局悬浮 AI 小助手并预填当前连接（旧右侧 Drawer 已删除）
+              onClick={() => openAssistant(selectedConnectionId)}
+              // @AI-End Qe7vB 20261015 Claude Code
               disabled={!chatAvailable || !selectedConnectionId}
-              title={!chatAvailable ? 'AI对话功能已禁用' : '打开 AI Copilot 助手'}
+              title={!chatAvailable ? 'AI 智能体已禁用' : '打开 AI 小助手'}
             >
               AI助手
             </Button>
@@ -3230,6 +3601,10 @@ const QueryEditor: React.FC = () => {
             height="140px"
             placeholder="请输入SQL语句（支持多个SQL，用分号分隔；选中文本可只执行选中的SQL）..."
             onSelectionChange={setSelectedSqlText}
+            // @AI-Begin R4tY8 20261016 Claude Code
+            // 编辑器右键菜单/Ctrl+单击表名视图名时查看 DDL
+            onViewDdl={handleViewObjectDdl}
+            // @AI-End R4tY8 20261016 Claude Code
           />
         </Space>
       </Card>
@@ -3751,391 +4126,6 @@ const QueryEditor: React.FC = () => {
               </div>
             )}
           </div>
-        )}
-      </Modal>
-
-      {/* SQL安全审计Modal */}
-      <Modal
-        title="SQL安全审计"
-        open={auditModalVisible}
-        onCancel={() => {
-          setAuditModalVisible(false);
-          setAuditResult(null);
-          setAuditError(null);
-          setLastAuditPayload(null);
-        }}
-        footer={[
-          <Button
-            key="close"
-            onClick={() => {
-              setAuditModalVisible(false);
-              setAuditResult(null);
-              setAuditError(null);
-              setLastAuditPayload(null);
-            }}
-          >
-            关闭
-          </Button>,
-        ]}
-        width={900}
-        style={{ top: 20 }}
-      >
-        {auditLoading ? (
-          <div style={{ textAlign: 'center', padding: '40px' }}>
-            <Space direction="vertical" size="large">
-              <div>正在进行SQL安全审计...</div>
-            </Space>
-          </div>
-        ) : auditResult ? (
-          <div style={{ maxHeight: '70vh', overflowY: 'auto' }}>
-            <Alert
-              message={
-                <Space wrap>
-                  <span>风险等级：</span>
-                  <Tag color={riskColorMap[auditResult.riskLevel || 'LOW'] || 'blue'}>
-                    {auditResult.riskLevel || '未知'}
-                  </Tag>
-                  <span>执行结果：</span>
-                  <Tag color={auditResult.allowed ? 'green' : 'red'}>
-                    {auditResult.allowed ? '允许执行' : '需阻断'}
-                  </Tag>
-                </Space>
-              }
-              description={auditResult.reason || '未检测到明显风险。'}
-              type={riskAlertTypeMap[auditResult.riskLevel || 'LOW'] || 'info'}
-              showIcon
-              style={{ marginBottom: 16 }}
-            />
-
-            {auditResult.summary && (
-              <Alert
-                message="审计总结"
-                description={auditResult.summary}
-                type="info"
-                showIcon
-                style={{ marginBottom: 16 }}
-              />
-            )}
-
-            {auditResult.issues && auditResult.issues.length > 0 ? (
-              <div style={{ marginBottom: 16 }}>
-                <Text strong style={{ fontSize: 16 }}>审计发现 ({auditResult.issues.length})</Text>
-                <List
-                  style={{ marginTop: 8 }}
-                  dataSource={auditResult.issues}
-                  renderItem={(item, index) => (
-                    <List.Item key={index}>
-                      <List.Item.Meta
-                        title={
-                          <Space wrap>
-                            <Tag color={riskColorMap[item.severity] || 'blue'}>{item.severity}</Tag>
-                            <Tag>{item.type}</Tag>
-                            <Text strong>{item.title}</Text>
-                          </Space>
-                        }
-                        description={
-                          <div>
-                            <div style={{ marginBottom: 8 }}>{item.description}</div>
-                            {item.location && (
-                              <Text type="secondary" style={{ display: 'block', marginBottom: 8 }}>
-                                位置：{item.location}
-                              </Text>
-                            )}
-                            {item.suggestion && (
-                              <Alert
-                                message="整改建议"
-                                description={item.suggestion}
-                                type="warning"
-                                showIcon
-                              />
-                            )}
-                          </div>
-                        }
-                      />
-                    </List.Item>
-                  )}
-                />
-              </div>
-            ) : (
-              <Alert
-                message="未检测到风险"
-                description="当前SQL未触发任何已知的安全风险。"
-                type="success"
-                showIcon
-              />
-            )}
-
-            {auditResult.recommendations && auditResult.recommendations.length > 0 && (
-              <div>
-                <Text strong style={{ fontSize: 16 }}>推荐措施</Text>
-                <List
-                  size="small"
-                  style={{ marginTop: 8 }}
-                  dataSource={auditResult.recommendations}
-                  renderItem={(item, index) => (
-                    <List.Item key={index}>
-                      <Space>
-                        <Tag color="blue">建议 {index + 1}</Tag>
-                        <Text>{item}</Text>
-                      </Space>
-                    </List.Item>
-                  )}
-                />
-              </div>
-            )}
-          </div>
-        ) : auditError ? (
-          <Result
-            status="error"
-            title="SQL审计失败"
-            subTitle={auditError}
-            extra={[
-              <Button
-                key="retry"
-                type="primary"
-                disabled={!lastAuditPayload}
-                loading={auditLoading}
-                onClick={() => lastAuditPayload && executeAudit(lastAuditPayload)}
-              >
-                重试
-              </Button>,
-            ]}
-          />
-        ) : (
-          <Result
-            status="info"
-            title="等待审计"
-            subTitle="请在SQL编辑器中选择SQL语句后点击“安全审计”。"
-          />
-        )}
-      </Modal>
-
-      {/* 数据库洞察Modal */}
-      <Modal
-        title="数据库洞察"
-        open={insightsModalVisible}
-        onCancel={() => {
-          // 取消正在进行的请求
-          if (insightsAbortController) {
-            insightsAbortController.abort();
-            setInsightsAbortController(null);
-          }
-          setInsightsModalVisible(false);
-          setInsightsResult(null);
-          setInsightsError(null);
-          setInsightsProgress('');
-          setLastInsightsPayload(null);
-        }}
-        footer={[
-          <Button
-            key="close"
-            onClick={() => {
-              // 取消正在进行的请求
-              if (insightsAbortController) {
-                insightsAbortController.abort();
-                setInsightsAbortController(null);
-              }
-              setInsightsModalVisible(false);
-              setInsightsResult(null);
-              setInsightsError(null);
-              setInsightsProgress('');
-              setLastInsightsPayload(null);
-            }}
-          >
-            关闭
-          </Button>,
-        ]}
-        width={1000}
-        style={{ top: 20 }}
-      >
-        {insightsLoading ? (
-          <div style={{ textAlign: 'center', padding: '40px' }}>
-            <Space direction="vertical" size="large">
-              <Spin size="large" />
-              <div>
-                {insightsProgress || '正在生成数据库洞察...'}
-              </div>
-            </Space>
-          </div>
-        ) : insightsResult ? (
-          <div style={{ maxHeight: '70vh', overflowY: 'auto' }}>
-            <Collapse defaultActiveKey={['relationships', 'patterns', 'businessRules', 'dataQuality', 'aiInsights']}>
-              {insightsResult.relationships && insightsResult.relationships.length > 0 && (
-                <Panel header={`表关联洞察 (${insightsResult.relationships.length})`} key="relationships">
-                  <List
-                    dataSource={insightsResult.relationships}
-                    renderItem={(item, index) => (
-                      <List.Item key={index}>
-                        <Alert
-                          message={
-                            <Space wrap>
-                              <Text strong>{item.fromTable}</Text>
-                              <span>→</span>
-                              <Text strong>{item.toTable}</Text>
-                              <Tag color="purple">{item.type}</Tag>
-                              {item.confidence !== undefined && (
-                                <Tag color="gold">{Math.round((item.confidence || 0) * 100)}% 置信度</Tag>
-                              )}
-                            </Space>
-                          }
-                          description={item.description}
-                          type="info"
-                          showIcon
-                        />
-                      </List.Item>
-                    )}
-                  />
-                </Panel>
-              )}
-
-              {insightsResult.patterns && insightsResult.patterns.length > 0 && (
-                <Panel header={`数据模式 (${insightsResult.patterns.length})`} key="patterns">
-                  <List
-                    dataSource={insightsResult.patterns}
-                    renderItem={(item, index) => (
-                      <List.Item key={index}>
-                        <Card size="small" style={{ width: '100%' }}>
-                          <Space direction="vertical" style={{ width: '100%' }}>
-                            <Space>
-                              <Tag color="geekblue">{item.type}</Tag>
-                              <Text strong>{item.table}</Text>
-                              {item.column && <Text type="secondary">.{item.column}</Text>}
-                            </Space>
-                            <Text>{item.description}</Text>
-                          </Space>
-                        </Card>
-                      </List.Item>
-                    )}
-                  />
-                </Panel>
-              )}
-
-              {insightsResult.businessRules && insightsResult.businessRules.length > 0 && (
-                <Panel header={`业务规则建议 (${insightsResult.businessRules.length})`} key="businessRules">
-                  <List
-                    dataSource={insightsResult.businessRules}
-                    renderItem={(item, index) => (
-                      <List.Item key={index}>
-                        <Card size="small" style={{ width: '100%' }}>
-                          <Space direction="vertical" style={{ width: '100%' }}>
-                            <Space>
-                              <Tag color="green">规则</Tag>
-                              <Text strong>{item.rule}</Text>
-                              {item.confidence && (
-                                <Tag color="gold">{Math.round(item.confidence * 100)}% 置信度</Tag>
-                              )}
-                            </Space>
-                            {(item.table || item.column) && (
-                              <Text type="secondary">
-                                适用对象：{item.table}{item.column ? `.${item.column}` : ''}
-                              </Text>
-                            )}
-                            {item.reason && <Text type="secondary">{item.reason}</Text>}
-                          </Space>
-                        </Card>
-                      </List.Item>
-                    )}
-                  />
-                </Panel>
-              )}
-
-              {insightsResult.dataQuality && (
-                <Panel header="数据质量评估" key="dataQuality">
-                  <Descriptions bordered size="small" column={2}>
-                    <Descriptions.Item label="综合评分">
-                      <Tag color={insightsResult.dataQuality.overallScore && insightsResult.dataQuality.overallScore >= 0.8 ? 'green' : 'orange'}>
-                        {insightsResult.dataQuality.overallScore ?? '--'}
-                      </Tag>
-                    </Descriptions.Item>
-                    <Descriptions.Item label="建议数量">
-                      {insightsResult.dataQuality.recommendations?.length || 0}
-                    </Descriptions.Item>
-                  </Descriptions>
-                  {insightsResult.dataQuality.issues && insightsResult.dataQuality.issues.length > 0 && (
-                    <List
-                      style={{ marginTop: 12 }}
-                      dataSource={insightsResult.dataQuality.issues}
-                      renderItem={(item, index) => (
-                        <List.Item key={index}>
-                          <Alert
-                            message={
-                              <Space wrap>
-                                <Tag color={riskColorMap[item.severity || 'MEDIUM'] || 'orange'}>
-                                  {item.severity || 'MEDIUM'}
-                                </Tag>
-                                <Text strong>
-                                  {item.table}{item.column ? `.${item.column}` : ''}
-                                </Text>
-                              </Space>
-                            }
-                            description={item.issue}
-                            type="warning"
-                            showIcon
-                          />
-                        </List.Item>
-                      )}
-                    />
-                  )}
-                  {insightsResult.dataQuality.recommendations && (
-                    <List
-                      size="small"
-                      style={{ marginTop: 12 }}
-                      dataSource={insightsResult.dataQuality.recommendations}
-                      renderItem={(item, index) => (
-                        <List.Item key={index}>
-                          <Space>
-                            <Tag color="blue">建议 {index + 1}</Tag>
-                            <Text>{item}</Text>
-                          </Space>
-                        </List.Item>
-                      )}
-                    />
-                  )}
-                </Panel>
-              )}
-
-              {insightsResult.aiInsights && insightsResult.aiInsights.length > 0 && (
-                <Panel header={`AI洞察 (${insightsResult.aiInsights.length})`} key="aiInsights">
-                  <List
-                    dataSource={insightsResult.aiInsights}
-                    renderItem={(item, index) => (
-                      <List.Item key={index}>
-                        <Alert
-                          message={`洞察 ${index + 1}`}
-                          description={item}
-                          type="info"
-                          showIcon
-                        />
-                      </List.Item>
-                    )}
-                  />
-                </Panel>
-              )}
-            </Collapse>
-          </div>
-        ) : insightsError ? (
-          <Result
-            status="error"
-            title="数据库洞察生成失败"
-            subTitle={insightsError}
-            extra={[
-              <Button
-                key="retry"
-                type="primary"
-                disabled={!lastInsightsPayload}
-                loading={insightsLoading}
-                onClick={() => lastInsightsPayload && executeInsights(lastInsightsPayload)}
-              >
-                重试
-              </Button>,
-            ]}
-          />
-        ) : (
-          <Result
-            status="info"
-            title="暂无洞察"
-            subTitle="点击“数据洞察”即可生成结构关系与质量报告。"
-          />
         )}
       </Modal>
 
@@ -4927,32 +4917,202 @@ const QueryEditor: React.FC = () => {
         </Spin>
       </Modal>
 
+      {/* @AI-Begin p4Zh9 20261016 Claude Code */}
+      {/* 连接树右键「查看连接信息」：只读展示连接配置，密码与敏感参数默认掩码 */}
       <Modal
-        title="选择洞察目标表"
-        open={insightsSetupVisible}
-        onCancel={() => setInsightsSetupVisible(false)}
-        onOk={handleConfirmInsights}
-        okText="开始分析"
-        confirmLoading={insightsSetupLoading}
+        title="连接信息"
+        open={!!connInfoRecord}
         width={640}
+        onCancel={() => setConnInfoRecord(null)}
+        footer={[
+          <Button key="close" onClick={() => setConnInfoRecord(null)}>
+            关闭
+          </Button>,
+        ]}
       >
-        <Alert
-          type="info"
-          showIcon
-          style={{ marginBottom: 16 }}
-          message={`建议选择相关表进行分析；未选择时将默认最多分析 ${insightsMaxTablesWithoutSelection} 张表。`}
-        />
-        <Select
-          mode="multiple"
-          style={{ width: '100%' }}
-          placeholder="选择要分析的数据库表"
-          value={insightsTargetTables}
-          onChange={setInsightsTargetTables}
-          options={availableInsightTables.map((table) => ({ label: table, value: table }))}
-          showSearch
-          optionFilterProp="label"
-        />
+        {connInfoRecord &&
+          (() => {
+            const conn = connInfoRecord;
+            // @AI-Begin R8iK9 20261016 Claude Code
+            // 环境标签颜色改用模块级 ENV_TAG_COLORS（与查询页连接信息条共用同一份映射）
+            const envColorMap = ENV_TAG_COLORS;
+            // @AI-End R8iK9 20261016 Claude Code
+            const wp = conn.writeProtection || 'NONE';
+            const groupNames = connectionGroups
+              .filter((g) => g.connections?.some((ci) => ci.id === conn.id))
+              .map((g) => g.name);
+            const dynamicParams = parseDynamicParams(conn.dynamicParams);
+            return (
+              <Descriptions column={1} bordered size="small">
+                <Descriptions.Item label="连接名称">{conn.name || '-'}</Descriptions.Item>
+                <Descriptions.Item label="数据库类型">
+                  {CONN_TYPE_LABELS[conn.databaseType] || conn.databaseType}
+                </Descriptions.Item>
+                <Descriptions.Item label="主机">{conn.host || '-'}</Descriptions.Item>
+                <Descriptions.Item label="端口">{conn.port ?? '-'}</Descriptions.Item>
+                <Descriptions.Item label="数据库">{conn.database || '-'}</Descriptions.Item>
+                {conn.databaseType === 'oracle' && (
+                  <Descriptions.Item label="连接方式">
+                    {conn.connectType === 'SERVICE_NAME' ? '服务名 (SERVICE_NAME)' : 'SID'}
+                  </Descriptions.Item>
+                )}
+                {conn.databaseType === 'oracle' && (
+                  <Descriptions.Item label="登录身份">
+                    {conn.oracleLoginRole === 'SYSDBA'
+                      ? 'SYSDBA'
+                      : conn.oracleLoginRole === 'SYSOPER'
+                      ? 'SYSOPER'
+                      : '普通用户 (DEFAULT)'}
+                  </Descriptions.Item>
+                )}
+                <Descriptions.Item label="用户名">{conn.username || '-'}</Descriptions.Item>
+                <Descriptions.Item label="密码">
+                  {conn.password ? (
+                    <Space size={4}>
+                      <span>{connInfoShowSecrets ? conn.password : '••••••••'}</span>
+                      <Tooltip title={connInfoShowSecrets ? '隐藏敏感信息' : '显示明文'}>
+                        <Button
+                          type="text"
+                          size="small"
+                          icon={
+                            connInfoShowSecrets ? <EyeInvisibleOutlined /> : <EyeOutlined />
+                          }
+                          onClick={() => setConnInfoShowSecrets((v) => !v)}
+                        />
+                      </Tooltip>
+                    </Space>
+                  ) : (
+                    '-'
+                  )}
+                </Descriptions.Item>
+                {conn.schema && (
+                  <Descriptions.Item label="Schema">{conn.schema}</Descriptions.Item>
+                )}
+                <Descriptions.Item label="自动提交">
+                  {conn.autoCommit === false ? '否' : '是'}
+                </Descriptions.Item>
+                <Descriptions.Item label="环境">
+                  <Tag color={envColorMap[conn.env || 'DEV'] || 'default'}>
+                    {conn.env || 'DEV'}
+                  </Tag>
+                </Descriptions.Item>
+                <Descriptions.Item label="写保护">
+                  {wp === 'NONE' ? (
+                    '-'
+                  ) : (
+                    <Tag color={wp === 'READ_ONLY' ? 'red' : 'orange'}>
+                      {wp === 'READ_ONLY' ? '只读 (READ_ONLY)' : '执行确认 (CONFIRM)'}
+                    </Tag>
+                  )}
+                </Descriptions.Item>
+                <Descriptions.Item label="所属分组">
+                  {groupNames.length > 0 ? groupNames.join('、') : '未分组'}
+                </Descriptions.Item>
+                {dynamicParams.length > 0 && (
+                  <Descriptions.Item label="动态参数">
+                    <Space direction="vertical" size={4} style={{ width: '100%' }}>
+                      {dynamicParams.map((p, idx) => {
+                        // Kafka SASL 多账号为 JSON 数组，逐账号展示并掩码其中密码
+                        if (p.key === 'saslUsers') {
+                          let users: Array<{
+                            username?: string;
+                            saslMechanism?: string;
+                            password?: string;
+                          }> = [];
+                          try {
+                            const parsed = JSON.parse(p.value);
+                            if (Array.isArray(parsed)) users = parsed;
+                          } catch {
+                            users = [];
+                          }
+                          return (
+                            <div key={`${p.key}-${idx}`}>
+                              <Typography.Text strong>saslUsers</Typography.Text>：
+                              {users.length > 0 ? (
+                                <ul style={{ margin: '4px 0 0 18px', padding: 0 }}>
+                                  {users.map((u, i) => (
+                                    <li key={i}>
+                                      {u.username || '-'}（{u.saslMechanism || '-'}）：
+                                      {u.password
+                                        ? connInfoShowSecrets
+                                          ? u.password
+                                          : '••••••••'
+                                        : '-'}
+                                    </li>
+                                  ))}
+                                </ul>
+                              ) : connInfoShowSecrets ? (
+                                p.value
+                              ) : (
+                                '••••••••'
+                              )}
+                            </div>
+                          );
+                        }
+                        const secret = SECRET_PARAM_KEY_PATTERN.test(p.key);
+                        return (
+                          <div key={`${p.key}-${idx}`}>
+                            {p.key ? (
+                              <>
+                                <Typography.Text strong>{p.key}</Typography.Text>
+                                {'：'}
+                                {secret && !connInfoShowSecrets && p.value
+                                  ? '••••••••'
+                                  : p.value || '-'}
+                              </>
+                            ) : (
+                              p.value
+                            )}
+                          </div>
+                        );
+                      })}
+                    </Space>
+                  </Descriptions.Item>
+                )}
+              </Descriptions>
+            );
+          })()}
       </Modal>
+      {/* @AI-End p4Zh9 20261016 Claude Code */}
+
+      {/* @AI-Begin U7iO1 20261016 Claude Code */}
+      {/* 编辑器内表/视图「查看DDL」：只读展示，支持复制 */}
+      <Modal
+        title={objectDdlTitle}
+        open={objectDdlVisible}
+        width={800}
+        onCancel={() => setObjectDdlVisible(false)}
+        footer={[
+          <Button key="copy" icon={<CopyOutlined />} onClick={handleCopyObjectDdl}>
+            复制
+          </Button>,
+          <Button key="close" type="primary" onClick={() => setObjectDdlVisible(false)}>
+            关闭
+          </Button>,
+        ]}
+      >
+        <Spin spinning={objectDdlLoading} tip="加载中...">
+          <pre
+            style={{
+              margin: 0,
+              maxHeight: '60vh',
+              overflow: 'auto',
+              padding: 12,
+              background: '#fafafa',
+              border: '1px solid #f0f0f0',
+              borderRadius: 4,
+              whiteSpace: 'pre-wrap',
+              wordBreak: 'break-word',
+              fontFamily: 'monospace',
+              fontSize: 13,
+            }}
+          >
+            {objectDdlContent || (objectDdlLoading ? '' : '暂无DDL内容')}
+          </pre>
+        </Spin>
+      </Modal>
+      {/* @AI-End U7iO1 20261016 Claude Code */}
+
 
       {/* @AI-Begin Xp9fV 20260814 Claude */}
       {/* 执行计划弹窗：展示当前 SQL 的原生执行计划树，并可叠加 AI 解读 */}
@@ -5037,16 +5197,9 @@ const QueryEditor: React.FC = () => {
       </Modal>
       {/* @AI-End Xp9fV 20260814 Claude */}
 
-      <Drawer
-        title="AI Copilot 助手"
-        placement="right"
-        width={480}
-        open={copilotDrawerVisible}
-        onClose={() => setCopilotDrawerVisible(false)}
-        destroyOnClose
-      >
-        <AIChatPanel initialConnectionId={selectedConnectionId} embedded />
-      </Drawer>
+      {/* @AI-Begin Qe9mM 20261015 Claude Code */}
+      {/* 旧的 AI Copilot 右侧 Drawer 已删除：统一由全局可拖拽悬浮小助手提供 */}
+      {/* @AI-End Qe9mM 20261015 Claude Code */}
       {/* @AI-Begin P1qR2 20260813 Claude */}
       </div>
       {/* @AI-End P1qR2 20260813 Claude */}

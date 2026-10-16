@@ -36,8 +36,18 @@ public class ExportServiceImpl implements ExportService {
     private final MaskingService maskingService;
     // @AI-End Ex7Mk 20260625 Claude
     
+    // @AI-Begin X5pH8 20261016 Claude Code
+    // 导出连接入口：dto 携带页签会话 id 时走会话级连接，导出可见页签内未提交更改；否则保持共享缓存
+    private Connection getExportConnection(QueryDTO dto, ConnectionConfig config, DatabaseType dbType) throws SQLException {
+        if (dto.getSessionId() != null && !dto.getSessionId().trim().isEmpty()) {
+            return connectionManager.getSessionConnection(dto.getConnectionId(), dto.getSessionId().trim(), convertToDTO(config), dbType);
+        }
+        return connectionManager.getConnection(dto.getConnectionId(), convertToDTO(config), dbType);
+    }
+    // @AI-End X5pH8 20261016 Claude Code
+
     @Override
-    public void exportAsInsertSql(QueryDTO dto, String tableName, List<String> primaryKeys, 
+    public void exportAsInsertSql(QueryDTO dto, String tableName, List<String> primaryKeys,
                                   HttpServletResponse response, String exportScope, Integer current, Integer size, Integer batchSize) {
         try {
             ConnectionConfig config = repository.findById(dto.getConnectionId())
@@ -49,15 +59,16 @@ public class ExportServiceImpl implements ExportService {
                 throw new RuntimeException("Redis不支持SQL导出");
             }
             
-            Connection conn = connectionManager.getConnection(dto.getConnectionId(), 
-                convertToDTO(config), dbType);
-            
+            // @AI-Begin Y6qI9 20261016 Claude Code
+            Connection conn = getExportConnection(dto, config, dbType);
+            // @AI-End Y6qI9 20261016 Claude Code
+
             String sql = dto.getSql().trim();
             // 移除末尾的分号
             if (sql.endsWith(";")) {
                 sql = sql.substring(0, sql.length() - 1).trim();
             }
-            
+
             response.setContentType("text/plain;charset=UTF-8");
             response.setHeader("Content-Disposition", "attachment; filename=export_insert.sql");
             
@@ -66,12 +77,16 @@ public class ExportServiceImpl implements ExportService {
             // 获取列名（从第一页数据获取）
             final Set<String>[] columnsRef = new Set[]{null};
             final boolean[] isFirstBatch = {true};
-            
+
             if ("CURRENT_PAGE".equalsIgnoreCase(exportScope) && current != null && size != null) {
                 // 导出当前页
                 QueryDTO pageDto = new QueryDTO();
                 pageDto.setConnectionId(dto.getConnectionId());
                 pageDto.setSql(dto.getSql());
+                // @AI-Begin C0uM4 20261016 Claude Code
+                // 透传页签会话 id：当前页导出的分页查询落在该页签的会话连接上
+                pageDto.setSessionId(dto.getSessionId());
+                // @AI-End C0uM4 20261016 Claude Code
                 pageDto.setCurrent(current);
                 pageDto.setSize(size);
                 
@@ -191,15 +206,16 @@ public class ExportServiceImpl implements ExportService {
                 throw new RuntimeException("Redis不支持SQL导出");
             }
             
-            Connection conn = connectionManager.getConnection(dto.getConnectionId(), 
-                convertToDTO(config), dbType);
-            
+            // @AI-Begin Z7rJ1 20261016 Claude Code
+            Connection conn = getExportConnection(dto, config, dbType);
+            // @AI-End Z7rJ1 20261016 Claude Code
+
             String sql = dto.getSql().trim();
             // 移除末尾的分号
             if (sql.endsWith(";")) {
                 sql = sql.substring(0, sql.length() - 1).trim();
             }
-            
+
             response.setContentType("text/plain;charset=UTF-8");
             response.setHeader("Content-Disposition", "attachment; filename=export_update.sql");
             
@@ -209,12 +225,16 @@ public class ExportServiceImpl implements ExportService {
             final Set<String>[] columnsRef = new Set[]{null};
             final List<String>[] finalPrimaryKeys = new List[]{primaryKeys};
             final boolean[] isFirstBatch = {true};
-            
+
             if ("CURRENT_PAGE".equalsIgnoreCase(exportScope) && current != null && size != null) {
                 // 导出当前页
                 QueryDTO pageDto = new QueryDTO();
                 pageDto.setConnectionId(dto.getConnectionId());
                 pageDto.setSql(dto.getSql());
+                // @AI-Begin D1vN5 20261016 Claude Code
+                // 透传页签会话 id：当前页导出的分页查询落在该页签的会话连接上
+                pageDto.setSessionId(dto.getSessionId());
+                // @AI-End D1vN5 20261016 Claude Code
                 pageDto.setCurrent(current);
                 pageDto.setSize(size);
                 
@@ -364,6 +384,9 @@ public class ExportServiceImpl implements ExportService {
                         QueryDTO pageDto = new QueryDTO();
                         pageDto.setConnectionId(dto.getConnectionId());
                         pageDto.setSql(dto.getSql());
+                        // @AI-Begin E2wO6 20261016 Claude Code
+                        pageDto.setSessionId(dto.getSessionId());
+                        // @AI-End E2wO6 20261016 Claude Code
                         pageDto.setCurrent(current);
                         pageDto.setSize(size);
                         var result = queryService.executeQuery(pageDto);
@@ -373,8 +396,9 @@ public class ExportServiceImpl implements ExportService {
                         writeExcelData(sheet, result.getRecords(), headerStyle, columnListRef, rowNumRef, isFirstBatch);
                     }
                 } else {
-                    Connection conn = connectionManager.getConnection(dto.getConnectionId(), 
-                        convertToDTO(config), dbType);
+                    // @AI-Begin A8sK2 20261016 Claude Code
+                    Connection conn = getExportConnection(dto, config, dbType);
+                    // @AI-End A8sK2 20261016 Claude Code
                     
                     String sql = dto.getSql().trim();
                     // 移除末尾的分号
@@ -387,6 +411,9 @@ public class ExportServiceImpl implements ExportService {
                         QueryDTO pageDto = new QueryDTO();
                         pageDto.setConnectionId(dto.getConnectionId());
                         pageDto.setSql(dto.getSql());
+                        // @AI-Begin F3xP7 20261016 Claude Code
+                        pageDto.setSessionId(dto.getSessionId());
+                        // @AI-End F3xP7 20261016 Claude Code
                         pageDto.setCurrent(current);
                         pageDto.setSize(size);
                         
@@ -482,6 +509,9 @@ public class ExportServiceImpl implements ExportService {
                     QueryDTO pageDto = new QueryDTO();
                     pageDto.setConnectionId(dto.getConnectionId());
                     pageDto.setSql(dto.getSql());
+                    // @AI-Begin G4yQ8 20261016 Claude Code
+                    pageDto.setSessionId(dto.getSessionId());
+                    // @AI-End G4yQ8 20261016 Claude Code
                     pageDto.setCurrent(current);
                     pageDto.setSize(size);
                     var result = queryService.executeQuery(pageDto);
@@ -491,8 +521,9 @@ public class ExportServiceImpl implements ExportService {
                     writeJsonRecords(writer, result.getRecords(), isFirstItem);
                 }
             } else {
-                Connection conn = connectionManager.getConnection(dto.getConnectionId(), 
-                    convertToDTO(config), dbType);
+                // @AI-Begin B9tL3 20261016 Claude Code
+                Connection conn = getExportConnection(dto, config, dbType);
+                // @AI-End B9tL3 20261016 Claude Code
                 
                 String sql = dto.getSql().trim();
                 // 移除末尾的分号
@@ -505,6 +536,9 @@ public class ExportServiceImpl implements ExportService {
                     QueryDTO pageDto = new QueryDTO();
                     pageDto.setConnectionId(dto.getConnectionId());
                     pageDto.setSql(dto.getSql());
+                    // @AI-Begin H5zR9 20261016 Claude Code
+                    pageDto.setSessionId(dto.getSessionId());
+                    // @AI-End H5zR9 20261016 Claude Code
                     pageDto.setCurrent(current);
                     pageDto.setSize(size);
                     
@@ -779,6 +813,12 @@ public class ExportServiceImpl implements ExportService {
         dto.setUsername(config.getUsername());
         dto.setPassword(config.getPassword());
         dto.setSchema(config.getSchema());
+        // @AI-Begin Xt9Ra 20261009 Claude Code
+        // 该 DTO 会被用于建立物理连接：Oracle 的连接方式与登录身份必须带上，
+        // 否则 buildJdbcUrl 会把 SERVICE_NAME 兜底成 SID，SYSDBA 也会退化为普通登录。
+        dto.setConnectType(config.getConnectType());
+        dto.setOracleLoginRole(config.getOracleLoginRole());
+        // @AI-End Xt9Ra 20261009 Claude Code
         return dto;
     }
     

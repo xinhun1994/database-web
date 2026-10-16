@@ -13,20 +13,44 @@ import redis.clients.jedis.JedisCluster;
 import redis.clients.jedis.JedisPool;
 import redis.clients.jedis.JedisPoolConfig;
 import redis.clients.jedis.HostAndPort;
+// @AI-Begin n8Xq4 20260929 Claude Code
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+// @AI-End n8Xq4 20260929 Claude Code
 
 import java.net.URLEncoder;
+// @AI-Begin x9Kq5 20260929 Claude Code
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+// @AI-End x9Kq5 20260929 Claude Code
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
+// @AI-Begin d8Lm4 20260929 Claude Code
+import java.sql.DatabaseMetaData;
+// @AI-End d8Lm4 20260929 Claude Code
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
+// @AI-Begin k2Wp8 20260929 Claude Code
+import java.sql.ResultSet;
+// @AI-End k2Wp8 20260929 Claude Code
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.Iterator;
+import java.util.Comparator;
+// @AI-Begin m4Xq9 20260929 Claude Code
+import java.util.LinkedHashSet;
+// @AI-End m4Xq9 20260929 Claude Code
+// @AI-Begin f5Lp2 20260929 Claude Code
+import java.util.Locale;
+// @AI-End f5Lp2 20260929 Claude Code
 import java.util.Map;
 import java.util.Set;
 import java.util.HashSet;
+import java.util.stream.Collectors;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -46,10 +70,31 @@ public class ConnectionManager {
     /**
      * 连接包装类，用于跟踪连接的使用状态
      */
-    private static class ConnectionWrapper {
+    // @AI-Begin v7Wp4 20260929 Claude Code
+    // 改为包内可见：单测需要直接构造并读取其借出态
+    static class ConnectionWrapper {
+    // @AI-End v7Wp4 20260929 Claude Code
         private final Connection connection;
         private final AtomicLong lastAccessTime = new AtomicLong(System.currentTimeMillis());
         private volatile boolean markedForRemoval = false;
+        // @AI-Begin k4Xp9 20260929 Claude Code
+        // 在途操作计数：语句执行或结果集打开期间 >0，清理任务据此跳过，
+        // 避免 isValid 探测占用正在执行长查询的物理连接、超时后误杀查询
+        private final java.util.concurrent.atomic.AtomicInteger activeOperations =
+                new java.util.concurrent.atomic.AtomicInteger(0);
+
+        int enterUse() {
+            return activeOperations.incrementAndGet();
+        }
+
+        void exitUse() {
+            activeOperations.updateAndGet(v -> v > 0 ? v - 1 : 0);
+        }
+
+        boolean isActive() {
+            return activeOperations.get() > 0;
+        }
+        // @AI-End k4Xp9 20260929 Claude Code
         
         ConnectionWrapper(Connection connection) {
             this.connection = connection;
@@ -92,8 +137,68 @@ public class ConnectionManager {
     }
     
     private final Map<Long, ConnectionWrapper> connectionCache = new ConcurrentHashMap<>();
-    private final Map<Long, JedisPool> redisPoolCache = new ConcurrentHashMap<>();
-    private final Map<Long, JedisCluster> redisClusterCache = new ConcurrentHashMap<>();
+    // @AI-Begin A1sK3 20261016 Claude Code
+    // 查询页签会话级缓存：键 = connectionId@sessionId。同一保存连接被多个查询页签使用时
+    // 各持一条物理连接，事务/自动提交/会话级状态互不干扰；复用共享缓存的探测、脏回滚与空闲清理策略
+    private final Map<String, ConnectionWrapper> sessionConnectionCache = new ConcurrentHashMap<>();
+
+    /** 会话缓存键：包内可见，单测按同一规则构造键 */
+    static String sessionKey(Long connectionId, String sessionId) {
+        return connectionId + "@" + sessionId;
+    }
+
+    /** 会话键分段锁：与共享缓存共用同一组 stripes，按会话键散列 */
+    private Object lockForSessionKey(String key) {
+        return jdbcLocks[(int) Math.floorMod(key.hashCode(), jdbcLocks.length)];
+    }
+    // @AI-End A1sK3 20261016 Claude Code
+    // @AI-Begin a9Xq4 20260929 Claude Code
+    // JDBC 删除墓碑（有界）：delete 事务提交前窗口内，在途请求可能仍读到配置行；
+    // 记录已关闭 id 使新建请求快速失败，杜绝孤儿物理连接。
+    // 内部库自增 id 不复用；提交后迟到的在途请求由 TTL 兜底拦截
+    private final Cache<Long, Boolean> jdbcDeleteTombstones = Caffeine.newBuilder()
+            .maximumSize(10_000)
+            .expireAfterWrite(30, TimeUnit.MINUTES)
+            .build();
+    // @AI-End a9Xq4 20260929 Claude Code
+    // @AI-Begin d6Kq2 20260929 Claude Code
+    // JDBC 建连分段锁：网络建连只阻塞同 id（及同段）请求，不再用全局监视器拖垮无关连接
+    private final Object[] jdbcLocks = newStripes(16);
+
+    private static Object[] newStripes(int count) {
+        Object[] locks = new Object[count];
+        for (int i = 0; i < count; i++) {
+            locks[i] = new Object();
+        }
+        return locks;
+    }
+
+    private Object lockFor(Long connectionId) {
+        return jdbcLocks[(int) Math.floorMod(connectionId, jdbcLocks.length)];
+    }
+    // @AI-End d6Kq2 20260929 Claude Code
+    // @AI-Begin r4Nx7 20260929 Claude Code
+    // Redis 缓存键改为完整配置字符串（不再用 32 位 String.hashCode()），
+    // 杜绝不同配置哈希碰撞后静默串用连接池/集群连接
+    private final Map<String, JedisPool> redisPoolCache = new ConcurrentHashMap<>();
+    private final Map<String, JedisCluster> redisClusterCache = new ConcurrentHashMap<>();
+    // @AI-Begin k3Wm7 20260929 Claude Code
+    // 驱逐墓碑：删除/改端点后短期保留键，拒绝在途请求按旧配置重建池，孤儿池才有了拦截点
+    private final Cache<String, Boolean> redisEvictedTombstones = Caffeine.newBuilder()
+            .expireAfterWrite(30, TimeUnit.SECONDS)
+            .build();
+    // 集群引导分段锁：网络 I/O 在锁内执行但不占用 ConcurrentHashMap 的 bin 锁，evict 不被阻塞
+    private final Object[] clusterBootstrapLocks = createBootstrapLocks();
+
+    private static Object[] createBootstrapLocks() {
+        Object[] locks = new Object[16];
+        for (int i = 0; i < locks.length; i++) {
+            locks[i] = new Object();
+        }
+        return locks;
+    }
+    // @AI-End k3Wm7 20260929 Claude Code
+    // @AI-End r4Nx7 20260929 Claude Code
     private final ScheduledExecutorService cleanupExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "ConnectionCleanup");
         t.setDaemon(true);
@@ -182,6 +287,10 @@ public class ConnectionManager {
                 
                 log.info("Oracle连接配置: CONNECT_TIMEOUT={}ms, ReadTimeout={}ms, keepAlive=true, TCP_NODELAY=true", 
                     connectionTimeout, readTimeout);
+                // @AI-Begin Vr7Py 20261009 Claude Code
+                // 登录身份：仅显式选择 SYSDBA/SYSOPER 时追加 internal_logon，普通连接不设置
+                applyOracleLoginRole(props, dto.getOracleLoginRole());
+                // @AI-End Vr7Py 20261009 Claude Code
             }
             
             try {
@@ -248,132 +357,209 @@ public class ConnectionManager {
         }
     }
     
+    // @AI-Begin b2Km7 20260929 Claude Code
     public Connection getConnection(Long connectionId, ConnectionDTO dto, DatabaseType dbType) throws SQLException {
-        ConnectionWrapper wrapper = connectionCache.get(connectionId);
-        
-        if (wrapper == null) {
-            // 创建新连接
-            synchronized (this) {
-                // 双重检查，避免重复创建
-                wrapper = connectionCache.get(connectionId);
-                if (wrapper == null) {
-                    try {
-                        Connection conn = getConnection(dto, dbType);
-                        // 验证连接是否真正可用
-                        if (conn != null && !conn.isClosed()) {
-                            try (java.sql.Statement stmt = conn.createStatement()) {
-                                stmt.executeQuery(getTestSql(dbType)).close();
-                            }
-                        }
-                        wrapper = new ConnectionWrapper(conn);
-                        connectionCache.put(connectionId, wrapper);
-                        log.debug("创建新连接并缓存: connectionId={}", connectionId);
-                    } catch (SQLException e) {
-                        // 如果连接失败，从缓存中移除
-                        connectionCache.remove(connectionId);
-                        throw e;
-                    }
-                }
-            }
+        // 墓碑拦截必须在任何建连尝试之前，保证即时失败、不触网
+        if (jdbcDeleteTombstones.getIfPresent(connectionId) != null) {
+            throw new SQLException("连接配置已删除，请刷新连接列表后重试");
         }
-        
-        // 获取连接并更新最后访问时间
+
+        ConnectionWrapper wrapper = connectionCache.get(connectionId);
+        if (wrapper == null || wrapper.isMarkedForRemoval()) {
+            return createCachedConnection(connectionId, dto, dbType);
+        }
+
+        // 获取物理连接并更新最后访问时间；存活探测只针对物理连接
         Connection conn = wrapper.getConnection();
-        
-        // 验证连接是否仍然有效（仅在获取时验证，避免频繁验证）
-        // 使用较短的超时时间（3秒），快速失败，避免长时间阻塞
-        // 如果连接失效，立即重新创建，而不是等待长时间超时
+        boolean invalid = false;
         try {
-            // 首先快速检查连接是否已关闭
             if (conn.isClosed()) {
                 log.warn("缓存的连接已关闭，重新创建连接: connectionId={}", connectionId);
-                connectionCache.remove(connectionId);
+                invalid = true;
+            } else if (!conn.isValid(3)) {
+                // 统一使用3秒探测，快速失败，避免连接失效时长时间阻塞
+                log.warn("缓存的连接已失效，重新创建连接: connectionId={}", connectionId);
+                invalid = true;
+            } else if (wrapper.isDirtyAfterError()) {
+                // 连接有效且复用：若上次执行失败遗留 aborted 事务，先回滚清理
                 try {
-                    conn.close();
-                } catch (SQLException ignored) {
-                    // 忽略关闭失败的错误
+                    conn.rollback();
+                    log.debug("复用前回滚上次失败遗留的脏事务: connectionId={}", connectionId);
+                } catch (SQLException re) {
+                    log.warn("复用前回滚脏事务失败: connectionId={}, err={}", connectionId, re.getMessage());
                 }
-                // 创建新连接
-                synchronized (this) {
-                    wrapper = connectionCache.get(connectionId);
-                    if (wrapper == null) {
-                        conn = getConnection(dto, dbType);
-                        wrapper = new ConnectionWrapper(conn);
-                        connectionCache.put(connectionId, wrapper);
-                        conn = wrapper.getConnection();
-                    } else {
-                        conn = wrapper.getConnection();
-                    }
-                }
-            } else {
-                // 使用较短的超时时间进行验证（3秒），快速失败
-                // 这样可以避免在连接失效时长时间阻塞
-                int validationTimeout = 3; // 统一使用3秒，快速失败
-                if (!conn.isValid(validationTimeout)) {
-                    log.warn("缓存的连接已失效，重新创建连接: connectionId={}", connectionId);
-                    // 从缓存中移除
-                    connectionCache.remove(connectionId);
-                    try {
-                        conn.close();
-                    } catch (SQLException ignored) {
-                        // 忽略关闭失败的错误
-                    }
-                    // 创建新连接
-                    synchronized (this) {
-                        // 再次检查，避免重复创建
-                        wrapper = connectionCache.get(connectionId);
-                        if (wrapper == null) {
-                            conn = getConnection(dto, dbType);
-                            wrapper = new ConnectionWrapper(conn);
-                            connectionCache.put(connectionId, wrapper);
-                            conn = wrapper.getConnection();
-                        } else {
-                            conn = wrapper.getConnection();
-                        }
-                    }
-                }
-                // @AI-Begin Gt7Rn 20260804 Claude
-                else {
-                    // 连接有效且复用：若上次执行失败遗留了 aborted 事务，先回滚清理，
-                    // 避免下一条 SQL 因事务未清理而失败（如 PostgreSQL SQLState 25P02）
-                    if (wrapper.isDirtyAfterError()) {
-                        try {
-                            conn.rollback();
-                            log.debug("复用前回滚上次失败遗留的脏事务: connectionId={}", connectionId);
-                        } catch (SQLException re) {
-                            log.warn("复用前回滚脏事务失败: connectionId={}, err={}", connectionId, re.getMessage());
-                        }
-                        wrapper.clearDirtyAfterError();
-                    }
-                }
-                // @AI-End Gt7Rn 20260804 Claude
+                wrapper.clearDirtyAfterError();
             }
         } catch (SQLException e) {
             log.warn("验证连接失败，重新创建连接: connectionId={}, error={}", connectionId, e.getMessage());
-            connectionCache.remove(connectionId);
-            try {
-                if (conn != null && !conn.isClosed()) {
-                    conn.close();
-                }
-            } catch (SQLException ignored) {
-                // 忽略关闭失败的错误
+            invalid = true;
+        }
+
+        if (invalid) {
+            // 条件摘除：探测窗口内别的线程可能已经重建，不能顶掉新 wrapper 制造孤儿
+            connectionCache.remove(connectionId, wrapper);
+            closeJdbcQuietly(conn);
+            return createCachedConnection(connectionId, dto, dbType);
+        }
+
+        // 返回在途跟踪代理：调用方无需任何改动，语句/结果集活动自动计入 wrapper
+        return trackedConnection(wrapper);
+    }
+
+    /**
+     * 在分段锁内完成“检查-建连-入缓存”闭环，并在 put 前复查墓碑。
+     * closeConnection 同 id 的 remove 走同一把锁，二者不可能交错出孤儿 wrapper。
+     */
+    private Connection createCachedConnection(Long connectionId, ConnectionDTO dto, DatabaseType dbType)
+            throws SQLException {
+        if (jdbcDeleteTombstones.getIfPresent(connectionId) != null) {
+            throw new SQLException("连接配置已删除，请刷新连接列表后重试");
+        }
+        synchronized (lockFor(connectionId)) {
+            ConnectionWrapper existing = connectionCache.get(connectionId);
+            if (existing != null && !existing.isMarkedForRemoval()) {
+                return trackedConnection(existing);
             }
-            // 创建新连接
-            synchronized (this) {
-                wrapper = connectionCache.get(connectionId);
-                if (wrapper == null) {
-                    conn = getConnection(dto, dbType);
-                    wrapper = new ConnectionWrapper(conn);
-                    connectionCache.put(connectionId, wrapper);
-                    conn = wrapper.getConnection();
-                } else {
-                    conn = wrapper.getConnection();
+            Connection physical = getConnection(dto, dbType);
+            boolean success = false;
+            try {
+                // 验证连接真正可用
+                if (!physical.isClosed()) {
+                    try (java.sql.Statement stmt = physical.createStatement()) {
+                        stmt.executeQuery(getTestSql(dbType)).close();
+                    }
+                }
+                // 建连期间连接可能恰好被删除：放弃物理连接并失败闭合
+                if (jdbcDeleteTombstones.getIfPresent(connectionId) != null) {
+                    throw new SQLException("连接配置刚被删除，请刷新连接列表后重试");
+                }
+                ConnectionWrapper newWrapper = new ConnectionWrapper(physical);
+                connectionCache.put(connectionId, newWrapper);
+                success = true;
+                return trackedConnection(newWrapper);
+            } finally {
+                if (!success) {
+                    connectionCache.remove(connectionId);
+                    closeJdbcQuietly(physical);
                 }
             }
         }
-        
-        return conn;
     }
+    // @AI-End b2Km7 20260929 Claude Code
+
+    // @AI-Begin B2tL4 20261016 Claude Code
+    /**
+     * 取查询页签的会话级连接：同一 (connectionId, sessionId) 永远复用同一条物理连接，
+     * 不同 sessionId 之间物理隔离；有效性探测与脏事务回滚语义与共享缓存一致。
+     */
+    public Connection getSessionConnection(Long connectionId, String sessionId, ConnectionDTO dto, DatabaseType dbType) throws SQLException {
+        // 墓碑拦截必须在任何建连尝试之前，保证即时失败、不触网
+        if (jdbcDeleteTombstones.getIfPresent(connectionId) != null) {
+            throw new SQLException("连接配置已删除，请刷新连接列表后重试");
+        }
+        String key = sessionKey(connectionId, sessionId);
+        ConnectionWrapper wrapper = sessionConnectionCache.get(key);
+        if (wrapper == null || wrapper.isMarkedForRemoval()) {
+            return createSessionCachedConnection(connectionId, key, dto, dbType);
+        }
+
+        Connection conn = wrapper.getConnection();
+        boolean invalid = false;
+        try {
+            if (conn.isClosed()) {
+                invalid = true;
+            } else if (!conn.isValid(3)) {
+                invalid = true;
+            } else if (wrapper.isDirtyAfterError()) {
+                // 复用前回滚上次失败遗留的脏事务，避免 aborted 事务污染后续查询
+                try {
+                    conn.rollback();
+                } catch (SQLException re) {
+                    log.warn("复用会话连接前回滚脏事务失败: key={}, err={}", key, re.getMessage());
+                }
+                wrapper.clearDirtyAfterError();
+            }
+        } catch (SQLException e) {
+            log.warn("验证会话连接失败，重新创建: key={}, error={}", key, e.getMessage());
+            invalid = true;
+        }
+
+        if (invalid) {
+            sessionConnectionCache.remove(key, wrapper);
+            closeJdbcQuietly(conn);
+            return createSessionCachedConnection(connectionId, key, dto, dbType);
+        }
+        return trackedConnection(wrapper);
+    }
+
+    /** 会话键锁内完成「检查-建连-入缓存」闭环，与共享路径同构；新连接初始 autoCommit 取连接配置值 */
+    private Connection createSessionCachedConnection(Long connectionId, String key, ConnectionDTO dto, DatabaseType dbType)
+            throws SQLException {
+        if (jdbcDeleteTombstones.getIfPresent(connectionId) != null) {
+            throw new SQLException("连接配置已删除，请刷新连接列表后重试");
+        }
+        synchronized (lockForSessionKey(key)) {
+            ConnectionWrapper existing = sessionConnectionCache.get(key);
+            if (existing != null && !existing.isMarkedForRemoval()) {
+                return trackedConnection(existing);
+            }
+            Connection physical = getConnection(dto, dbType);
+            boolean success = false;
+            try {
+                if (!physical.isClosed()) {
+                    try (java.sql.Statement stmt = physical.createStatement()) {
+                        stmt.executeQuery(getTestSql(dbType)).close();
+                    }
+                }
+                if (jdbcDeleteTombstones.getIfPresent(connectionId) != null) {
+                    throw new SQLException("连接配置刚被删除，请刷新连接列表后重试");
+                }
+                ConnectionWrapper newWrapper = new ConnectionWrapper(physical);
+                sessionConnectionCache.put(key, newWrapper);
+                success = true;
+                return trackedConnection(newWrapper);
+            } finally {
+                if (!success) {
+                    sessionConnectionCache.remove(key);
+                    closeJdbcQuietly(physical);
+                }
+            }
+        }
+    }
+
+    /** 标记指定页签会话连接为脏：下次复用前回滚清理，语义同 markConnectionDirty */
+    public void markSessionConnectionDirty(Long connectionId, String sessionId) {
+        ConnectionWrapper wrapper = sessionConnectionCache.get(sessionKey(connectionId, sessionId));
+        if (wrapper != null) {
+            wrapper.markDirtyAfterError();
+        }
+    }
+
+    /**
+     * 仅摘除某页签会话的坏缓存并关闭其物理连接（通信故障自愈），
+     * 不动同连接的其他会话与共享缓存；不写删除墓碑，允许下次惰性重建。
+     */
+    public void evictSessionConnection(Long connectionId, String sessionId) {
+        closeAndRemoveSession(sessionKey(connectionId, sessionId));
+    }
+
+    /** 会话键锁内摘除 wrapper；物理 close 放锁外，与共享路径同一节奏 */
+    private void closeAndRemoveSession(String key) {
+        ConnectionWrapper wrapper;
+        synchronized (lockForSessionKey(key)) {
+            wrapper = sessionConnectionCache.remove(key);
+        }
+        if (wrapper != null) {
+            wrapper.markForRemoval();
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            closeJdbcQuietly(wrapper.connection);
+        }
+    }
+    // @AI-End B2tL4 20261016 Claude Code
 
     // @AI-Begin Mk5Dq 20260804 Claude
     /**
@@ -388,20 +574,51 @@ public class ConnectionManager {
     }
     // @AI-End Mk5Dq 20260804 Claude
 
+    // @AI-Begin d5Nq9 20260929 Claude Code
     public void closeConnection(Long connectionId) {
-        ConnectionWrapper wrapper = connectionCache.remove(connectionId);
+        // 墓碑必须无条件登记（即使当前无 wrapper），
+        // 保证 delete 事务提交前窗口内的在途请求无法按旧 id 新建物理连接
+        jdbcDeleteTombstones.put(connectionId, Boolean.TRUE);
+        closeAndRemove(connectionId);
+        // @AI-Begin C3uM5 20261016 Claude Code
+        // 级联关闭该连接的全部页签会话连接，避免配置删除后会话物理连接成为孤儿
+        String sessionPrefix = connectionId + "@";
+        sessionConnectionCache.keySet().forEach(key -> {
+            if (key.startsWith(sessionPrefix)) {
+                closeAndRemoveSession(key);
+            }
+        });
+        // @AI-End C3uM5 20261016 Claude Code
+    }
+
+    /**
+     * 仅摘除坏缓存并关闭物理连接，不写删除墓碑。
+     * 供瞬态通信故障的自愈路径使用：配置行仍然存在，下次取连接允许惰性重建，
+     * 不能与“配置删除”语义混用，否则一次网络抖动会永久封死存活配置。
+     */
+    public void evictCachedConnection(Long connectionId) {
+        closeAndRemove(connectionId);
+    }
+
+    /** 分段锁内摘除 wrapper；sleep 与物理 close 放在锁外，避免卡住同段其他 id。 */
+    private void closeAndRemove(Long connectionId) {
+        ConnectionWrapper wrapper;
+        synchronized (lockFor(connectionId)) {
+            wrapper = connectionCache.remove(connectionId);
+        }
         if (wrapper != null) {
             // 标记连接为待移除，防止清理任务同时操作
             wrapper.markForRemoval();
-            
-            // 等待一小段时间，让正在使用连接的线程完成操作
-            // 注意：这里不等待太久，因为连接应该很快被释放
+
+            // 等待一小段时间，让已经拿到连接的线程完成操作
+            // 注意：这里不等待太久，因为连接应该很快被释放；
+            // sleep 与物理 close 都放在锁外——对端宕机时 close 可能卡 TCP 超时
             try {
                 Thread.sleep(100);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            
+
             try {
                 Connection conn = wrapper.connection;
                 if (conn != null && !conn.isClosed()) {
@@ -413,7 +630,418 @@ public class ConnectionManager {
             }
         }
     }
-    
+    // @AI-End d5Nq9 20260929 Claude Code
+
+    // @AI-Begin e7Kw2 20260929 Claude Code
+    /**
+     * 同 id 配置重新保存后清除删除墓碑；内部库自增主键不会复用，
+     * 因此出现“同 id 新配置”只能是同一行被重新保存（或 delete 事务回滚），此时必须恢复借出。
+     */
+    public void clearConnectionTombstone(Long connectionId) {
+        if (connectionId != null) {
+            jdbcDeleteTombstones.invalidate(connectionId);
+        }
+    }
+
+    /** 关闭物理 JDBC 连接时吞掉关闭异常，统一供失效/替换路径复用。 */
+    private void closeJdbcQuietly(Connection conn) {
+        if (conn == null) {
+            return;
+        }
+        try {
+            if (!conn.isClosed()) {
+                conn.close();
+            }
+        } catch (SQLException ignored) {
+            // 关闭失败不影响替换流程
+        }
+    }
+    // @AI-End e7Kw2 20260929 Claude Code
+
+    // @AI-Begin f4Xm8 20260929 Claude Code
+    /**
+     * 为缓存 wrapper 生成在途跟踪代理：语句执行与结果集打开期间自动占用活动计数，
+     * 清理任务据此跳过；业务调用方拿到的仍是标准 JDBC 接口，无需任何改动。
+     */
+    Connection trackedConnection(final ConnectionWrapper wrapper) {
+        final Connection physical = wrapper.connection;
+        return (Connection) Proxy.newProxyInstance(
+                ConnectionManager.class.getClassLoader(),
+                jdbcProxyInterfaces(physical, Connection.class),
+                new ConnectionTrackingHandler(wrapper, physical));
+    }
+
+    /** 缓存连接代理：close 映射为“归还缓存”，语句工厂与元数据入口产出跟踪对象。 */
+    private static final class ConnectionTrackingHandler implements InvocationHandler {
+        private final ConnectionWrapper wrapper;
+        private final Connection physical;
+
+        ConnectionTrackingHandler(ConnectionWrapper wrapper, Connection physical) {
+            this.wrapper = wrapper;
+            this.physical = physical;
+        }
+
+        @Override
+        public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+            String name = method.getName();
+            // 共享缓存连接不能被任一调用方物理关闭，否则掐断其他在途请求
+            if ("close".equals(name)) {
+                return null;
+            }
+            if ("createStatement".equals(name) || "prepareStatement".equals(name)
+                    || "prepareCall".equals(name)) {
+                Statement child = (Statement) invokeJdbc(method, physical, args);
+                return trackedStatement(child, wrapper);
+            }
+            if ("getMetaData".equals(name)) {
+                DatabaseMetaData child = (DatabaseMetaData) invokeJdbc(method, physical, args);
+                return trackedMetaData(wrapper, child);
+            }
+            return invokeJdbc(method, physical, args);
+        }
+    }
+    // @AI-End f4Xm8 20260929 Claude Code
+
+    // @AI-Begin m8Lq5 20260929 Claude Code
+    /** 为物理元数据对象生成跟踪代理：方法执行占用计数，返回的结果集把计数保持到关闭。 */
+    private static DatabaseMetaData trackedMetaData(ConnectionWrapper wrapper, DatabaseMetaData physical) {
+        return (DatabaseMetaData) Proxy.newProxyInstance(
+                ConnectionManager.class.getClassLoader(),
+                jdbcProxyInterfaces(physical, DatabaseMetaData.class),
+                new MetaDataTrackingHandler(wrapper, physical));
+    }
+
+    /** 元数据代理：字典查询期间计入在途，避免长元数据操作被清理误杀。 */
+    private static final class MetaDataTrackingHandler implements InvocationHandler, ResultSetOwner {
+        private final ConnectionWrapper wrapper;
+        private final DatabaseMetaData target;
+        private final RsSlot current = new RsSlot();
+
+        MetaDataTrackingHandler(ConnectionWrapper wrapper, DatabaseMetaData target) {
+            this.wrapper = wrapper;
+            this.target = target;
+        }
+
+        @Override
+        public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+            wrapper.enterUse();
+            Object result;
+            try {
+                result = invokeJdbc(method, target, args);
+            } catch (Throwable t) {
+                wrapper.exitUse();
+                throw t;
+            }
+            if (result instanceof ResultSet) {
+                // 计数转交给结果集：旧 RS 被替换时归还其计数，本次计数由新 RS 持有到关闭
+                return current.replace((ResultSet) result, wrapper, this);
+            }
+            wrapper.exitUse();
+            return result;
+        }
+
+        @Override
+        public void onResultSetClose(ResultSetTrackingHandler handler) {
+            if (current.handler == handler) {
+                current.clear();
+            }
+        }
+    }
+    // @AI-End m8Lq5 20260929 Claude Code
+
+    // @AI-Begin g9Lp3 20260929 Claude Code
+    /**
+     * 为物理语句生成跟踪代理：执行族方法占用活动计数；
+     * executeQuery/execute 产出的结果集把计数保持到其关闭为止。
+     */
+    static Statement trackedStatement(final Statement target, final ConnectionWrapper wrapper) {
+        return (Statement) Proxy.newProxyInstance(
+                ConnectionManager.class.getClassLoader(),
+                jdbcProxyInterfaces(target, Statement.class),
+                new StatementTrackingHandler(wrapper, target));
+    }
+
+    /** 语句代理：按 JDBC 生命周期把执行与结果集活动计入 wrapper。 */
+    private static final class StatementTrackingHandler implements InvocationHandler, ResultSetOwner {
+        private final ConnectionWrapper wrapper;
+        private final Statement target;
+        // 当前结果集与自动生成键各自独立，互不顶替
+        private final RsSlot current = new RsSlot();
+        private final RsSlot generated = new RsSlot();
+        // KEEP_CURRENT_RESULT 保留下来的、以及所有在途结果集的兜底清单
+        private final java.util.List<ResultSetTrackingHandler> openRs = new java.util.ArrayList<>();
+
+        StatementTrackingHandler(ConnectionWrapper wrapper, Statement target) {
+            this.wrapper = wrapper;
+            this.target = target;
+        }
+
+        @Override
+        public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+            String name = method.getName();
+            switch (name) {
+                case "close":
+                    detachAll();
+                    target.close();
+                    return null;
+                case "executeQuery":
+                    return handleExecuteQuery(method, args);
+                case "execute":
+                    return handleExecute(method, args);
+                case "executeUpdate":
+                case "executeLargeUpdate":
+                case "executeBatch":
+                case "executeLargeBatch":
+                    wrapper.enterUse();
+                    try {
+                        return invokeJdbc(method, target, args);
+                    } finally {
+                        wrapper.exitUse();
+                    }
+                case "getResultSet":
+                    if (current.proxy != null) {
+                        return current.proxy;
+                    }
+                    ResultSet lazyRs = (ResultSet) invokeJdbc(method, target, args);
+                    if (lazyRs == null) {
+                        return null;
+                    }
+                    wrapper.enterUse();
+                    return current.replace(lazyRs, wrapper, this);
+                case "getGeneratedKeys":
+                    if (generated.proxy != null) {
+                        return generated.proxy;
+                    }
+                    ResultSet gk = (ResultSet) invokeJdbc(method, target, args);
+                    if (gk == null) {
+                        return null;
+                    }
+                    wrapper.enterUse();
+                    return generated.replace(gk, wrapper, this);
+                case "getMoreResults":
+                    return handleGetMoreResults(method, args);
+                default:
+                    return invokeJdbc(method, target, args);
+            }
+        }
+
+        private Object handleExecuteQuery(Method method, Object[] args) throws Throwable {
+            wrapper.enterUse();
+            try {
+                ResultSet physical = (ResultSet) invokeJdbc(method, target, args);
+                return current.replace(physical, wrapper, this);
+            } catch (Throwable t) {
+                wrapper.exitUse();
+                throw t;
+            }
+        }
+
+        private Object handleExecute(Method method, Object[] args) throws Throwable {
+            wrapper.enterUse();
+            Boolean hasResultSet;
+            try {
+                hasResultSet = (Boolean) invokeJdbc(method, target, args);
+            } catch (Throwable t) {
+                wrapper.exitUse();
+                throw t;
+            }
+            ResultSet physical;
+            try {
+                physical = target.getResultSet();
+            } catch (Throwable t) {
+                wrapper.exitUse();
+                throw t;
+            }
+            if (physical != null) {
+                current.replace(physical, wrapper, this);
+            } else {
+                wrapper.exitUse();
+            }
+            return hasResultSet;
+        }
+
+        private Object handleGetMoreResults(Method method, Object[] args) throws Throwable {
+            int mode = (args != null && args.length == 1)
+                    ? (Integer) args[0] : Statement.CLOSE_CURRENT_RESULT;
+            boolean more = (Boolean) invokeJdbc(method, target, args);
+            if (mode == Statement.KEEP_CURRENT_RESULT) {
+                // 旧结果集保留可访问、继续计数；仅当存在下一结果时再为其登记一份计数
+                if (more && target.getResultSet() != null) {
+                    promoteKeptCurrent(target.getResultSet());
+                }
+                return more;
+            }
+            // CLOSE_CURRENT_RESULT / CLOSE_ALL_RESULTS：关闭并摘除当前结果集
+            if (current.handler != null) {
+                current.handler.detach();
+                openRs.remove(current.handler);
+                current.clear();
+            }
+            if (more && target.getResultSet() != null) {
+                wrapper.enterUse();
+                current.replace(target.getResultSet(), wrapper, this);
+            }
+            return more;
+        }
+
+        /** 旧 current 保留在 openRs 中，新结果集成为 current；旧代理关闭时不会清掉新槽。 */
+        private void promoteKeptCurrent(ResultSet nextPhysical) {
+            ResultSetTrackingHandler previous = current.handler;
+            wrapper.enterUse();
+            ResultSetTrackingHandler next = new ResultSetTrackingHandler(wrapper, nextPhysical, this);
+            openRs.add(next);
+            current.set(next);
+            if (previous != null) {
+                openRs.add(previous);
+            }
+        }
+
+        private void detachAll() {
+            if (current.handler != null) {
+                current.handler.detach();
+                current.clear();
+            }
+            if (generated.handler != null) {
+                generated.handler.detach();
+                generated.clear();
+            }
+            for (ResultSetTrackingHandler handler : openRs) {
+                handler.detach();
+            }
+            openRs.clear();
+        }
+
+        @Override
+        public void onResultSetClose(ResultSetTrackingHandler handler) {
+            openRs.remove(handler);
+            if (current.handler == handler) {
+                current.clear();
+            }
+            if (generated.handler == handler) {
+                generated.clear();
+            }
+        }
+    }
+    // @AI-End g9Lp3 20260929 Claude Code
+
+    // @AI-Begin h3Kq7 20260929 Claude Code
+    /** 结果集代理：close/detach 时归还一次活动计数，并通知所属语句或元数据对象清槽。 */
+    static final class ResultSetTrackingHandler implements InvocationHandler {
+        private final ConnectionWrapper wrapper;
+        private final ResultSet target;
+        private final ResultSetOwner owner;
+        private boolean closed;
+        private boolean detached;
+
+        ResultSetTrackingHandler(ConnectionWrapper wrapper, ResultSet target, ResultSetOwner owner) {
+            this.wrapper = wrapper;
+            this.target = target;
+            this.owner = owner;
+        }
+
+        ResultSet newProxy() {
+            return (ResultSet) Proxy.newProxyInstance(
+                    ConnectionManager.class.getClassLoader(),
+                    jdbcProxyInterfaces(target, ResultSet.class), this);
+        }
+
+        /**
+         * 被语句重执行/关闭或元数据替换时调用：物理结果集已被驱动处理，
+         * 只归还计数；之后调用方再 close 旧代理必须是幂等 no-op。
+         */
+        void detach() {
+            if (!closed && !detached) {
+                detached = true;
+                wrapper.exitUse();
+            }
+        }
+
+        @Override
+        public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+            if ("close".equals(method.getName())) {
+                if (!closed) {
+                    closed = true;
+                    if (!detached) {
+                        wrapper.exitUse();
+                        if (owner != null) {
+                            owner.onResultSetClose(this);
+                        }
+                    }
+                }
+                target.close();
+                return null;
+            }
+            return invokeJdbc(method, target, args);
+        }
+    }
+    // @AI-End h3Kq7 20260929 Claude Code
+
+    // @AI-Begin j6Wn4 20260929 Claude Code
+    /** 结果集关闭回调：语句与元数据对象各自实现槽位清理。 */
+    private interface ResultSetOwner {
+        void onResultSetClose(ResultSetTrackingHandler handler);
+    }
+
+    /** 语句/元数据持有的“当前结果集”槽：handler 与代理成对保存。 */
+    private static final class RsSlot {
+        private ResultSetTrackingHandler handler;
+        private ResultSet proxy;
+
+        private void set(ResultSetTrackingHandler newHandler) {
+            this.handler = newHandler;
+            this.proxy = newHandler.newProxy();
+        }
+
+        private void clear() {
+            this.handler = null;
+            this.proxy = null;
+        }
+
+        /**
+         * 用新物理结果集替换槽位；在途计数由调用方负责登记，这里只做旧 RS 摘除与包装，
+         * 保证“执行前 enterUse”登记的那一份计数原样转交给结果集，不重复计数。
+         */
+        private ResultSet replace(ResultSet physical, ConnectionWrapper wrapper, ResultSetOwner owner) {
+            if (handler != null) {
+                handler.detach();
+            }
+            ResultSetTrackingHandler newHandler = new ResultSetTrackingHandler(wrapper, physical, owner);
+            set(newHandler);
+            return proxy;
+        }
+    }
+
+    /** 反射调用并拆包 InvocationTargetException，让真实业务异常原样抛出。 */
+    private static Object invokeJdbc(Method method, Object target, Object[] args) throws Throwable {
+        try {
+            return method.invoke(target, args);
+        } catch (InvocationTargetException e) {
+            throw e.getTargetException();
+        }
+    }
+
+    /**
+     * 收集目标对象实现的、属于指定 JDBC 基类型的全部接口，
+     * 保证 PreparedStatement 等子类型不会被降级成 Statement。
+     */
+    private static Class<?>[] jdbcProxyInterfaces(Object target, Class<?> baseType) {
+        Set<Class<?>> interfaces = new LinkedHashSet<>();
+        Class<?> current = target.getClass();
+        while (current != null) {
+            for (Class<?> iface : current.getInterfaces()) {
+                if (baseType.isAssignableFrom(iface)) {
+                    interfaces.add(iface);
+                }
+            }
+            current = current.getSuperclass();
+        }
+        if (interfaces.isEmpty()) {
+            interfaces.add(baseType);
+        }
+        return interfaces.toArray(new Class<?>[0]);
+    }
+    // @AI-End j6Wn4 20260929 Claude Code
+
     public Jedis getJedis(ConnectionDTO dto) {
         return getJedis(dto, 0);
     }
@@ -426,9 +1054,18 @@ public class ConnectionManager {
         
         // 连接池的key需要包含host、port和password，确保不同密码的连接使用不同的连接池
         String password = dto.getPassword() != null ? dto.getPassword() : "";
-        String key = dto.getHost() + ":" + dto.getPort() + ":" + password;
-        // 使用完整的key字符串的hashCode作为缓存key
-        JedisPool pool = redisPoolCache.computeIfAbsent((long) key.hashCode(), k -> {
+        // @AI-Begin d4Xp7 20260929 Claude Code
+        // 取池键与驱逐键统一走同一编码器，避免两处各写一份拼接产生分歧
+        String key = standalonePoolKey(dto.getHost(), dto.getPort(), password);
+        // @AI-End d4Xp7 20260929 Claude Code
+        // @AI-Begin f7Wk9 20260929 Claude Code
+        // 以完整配置字符串作为缓存键，避免 hashCode 碰撞串用连接池
+        // @AI-Begin p2Xq9 20260929 Claude Code
+        // 墓碑检查：删除/改端点后的在途请求不能再按旧配置建池
+        rejectIfTombstoned(key);
+        // @AI-End p2Xq9 20260929 Claude Code
+        JedisPool pool = redisPoolCache.computeIfAbsent(key, k -> {
+        // @AI-End f7Wk9 20260929 Claude Code
             JedisPoolConfig config = new JedisPoolConfig();
             config.setMaxTotal(20); // 增加最大连接数，避免连接池耗尽
             config.setMaxIdle(10);
@@ -445,10 +1082,33 @@ public class ConnectionManager {
                 return new JedisPool(config, dto.getHost(), dto.getPort(), 3000);
             }
         });
+        // @AI-Begin n6Kp4 20260929 Claude Code
+        // 二次检查：防止“检查后、入缓存前”驱逐恰好发生，导致墓碑下出现重建池
+        if (redisEvictedTombstones.getIfPresent(key) != null) {
+            JedisPool removed = redisPoolCache.remove(key);
+            if (removed != null) {
+                closeQuietly(removed);
+            }
+            throw new redis.clients.jedis.exceptions.JedisConnectionException(
+                    "连接配置刚被删除或修改，请稍后重试");
+        }
+        // @AI-End n6Kp4 20260929 Claude Code
         Jedis jedis = pool.getResource();
         // 切换到指定的数据库
         if (databaseIndex >= 0 && databaseIndex <= 15) {
-            jedis.select(databaseIndex);
+            // @AI-Begin t3Zn8 20260929 Claude Code
+            // select 失败（服务端 DB 数不足）必须归还已借出连接，否则该资源永久泄漏直至池耗尽
+            try {
+                jedis.select(databaseIndex);
+            } catch (RuntimeException ex) {
+                try {
+                    jedis.close();
+                } catch (Exception ignored) {
+                    // 归还失败也无能为力，不能掩盖原始异常
+                }
+                throw ex;
+            }
+            // @AI-End t3Zn8 20260929 Claude Code
         }
         return jedis;
     }
@@ -459,29 +1119,169 @@ public class ConnectionManager {
     public JedisCluster getJedisCluster(ConnectionDTO dto) {
         String password = dto.getPassword() != null ? dto.getPassword() : "";
         String clusterNodes = getClusterNodes(dto);
-        String key = clusterNodes + ":" + password;
-        
-        return redisClusterCache.computeIfAbsent((long) key.hashCode(), k -> {
-            // 解析集群节点
-            Set<HostAndPort> nodes = parseClusterNodes(clusterNodes);
-            
-            JedisPoolConfig poolConfig = new JedisPoolConfig();
-            poolConfig.setMaxTotal(20);
-            poolConfig.setMaxIdle(10);
-            poolConfig.setMinIdle(2);
-            poolConfig.setTestOnBorrow(true);
-            poolConfig.setTestWhileIdle(true);
-            poolConfig.setMaxWait(Duration.ofMillis(5000));
-            
-            // 创建JedisCluster
-            if (password != null && !password.trim().isEmpty()) {
-                return new JedisCluster(nodes, 3000, 3000, 5, password, poolConfig);
-            } else {
-                return new JedisCluster(nodes, 3000, 3000, 5, poolConfig);
+        // @AI-Begin w8Qn3 20260929 Claude Code
+        String key = clusterCacheKey(clusterNodes, password);
+        // @AI-End w8Qn3 20260929 Claude Code
+
+        JedisCluster cached = redisClusterCache.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        // @AI-Begin r4Kp8 20260929 Claude Code
+        // 网络引导移出 computeIfAbsent，改走自有分段锁：evict 的 remove 不再被 bin 锁阻塞，
+        // 避免 delete/update 事务被数十秒的引导拖住
+        synchronized (clusterBootstrapLocks[lockIndex(key)]) {
+            JedisCluster existing = redisClusterCache.get(key);
+            if (existing != null) {
+                return existing;
             }
-        });
+            rejectIfTombstoned(key);
+            JedisCluster cluster = createJedisCluster(parseClusterNodes(clusterNodes), password);
+            JedisCluster raced = redisClusterCache.putIfAbsent(key, cluster);
+            if (raced != null) {
+                // 并发引导落败：丢弃本实例，复用已入缓存者
+                closeQuietly(cluster);
+                return raced;
+            }
+            // 引导期间恰好被驱逐：移除本实例并按墓碑语义失败
+            if (redisEvictedTombstones.getIfPresent(key) != null) {
+                redisClusterCache.remove(key);
+                closeQuietly(cluster);
+                rejectIfTombstoned(key);
+            }
+            return cluster;
+        }
+        // @AI-End r4Kp8 20260929 Claude Code
     }
-    
+
+    // @AI-Begin k7Wm2 20260929 Claude Code
+    /**
+     * 构造并校验 JedisCluster。
+     * 构造后若拓扑为空（所有种子不可达/无法解析）则关闭并抛出，调用方不会写入缓存，
+     * 节点恢复后下次调用可重新引导，避免空壳毒实例永驻且永不自愈。
+     */
+    private JedisCluster createJedisCluster(Set<HostAndPort> nodes, String password) {
+        JedisPoolConfig poolConfig = new JedisPoolConfig();
+        poolConfig.setMaxTotal(20);
+        poolConfig.setMaxIdle(10);
+        poolConfig.setMinIdle(2);
+        poolConfig.setTestOnBorrow(true);
+        poolConfig.setTestWhileIdle(true);
+        poolConfig.setMaxWait(Duration.ofMillis(5000));
+
+        String clusterPassword = password != null && !password.trim().isEmpty() ? password : null;
+        JedisCluster cluster = new JedisCluster(nodes, 3000, 3000, 5, clusterPassword, poolConfig);
+        if (cluster.getClusterNodes().isEmpty()) {
+            closeQuietly(cluster);
+            throw new redis.clients.jedis.exceptions.JedisConnectionException(
+                    "所有 Redis 集群种子节点均不可达或无法解析节点配置，本次不缓存连接，请在节点恢复后重试");
+        }
+        return cluster;
+    }
+    // @AI-End k7Wm2 20260929 Claude Code
+
+    // @AI-Begin g4Xn8 20260929 Claude Code
+    /** 命中驱逐墓碑则快速失败，阻止按已删除/旧端点重建 Redis 资源。 */
+    private void rejectIfTombstoned(String key) {
+        if (redisEvictedTombstones.getIfPresent(key) != null) {
+            throw new redis.clients.jedis.exceptions.JedisConnectionException(
+                    "连接配置刚被删除或修改，请稍后重试");
+        }
+    }
+
+    /** 按键稳定映射到分段引导锁。 */
+    private static int lockIndex(String key) {
+        return Math.floorMod(key.hashCode(), 16);
+    }
+    // @AI-End g4Xn8 20260929 Claude Code
+
+    // @AI-Begin k8Yp3 20260929 Claude Code
+    /**
+     * 给单个字段加长度前缀：长度 + ":" + 内容。
+     * 长度前缀使拼接结果对任意字符（含分隔符本身）都是单射，杜绝分隔符注入碰撞。
+     */
+    private static String lengthPrefixed(String value) {
+        String v = value != null ? value : "";
+        return v.length() + ":" + v;
+    }
+
+    /** 单机 Redis 连接池键：host、port、password 完全一致才共享连接池。包内可见以便单测。 */
+    static String standalonePoolKey(String host, int port, String password) {
+        return lengthPrefixed(host) + "|" + port + "|" + lengthPrefixed(password);
+    }
+
+    /** 集群 Redis 连接缓存键：规范化节点串 + password。 */
+    static String clusterCacheKey(String nodes, String password) {
+        // @AI-Begin w4Xq8 20260929 Claude Code
+        // 先归一化节点串：同一物理集群的顺序/空格/结尾逗号变体生成同一个键，杜绝重复建池与误驱逐
+        return lengthPrefixed(normalizeClusterNodes(nodes)) + "|" + lengthPrefixed(password);
+        // @AI-End w4Xq8 20260929 Claude Code
+    }
+    // @AI-End k8Yp3 20260929 Claude Code
+
+    // @AI-Begin t2Kq6 20260929 Claude Code
+    /**
+     * 返回指定 Redis 配置对应的缓存键（自动区分集群/单机）。
+     * 供编辑连接时比较新旧端点：端点未变则无需驱逐，避免无谓关闭共享池。
+     */
+    public String redisEndpointKey(ConnectionDTO dto) {
+        if (isRedisCluster(dto)) {
+            return clusterCacheKey(getClusterNodes(dto), dto.getPassword());
+        }
+        return standalonePoolKey(dto.getHost(), dto.getPort(), dto.getPassword());
+    }
+    // @AI-End t2Kq6 20260929 Claude Code
+
+    // @AI-Begin g9Kq4 20260929 Claude Code
+    /**
+     * 驱逐并关闭指定 Redis 配置对应的单机连接池或集群连接。
+     * 在连接被编辑或删除前调用；池会在下次使用时按需重建。
+     * 注意：host:port:password 完全相同的多个连接共享一个池，关闭后其他共享方下次操作会
+     * 自行重建，仅极短暂、可自愈。
+     */
+    public void evictRedis(ConnectionDTO dto) {
+        // @AI-Begin t8Wn2 20260929 Claude Code
+        // 删除键统一取 redisEndpointKey，与取池路径完全一致，杜绝驱逐错缓存或漏驱逐；
+        // 同时写入墓碑：删除/改端点后的在途请求不能按旧键重建出无法回收的孤儿池
+        if (isRedisCluster(dto)) {
+            String key = redisEndpointKey(dto);
+            JedisCluster cluster = redisClusterCache.remove(key);
+            redisEvictedTombstones.put(key, Boolean.TRUE);
+            if (cluster != null) {
+                closeQuietly(cluster);
+            }
+        } else {
+            String key = redisEndpointKey(dto);
+            JedisPool pool = redisPoolCache.remove(key);
+            redisEvictedTombstones.put(key, Boolean.TRUE);
+            if (pool != null) {
+                closeQuietly(pool);
+            }
+        }
+        // @AI-End t8Wn2 20260929 Claude Code
+    }
+    // @AI-End g9Kq4 20260929 Claude Code
+
+    // @AI-Begin b8Rm2 20260929 Claude Code
+    /** 安静关闭单机连接池，失败仅记录日志。 */
+    private void closeQuietly(JedisPool pool) {
+        try {
+            pool.close();
+        } catch (Exception e) {
+            log.warn("关闭 Redis 连接池失败", e);
+        }
+    }
+
+    /** 安静关闭集群连接，失败仅记录日志。 */
+    private void closeQuietly(JedisCluster cluster) {
+        try {
+            cluster.close();
+        } catch (Exception e) {
+            log.warn("关闭 Redis 集群连接失败", e);
+        }
+    }
+    // @AI-End b8Rm2 20260929 Claude Code
+
     /**
      * 检查是否为Redis集群模式
      */
@@ -562,7 +1362,11 @@ public class ConnectionManager {
     /**
      * 解析集群节点字符串
      */
-    private Set<HostAndPort> parseClusterNodes(String nodesStr) {
+    // @AI-Begin m6Lq9 20260929 Claude Code
+    // 改为静态：归一化与缓存键计算均为无状态纯函数，需要在静态上下文中复用同一解析口径。
+    // 解析是“全函数”：端口非数字/越界的段直接忽略而非抛 NumberFormatException——
+    // 删除、编辑都必须计算缓存键，抛异常会把已落库的畸形记录封死成无法删除
+    private static Set<HostAndPort> parseClusterNodes(String nodesStr) {
         Set<HostAndPort> nodes = new HashSet<>();
         if (nodesStr != null && !nodesStr.trim().isEmpty()) {
             String[] nodeStrs = nodesStr.split(",");
@@ -572,15 +1376,85 @@ public class ConnectionManager {
                     String[] parts = nodeStr.split(":");
                     if (parts.length == 2) {
                         String host = parts[0].trim();
-                        int port = Integer.parseInt(parts[1].trim());
-                        nodes.add(new HostAndPort(host, port));
+                        Integer port = tryParsePort(parts[1].trim());
+                        if (port != null) {
+                            nodes.add(new HostAndPort(host, port));
+                        }
                     }
                 }
             }
         }
         return nodes;
     }
-    
+
+    /** 解析端口：合法 1-65535 返回，否则返回 null（不抛异常）。 */
+    private static Integer tryParsePort(String text) {
+        try {
+            int port = Integer.parseInt(text);
+            return port >= 1 && port <= 65535 ? port : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+    // @AI-End m6Lq9 20260929 Claude Code
+
+    /**
+     * 归一化集群节点串：解析后按 host、port 排序再以固定分隔符拼接。
+     * 节点重排、逗号后空格、结尾多余逗号等同一物理集群的不同写法归一为同一字符串，
+     * 避免重复创建 JedisCluster，也使“仅整理节点文本”的编辑不再被误判为端点变化而驱逐。
+     */
+    // @AI-Begin v3Qw7 20260929 Claude Code
+    // host 折叠为小写：DNS 主机名大小写不敏感，不折叠会对同一集群重复建池，
+    // 且大小写-only 编辑会触发误驱逐
+    private static String normalizeClusterNodes(String raw) {
+        return parseClusterNodes(raw).stream()
+                .sorted(Comparator.comparing((HostAndPort hp) -> hp.getHost().toLowerCase(Locale.ROOT))
+                        .thenComparingInt(HostAndPort::getPort))
+                .map(hp -> hp.getHost().toLowerCase(Locale.ROOT) + ":" + hp.getPort())
+                .collect(Collectors.joining(","));
+    }
+    // @AI-End v3Qw7 20260929 Claude Code
+
+    // @AI-Begin q9Xn5 20260929 Claude Code
+    /**
+     * 严格校验集群节点串（保存入口使用）。
+     * 逐段检查 host:port：空段（尾逗号等）允许跳过；任一非空段格式错误、host 为空、
+     * 端口非数字或越界都抛 IllegalArgumentException；最终至少要存在一个合法节点。
+     * 与 parseClusterNodes 的“容错忽略”不同，此处必须让用户显式改正笔误，避免毒记录落库。
+     */
+    public static void validateClusterNodesText(String nodes) {
+        boolean hasValidNode = false;
+        if (nodes != null) {
+            for (String segment : nodes.split(",")) {
+                String nodeStr = segment.trim();
+                if (nodeStr.isEmpty()) {
+                    continue;
+                }
+                String[] parts = nodeStr.split(":");
+                if (parts.length != 2) {
+                    throw new IllegalArgumentException(
+                            "集群节点配置不合法：节点 [" + nodeStr + "] 必须是 host:port 形式");
+                }
+                String host = parts[0].trim();
+                if (host.isEmpty()) {
+                    throw new IllegalArgumentException(
+                            "集群节点配置不合法：节点 [" + nodeStr + "] 的主机地址不能为空");
+                }
+                Integer port = tryParsePort(parts[1].trim());
+                if (port == null) {
+                    throw new IllegalArgumentException(
+                            "集群节点配置不合法：节点 [" + nodeStr + "] 的端口必须是 1-65535 的数字");
+                }
+                hasValidNode = true;
+            }
+        }
+        if (!hasValidNode) {
+            throw new IllegalArgumentException(
+                    "集群节点配置不合法：至少需要一个 host:port 形式的节点（端口范围 1-65535）");
+        }
+    }
+    // @AI-End q9Xn5 20260929 Claude Code
+
     public ConnectionTestResult testRedisConnection(ConnectionDTO dto) {
         // 检查是否为集群模式
         boolean isCluster = isRedisCluster(dto);
@@ -913,6 +1787,29 @@ public class ConnectionManager {
         return ps;
     }
     
+    // @AI-Begin Ws4Qz 20261009 Claude Code
+    /**
+     * 按 Oracle 登录身份设置连接属性 internal_logon。
+     *
+     * 驱动真正读取的属性键是 internal_logon，取值为 sysdba/sysoper（用户名仍需为 SYS）；
+     * 常见的 sysdba=true 写法驱动并不读取，会被静默忽略。DEFAULT、空值或非法值一律不设置，
+     * 避免普通连接被改变登录语义。
+     */
+    static void applyOracleLoginRole(Properties props, String oracleLoginRole) {
+        if (props == null || oracleLoginRole == null) {
+            return;
+        }
+        String role = oracleLoginRole.trim();
+        if ("SYSDBA".equalsIgnoreCase(role)) {
+            props.setProperty("internal_logon", "sysdba");
+            log.info("Oracle 以 SYSDBA 身份登录");
+        } else if ("SYSOPER".equalsIgnoreCase(role)) {
+            props.setProperty("internal_logon", "sysoper");
+            log.info("Oracle 以 SYSOPER 身份登录");
+        }
+    }
+    // @AI-End Ws4Qz 20261009 Claude Code
+
     private String buildJdbcUrl(ConnectionDTO dto, DatabaseType dbType) {
         switch (dbType) {
             case ORACLE:
@@ -1112,83 +2009,172 @@ public class ConnectionManager {
      * 只清理真正空闲且无效的连接，避免关闭正在使用的连接导致数据丢失
      */
     private void cleanupInvalidConnections() {
+        // @AI-Begin D4vN6 20261016 Claude Code
+        // 原「共享缓存为空即返回」会跳过页签会话缓存清理，拆为两段独立清理
         if (connectionCache.isEmpty()) {
+            cleanupInvalidSessionConnections();
             return;
         }
-        
+        // @AI-End D4vN6 20261016 Claude Code
+
         int cleanedCount = 0;
         int skippedCount = 0;
-        Iterator<Map.Entry<Long, ConnectionWrapper>> iterator = connectionCache.entrySet().iterator();
-        
-        while (iterator.hasNext()) {
-            Map.Entry<Long, ConnectionWrapper> entry = iterator.next();
+
+        for (Map.Entry<Long, ConnectionWrapper> entry : connectionCache.entrySet()) {
             Long connectionId = entry.getKey();
             ConnectionWrapper wrapper = entry.getValue();
-            
+
             // 如果连接已被标记为待移除，跳过清理（由closeConnection处理）
             if (wrapper.isMarkedForRemoval()) {
                 skippedCount++;
                 continue;
             }
-            
+
+            // @AI-Begin h7Xk2 20260929 Claude Code
+            // 在途连接（长 SQL 执行中、流式结果集未关闭）必须整体跳过：
+            // isValid 探测要占用同一条物理连接，忙碌时探测会排队超时返回 false，
+            // 旧代码据此误关 socket，把运行超过 30 分钟的业务查询直接掐断
+            if (wrapper.isActive()) {
+                skippedCount++;
+                continue;
+            }
+            // @AI-End h7Xk2 20260929 Claude Code
+
             // 只清理空闲时间超过阈值的连接
             long idleTime = wrapper.getIdleTime();
             if (idleTime < MAX_IDLE_TIME_MS) {
                 // 连接最近被使用过，跳过清理
                 continue;
             }
-            
-            Connection conn = wrapper.connection;
-            try {
-                // 检查连接是否已关闭
-                if (conn == null || conn.isClosed()) {
-                    iterator.remove();
-                    cleanedCount++;
-                    log.debug("清理已关闭的连接: connectionId={}", connectionId);
-                    continue;
-                }
-                
-                // 验证连接是否仍然有效（使用较短的超时时间，避免阻塞）
-                // 注意：只在连接空闲且超过最大空闲时间时才验证
-                // 使用非常短的超时时间（1秒），避免阻塞正在使用连接的线程
-                if (!conn.isValid(1)) {
-                    // 连接无效，标记为待移除并清理
-                    wrapper.markForRemoval();
-                    iterator.remove();
-                    try {
-                        conn.close();
-                    } catch (SQLException ignored) {
-                        // 忽略关闭失败的错误
-                    }
-                    cleanedCount++;
-                    log.info("清理失效的空闲连接: connectionId={}, idleTime={}ms", 
-                        connectionId, idleTime);
-                } else {
-                    // 连接仍然有效，但空闲时间较长，保留它
-                    log.debug("连接仍然有效，保留: connectionId={}, idleTime={}ms", 
-                        connectionId, idleTime);
-                }
-            } catch (SQLException e) {
-                // 如果验证连接时出错，认为连接已失效，移除它
-                wrapper.markForRemoval();
-                iterator.remove();
-                try {
-                    if (conn != null && !conn.isClosed()) {
-                        conn.close();
-                    }
-                } catch (SQLException ignored) {
-                    // 忽略关闭失败的错误
-                }
+
+            // @AI-Begin k8Xm4 20260929 Claude Code
+            if (evictIdleIfInvalid(connectionId, wrapper, idleTime)) {
                 cleanedCount++;
-                log.warn("清理异常连接: connectionId={}, error={}", connectionId, e.getMessage());
             }
+            // @AI-End k8Xm4 20260929 Claude Code
         }
-        
+
         if (cleanedCount > 0) {
-            log.info("连接清理完成: 清理了{}个失效连接，跳过了{}个连接，当前活跃连接数: {}", 
+            log.info("连接清理完成: 清理了{}个失效连接，跳过了{}个连接，当前活跃连接数: {}",
                 cleanedCount, skippedCount, connectionCache.size());
         }
+        // @AI-Begin E5wO7 20261016 Claude Code
+        cleanupInvalidSessionConnections();
+        // @AI-End E5wO7 20261016 Claude Code
     }
+
+    // @AI-Begin F6xP8 20261016 Claude Code
+    /** 清理页签会话缓存中空闲且失效的连接，策略与共享缓存一致（跳过在途与未达空闲阈值的连接） */
+    private void cleanupInvalidSessionConnections() {
+        if (sessionConnectionCache.isEmpty()) {
+            return;
+        }
+        int cleanedCount = 0;
+        int skippedCount = 0;
+        for (Map.Entry<String, ConnectionWrapper> entry : sessionConnectionCache.entrySet()) {
+            String key = entry.getKey();
+            ConnectionWrapper wrapper = entry.getValue();
+            // 已标记待移除或在途（长 SQL/流式结果集）的会话连接必须跳过，避免误杀
+            if (wrapper.isMarkedForRemoval() || wrapper.isActive()) {
+                skippedCount++;
+                continue;
+            }
+            long idleTime = wrapper.getIdleTime();
+            if (idleTime < MAX_IDLE_TIME_MS) {
+                continue;
+            }
+            if (evictIdleSessionIfInvalid(key, wrapper, idleTime)) {
+                cleanedCount++;
+            }
+        }
+        if (cleanedCount > 0) {
+            log.info("会话连接清理完成: 清理{}个失效连接，跳过{}个，当前会话连接数: {}",
+                cleanedCount, skippedCount, sessionConnectionCache.size());
+        }
+    }
+
+    /** 会话版空闲失效摘除：探测与条件摘除在同一把会话键锁内完成，物理关闭放锁外 */
+    private boolean evictIdleSessionIfInvalid(String key, ConnectionWrapper wrapper, long idleTime) {
+        Connection conn = wrapper.connection;
+        boolean detached;
+        synchronized (lockForSessionKey(key)) {
+            if (wrapper.isActive()) {
+                return false;
+            }
+            boolean valid;
+            try {
+                valid = conn != null && !conn.isClosed() && conn.isValid(1);
+            } catch (SQLException probeError) {
+                // 驱动探测抛错按失效处理，仍走条件摘除
+                log.warn("会话连接有效性探测异常: key={}", key, probeError);
+                valid = false;
+            }
+            // 探测窗口内查询可能恰好启动，必须复查，避免掐掉刚起跑的长查询
+            if (wrapper.isActive()) {
+                return false;
+            }
+            if (valid) {
+                return false;
+            }
+            wrapper.markForRemoval();
+            // 条件摘除：探测期间同键若已被并发重建，remove 失败，绝不盲删新 wrapper
+            detached = sessionConnectionCache.remove(key, wrapper);
+            if (detached) {
+                log.info("清理失效的空闲会话连接: key={}, idleTime={}ms", key, idleTime);
+            }
+        }
+        closeJdbcQuietly(conn);
+        return detached;
+    }
+    // @AI-End F6xP8 20261016 Claude Code
+
+    // @AI-Begin p3Lq9 20260929 Claude Code
+    /**
+     * 探测单个空闲 wrapper，失效则条件摘除并关闭。
+     * 探测与摘除在同一 stripe 锁内完成，消除“isActive 检查 → isValid 探测”之间的 TOCTOU 窗口；
+     * 物理关闭放到锁外执行，避免对端宕机时长时间占锁。
+     *
+     * @return 是否确实摘除并关闭了一个失效 wrapper
+     */
+    private boolean evictIdleIfInvalid(Long connectionId, ConnectionWrapper wrapper, long idleTime) {
+        Connection conn = wrapper.connection;
+        boolean detached;
+        synchronized (lockFor(connectionId)) {
+            // 锁内复查：等锁期间可能已有执行进入
+            if (wrapper.isActive()) {
+                return false;
+            }
+            boolean valid;
+            try {
+                valid = conn != null && !conn.isClosed() && conn.isValid(1);
+            } catch (SQLException probeError) {
+                // 驱动探测抛错按失效处理，仍走下面的条件摘除
+                log.warn("连接有效性探测异常: connectionId={}", connectionId, probeError);
+                valid = false;
+            }
+            // 探测窗口内查询可能恰好启动（执行线程已 enterUse），必须再复查一次，
+            // 否则会把刚起跑的长查询连同 socket 一起掐掉
+            if (wrapper.isActive()) {
+                return false;
+            }
+            if (valid) {
+                log.debug("连接仍然有效，保留: connectionId={}, idleTime={}ms", connectionId, idleTime);
+                return false;
+            }
+            wrapper.markForRemoval();
+            // 条件摘除：探测期间同 id 若已被并发重建，remove 失败，绝不盲删新 wrapper
+            detached = connectionCache.remove(connectionId, wrapper);
+            if (!detached) {
+                log.info("探测期间连接已被并发重建，保留新 wrapper: connectionId={}", connectionId);
+            } else {
+                log.info("清理失效的空闲连接: connectionId={}, idleTime={}ms", connectionId, idleTime);
+            }
+        }
+        // 旧物理连接无论摘除成功与否都已确认失效：锁外关闭，避免其成为孤儿
+        closeJdbcQuietly(conn);
+        return detached;
+    }
+    // @AI-End p3Lq9 20260929 Claude Code
     
     /**
      * 关闭清理任务
@@ -1227,7 +2213,24 @@ public class ConnectionManager {
             }
         }
         connectionCache.clear();
+        // @AI-Begin y6Hk3 20260929 Claude Code
+        closeAllRedisResources();
+        // @AI-End y6Hk3 20260929 Claude Code
         log.info("所有连接已关闭");
     }
+
+    // @AI-Begin p4Qw7 20260929 Claude Code
+    /** 停机时关闭全部 Redis 连接池与集群连接，释放 TCP 连接与周期驱逐任务。 */
+    private void closeAllRedisResources() {
+        for (JedisPool pool : redisPoolCache.values()) {
+            closeQuietly(pool);
+        }
+        for (JedisCluster cluster : redisClusterCache.values()) {
+            closeQuietly(cluster);
+        }
+        redisPoolCache.clear();
+        redisClusterCache.clear();
+    }
+    // @AI-End p4Qw7 20260929 Claude Code
 }
 

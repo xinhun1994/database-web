@@ -5,6 +5,9 @@ import com.database.dto.ai.LLMConfig;
 import com.database.dto.ai.LLMRequest;
 import com.database.dto.ai.LLMResponse;
 import com.database.dto.ai.Message;
+// @AI-Begin Op4aA 20261015 Claude Code
+import com.database.dto.ai.ToolCall;
+// @AI-End Op4aA 20261015 Claude Code
 import com.database.enums.AIModelProviderType;
 import com.database.exception.AiServiceException;
 import com.database.model.ai.AIModelProviderRuntimeConfig;
@@ -197,6 +200,15 @@ public class OpenAICompatibleProvider implements LLMProvider {
         if (type == AIModelProviderType.DOUBAO && cfg.isEnableThinking()) {
             requestBody.put("enable_thinking", true);
         }
+        // @AI-Begin Op1uI 20261015 Claude Code
+        // Agent 工具调用：携带 tools 定义与选择策略
+        if (request.getTools() != null && !request.getTools().isEmpty()) {
+            requestBody.put("tools", request.getTools());
+            if (request.getToolChoice() != null) {
+                requestBody.put("tool_choice", request.getToolChoice());
+            }
+        }
+        // @AI-End Op1uI 20261015 Claude Code
         return requestBody;
     }
 
@@ -216,16 +228,28 @@ public class OpenAICompatibleProvider implements LLMProvider {
         return baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
     }
 
-    private List<Map<String, String>> convertMessages(List<Message> messages) {
+    // @AI-Begin Op2oO 20261015 Claude Code
+    // 消息序列化：除 role/content 外还需支持 assistant 的 tool_calls 与 role=tool 的关联字段
+    private List<Map<String, Object>> convertMessages(List<Message> messages) {
         return messages.stream()
                 .map(msg -> {
-                    Map<String, String> map = new HashMap<>();
+                    Map<String, Object> map = new HashMap<>();
                     map.put("role", msg.getRole());
                     map.put("content", msg.getContent());
+                    if (msg.getToolCalls() != null && !msg.getToolCalls().isEmpty()) {
+                        map.put("tool_calls", msg.getToolCalls());
+                    }
+                    if (msg.getToolCallId() != null) {
+                        map.put("tool_call_id", msg.getToolCallId());
+                    }
+                    if (msg.getName() != null) {
+                        map.put("name", msg.getName());
+                    }
                     return map;
                 })
                 .collect(Collectors.toList());
     }
+    // @AI-End Op2oO 20261015 Claude Code
 
     /**
      * 解析非流式响应。{@code content} 为空时回退到 {@code reasoning_content}：
@@ -237,7 +261,8 @@ public class OpenAICompatibleProvider implements LLMProvider {
         if (choices == null || !choices.isArray() || choices.isEmpty()) {
             throw AiServiceException.providerUnavailable(label() + "响应格式错误: choices为空");
         }
-        JsonNode message = choices.get(0).get("message");
+        JsonNode firstChoice = choices.get(0);
+        JsonNode message = firstChoice.get("message");
         String content = null;
         if (message != null) {
             JsonNode c = message.get("content");
@@ -254,6 +279,39 @@ public class OpenAICompatibleProvider implements LLMProvider {
         JsonNode usage = jsonNode.get("usage");
         LLMResponse response = new LLMResponse();
         response.setContent(content);
+        // @AI-Begin Op3pP 20261015 Claude Code
+        // 解析结束原因与工具调用（agent 循环据此分发工具）
+        if (firstChoice.has("finish_reason") && !firstChoice.get("finish_reason").isNull()) {
+            response.setFinishReason(firstChoice.get("finish_reason").asText());
+        }
+        if (message != null && message.has("tool_calls") && message.get("tool_calls").isArray()) {
+            List<ToolCall> toolCalls = new ArrayList<>();
+            for (JsonNode tcNode : message.get("tool_calls")) {
+                ToolCall toolCall = new ToolCall();
+                if (tcNode.has("id")) {
+                    toolCall.setId(tcNode.get("id").asText());
+                }
+                if (tcNode.has("type")) {
+                    toolCall.setType(tcNode.get("type").asText());
+                }
+                JsonNode fn = tcNode.get("function");
+                if (fn != null) {
+                    ToolCall.Function function = new ToolCall.Function();
+                    if (fn.has("name")) {
+                        function.setName(fn.get("name").asText());
+                    }
+                    if (fn.has("arguments") && !fn.get("arguments").isNull()) {
+                        function.setArguments(fn.get("arguments").asText());
+                    }
+                    toolCall.setFunction(function);
+                }
+                toolCalls.add(toolCall);
+            }
+            if (!toolCalls.isEmpty()) {
+                response.setToolCalls(toolCalls);
+            }
+        }
+        // @AI-End Op3pP 20261015 Claude Code
         if (usage != null) {
             response.setPromptTokens(usage.has("prompt_tokens") ? usage.get("prompt_tokens").asInt() : null);
             response.setCompletionTokens(usage.has("completion_tokens") ? usage.get("completion_tokens").asInt() : null);

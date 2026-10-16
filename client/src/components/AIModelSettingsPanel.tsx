@@ -64,6 +64,9 @@ const defaultFeatures = (): AIFeatureFlagsDTO => ({
   sqlOptimization: true,
   queryAnalysis: true,
   chat: true,
+  // @AI-Begin Af1FP 20261015 Claude Code
+  agent: true,
+  // @AI-End Af1FP 20261015 Claude Code
   sqlAudit: true,
   errorFix: true,
   autocomplete: false,
@@ -76,6 +79,9 @@ const FEATURE_ITEMS: Array<{ key: keyof AIFeatureFlagsDTO; label: string; hint?:
   { key: 'sqlOptimization', label: 'SQL 优化', hint: '性能分析与优化建议' },
   { key: 'queryAnalysis', label: '查询结果分析', hint: '统计与 AI 洞察' },
   { key: 'chat', label: 'AI 对话 / Copilot', hint: '智能问答与助手面板' },
+  // @AI-Begin Af2FP 20261015 Claude Code
+  { key: 'agent', label: 'AI 智能体', hint: '悬浮小助手自主查询数据库，写操作需确认' },
+  // @AI-End Af2FP 20261015 Claude Code
   { key: 'sqlAudit', label: 'SQL 安全审计', hint: '执行前风险检测' },
   { key: 'errorFix', label: 'SQL 错误修复', hint: '执行失败时 AI 修复建议' },
   { key: 'autocomplete', label: 'SQL 智能补全', hint: '编辑器 AI 补全（建议关闭）' },

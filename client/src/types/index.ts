@@ -16,6 +16,9 @@ export interface ConnectionConfig {
   writeProtection?: 'NONE' | 'CONFIRM' | 'READ_ONLY';
   // @AI-End Ts8Ev 20260625 Claude
   connectType?: 'SID' | 'SERVICE_NAME'; // Oracle连接方式
+  // @AI-Begin Yu2Sb 20261009 Claude Code
+  oracleLoginRole?: 'DEFAULT' | 'SYSDBA' | 'SYSOPER'; // Oracle登录身份
+  // @AI-End Yu2Sb 20261009 Claude Code
   dynamicParams?: Record<string, string> | string; // 可以是对象或JSON字符串
 }
 
@@ -402,6 +405,75 @@ export interface ChatPollResponse {
   incrementalContent?: string;
 }
 
+// @AI-Begin Ta1bB 20261015 Claude Code
+// Agent 对话（可操作数据库）相关类型
+export interface AgentResultPreview {
+  columns?: string[];
+  rows?: Record<string, unknown>[];
+  total?: number | null;
+  truncated?: boolean;
+}
+
+export interface AgentStepEvent {
+  seq: number;
+  stepId: string;
+  type: 'tool_start' | 'approval_required' | 'tool_result';
+  tool?: string;
+  title?: string;
+  sql?: string;
+  write?: boolean;
+  statusDetail?: 'running' | 'waiting_confirm' | 'success' | 'failed' | 'rejected';
+  hitRules?: string[];
+  estimatedRows?: number | null;
+  affectedRows?: number;
+  errorMessage?: string;
+  preview?: AgentResultPreview;
+  text?: string;
+}
+
+export interface AgentPollResponse {
+  taskId: string;
+  // @AI-Begin Ta2cC 20261015 Claude Code
+  conversationId?: string;
+  // @AI-End Ta2cC 20261015 Claude Code
+  status: 'thinking' | 'waiting_confirm' | 'complete' | 'error' | 'cancelled';
+  completed: boolean;
+  answer: string;
+  errorMessage?: string;
+  events: AgentStepEvent[];
+}
+
+// @AI-Begin Ta3dD 20261015 Claude Code
+export interface AgentConversationInfo {
+  conversationId: string;
+  connectionId?: number;
+  title?: string;
+  lastTaskId?: string;
+  lastTaskStatus?: string;
+  updateTime?: string;
+}
+
+export interface AgentHistoryMessage {
+  role: 'user' | 'assistant';
+  content: string;
+  stepsJson?: string;
+  errorFlag?: boolean;
+  createTime?: string;
+}
+
+export interface AgentConversationHistory {
+  conversation: AgentConversationInfo;
+  messages: AgentHistoryMessage[];
+}
+// @AI-End Ta3dD 20261015 Claude Code
+
+export interface AgentDecisionRequest {
+  stepId: string;
+  approved: boolean;
+  editedSql?: string;
+}
+// @AI-End Ta1bB 20261015 Claude Code
+
 // 连接分组相关类型定义
 export interface ConnectionGroup {
   id?: number;
@@ -490,6 +562,9 @@ export interface AIFeatureFlagsDTO {
   sqlOptimization: boolean;
   queryAnalysis: boolean;
   chat: boolean;
+  // @AI-Begin Ta4eE 20261015 Claude Code
+  agent?: boolean;
+  // @AI-End Ta4eE 20261015 Claude Code
   sqlAudit: boolean;
   errorFix: boolean;
   autocomplete: boolean;

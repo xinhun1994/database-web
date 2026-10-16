@@ -477,17 +477,30 @@ const RedisManager: React.FC = () => {
   const loadAllDatabaseKeyCounts = async () => {
     if (selectedConnectionId === undefined) return;
     const counts: Record<number, number> = {};
+    // @AI-Begin k8Wn5 20260929 Claude Code
+    // 记录计数加载失败的 DB，避免用 0 掩盖故障
+    const failedDbs: number[] = [];
+    // @AI-End k8Wn5 20260929 Claude Code
     const promises = Array.from({ length: 16 }, (_, i) =>
       getRedisDatabaseKeyCount(selectedConnectionId, i)
         .then((result) => {
           counts[i] = result.data || 0;
         })
         .catch(() => {
-          counts[i] = 0;
+          // @AI-Begin m9Lq2 20260929 Claude Code
+          // 失败不能置 0：0 表示“已确认为空”，空 catch 置 0 会把节点故障伪装成真实空库
+          failedDbs.push(i);
+          // @AI-End m9Lq2 20260929 Claude Code
         })
     );
     await Promise.all(promises);
     setDatabaseKeyCounts(counts);
+    // @AI-Begin w5Kp7 20260929 Claude Code
+    // 显式告知哪些 DB 计数未知，与后端失败闭合契约保持一致
+    if (failedDbs.length > 0) {
+      message.error(`DB ${failedDbs.join(',')} 的 key 数加载失败，下拉框显示 ?，请勿当成 0`);
+    }
+    // @AI-End w5Kp7 20260929 Claude Code
     if (counts[selectedDatabase] !== undefined) {
       setKeyCount(counts[selectedDatabase]);
     }
@@ -1523,12 +1536,15 @@ const RedisManager: React.FC = () => {
                 }}
               >
                 {Array.from({ length: 16 }, (_, i) => {
-                  const count = databaseKeyCounts[i] !== undefined ? databaseKeyCounts[i] : 0;
+                  /* @AI-Begin x3Lp7 20260929 Claude Code */
+                  // 计数未知（节点访问失败）时显示 ?，不再兜底成具有“空库”含义的 0
+                  const count = databaseKeyCounts[i];
                   return (
                     <Select.Option key={i} value={i}>
-                      DB{i} ({count})
+                      {count !== undefined ? `DB${i} (${count})` : `DB${i} (?)`}
                     </Select.Option>
                   );
+                  /* @AI-End x3Lp7 20260929 Claude Code */
                 })}
               </Select>
             </Space>

@@ -521,7 +521,13 @@ public class StatisticsQueryServiceImpl implements StatisticsQueryService {
         dto.setPassword(config.getPassword());
         dto.setSchema(config.getSchema());
         dto.setAutoCommit(config.getAutoCommit());
-        
+        // @AI-Begin Lm7Ts 20261009 Claude Code
+        // 该 DTO 用于建立物理连接：必须带上 Oracle 连接方式与登录身份，
+        // 否则 SERVICE_NAME 会被兜底成 SID，SYSDBA/SYSOPER 会退化为普通登录。
+        dto.setConnectType(config.getConnectType());
+        dto.setOracleLoginRole(config.getOracleLoginRole());
+        // @AI-End Lm7Ts 20261009 Claude Code
+
         if (config.getDynamicParams() != null && !config.getDynamicParams().trim().isEmpty()) {
             try {
                 Map<String, String> params = objectMapper.readValue(

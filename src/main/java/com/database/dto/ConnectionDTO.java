@@ -44,6 +44,11 @@ public class ConnectionDTO {
     private String connectType = "SID";
     // @AI-End V7xPq 20260708 Claude
 
+    // @AI-Begin Ro3Lg 20261009 Claude Code
+    /** Oracle 登录身份：DEFAULT(普通用户) / SYSDBA / SYSOPER，默认 DEFAULT，仅 Oracle 生效 */
+    private String oracleLoginRole = "DEFAULT";
+    // @AI-End Ro3Lg 20261009 Claude Code
+
     /**
      * 动态参数配置（Map格式）
      * 格式：{"param1": "value1", "param2": "value2"}

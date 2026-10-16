@@ -114,6 +114,10 @@ public class AIModelConfigServiceImpl implements AIModelConfigService {
     private boolean yamlQueryAnalysis;
     @Value("${ai.features.chat:true}")
     private boolean yamlChat;
+    // @AI-Begin Af2aG 20261015 Claude Code
+    @Value("${ai.features.agent:true}")
+    private boolean yamlAgent;
+    // @AI-End Af2aG 20261015 Claude Code
     @Value("${ai.features.sql-audit:true}")
     private boolean yamlSqlAudit;
     @Value("${ai.features.error-fix:true}")
@@ -199,6 +203,13 @@ public class AIModelConfigServiceImpl implements AIModelConfigService {
     public boolean isChatEnabled() {
         return isEnabled() && flag(loadEffectiveSettings().getFeatures(), StoredFeatureFlags::getChat);
     }
+
+    // @AI-Begin Af3aG 20261015 Claude Code
+    @Override
+    public boolean isAgentEnabled() {
+        return isEnabled() && flag(loadEffectiveSettings().getFeatures(), StoredFeatureFlags::getAgent);
+    }
+    // @AI-End Af3aG 20261015 Claude Code
 
     @Override
     public boolean isSqlAuditEnabled() {
@@ -361,6 +372,9 @@ public class AIModelConfigServiceImpl implements AIModelConfigService {
         f.setSqlOptimization(yamlSqlOptimization);
         f.setQueryAnalysis(yamlQueryAnalysis);
         f.setChat(yamlChat);
+        // @AI-Begin Af5aG 20261015 Claude Code
+        f.setAgent(yamlAgent);
+        // @AI-End Af5aG 20261015 Claude Code
         f.setSqlAudit(yamlSqlAudit);
         f.setErrorFix(yamlErrorFix);
         f.setAutocomplete(yamlAutocomplete);
@@ -439,6 +453,11 @@ public class AIModelConfigServiceImpl implements AIModelConfigService {
         if (target.getChat() == null) {
             target.setChat(defaults.getChat());
         }
+        // @AI-Begin Af6aG 20261015 Claude Code
+        if (target.getAgent() == null) {
+            target.setAgent(defaults.getAgent());
+        }
+        // @AI-End Af6aG 20261015 Claude Code
         if (target.getSqlAudit() == null) {
             target.setSqlAudit(defaults.getSqlAudit());
         }
@@ -465,6 +484,9 @@ public class AIModelConfigServiceImpl implements AIModelConfigService {
         merged.setSqlOptimization(Boolean.TRUE.equals(dto.getSqlOptimization()));
         merged.setQueryAnalysis(Boolean.TRUE.equals(dto.getQueryAnalysis()));
         merged.setChat(Boolean.TRUE.equals(dto.getChat()));
+        // @AI-Begin Af7aG 20261015 Claude Code
+        merged.setAgent(Boolean.TRUE.equals(dto.getAgent()));
+        // @AI-End Af7aG 20261015 Claude Code
         merged.setSqlAudit(Boolean.TRUE.equals(dto.getSqlAudit()));
         merged.setErrorFix(Boolean.TRUE.equals(dto.getErrorFix()));
         merged.setAutocomplete(Boolean.TRUE.equals(dto.getAutocomplete()));
@@ -480,6 +502,9 @@ public class AIModelConfigServiceImpl implements AIModelConfigService {
         dto.setSqlOptimization(Boolean.TRUE.equals(source.getSqlOptimization()));
         dto.setQueryAnalysis(Boolean.TRUE.equals(source.getQueryAnalysis()));
         dto.setChat(Boolean.TRUE.equals(source.getChat()));
+        // @AI-Begin Af8aG 20261015 Claude Code
+        dto.setAgent(Boolean.TRUE.equals(source.getAgent()));
+        // @AI-End Af8aG 20261015 Claude Code
         dto.setSqlAudit(Boolean.TRUE.equals(source.getSqlAudit()));
         dto.setErrorFix(Boolean.TRUE.equals(source.getErrorFix()));
         dto.setAutocomplete(Boolean.TRUE.equals(source.getAutocomplete()));
@@ -873,6 +898,9 @@ public class AIModelConfigServiceImpl implements AIModelConfigService {
         private Boolean sqlOptimization;
         private Boolean queryAnalysis;
         private Boolean chat;
+        // @AI-Begin Af4aG 20261015 Claude Code
+        private Boolean agent;
+        // @AI-End Af4aG 20261015 Claude Code
         private Boolean sqlAudit;
         private Boolean errorFix;
         private Boolean autocomplete;

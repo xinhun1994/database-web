@@ -64,6 +64,12 @@ public class ConnectionConfig {
     private String connectType = "SID";
     // @AI-End K3mNq 20260708 Claude
 
+    // @AI-Begin Sn8Vp 20261009 Claude Code
+    /** Oracle 登录身份：DEFAULT/SYSDBA/SYSOPER，默认 DEFAULT，仅 Oracle 生效 */
+    @Column(name = "oracle_login_role", length = 16)
+    private String oracleLoginRole = "DEFAULT";
+    // @AI-End Sn8Vp 20261009 Claude Code
+
     /**
      * 动态参数配置（JSON格式存储）
      * 格式：{"param1": "value1", "param2": "value2"}

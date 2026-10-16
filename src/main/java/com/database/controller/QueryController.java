@@ -83,8 +83,12 @@ public class QueryController {
     // @AI-Begin Az8Ct 20260625 Claude
     @RequireResourceAccess(permission = "WRITE")
     // @AI-End Az8Ct 20260625 Claude
-    public Result<Void> setAutoCommit(@PathVariable Long connectionId, @RequestParam Boolean autoCommit) {
-        queryService.setAutoCommit(connectionId, autoCommit);
+    public Result<Void> setAutoCommit(@PathVariable Long connectionId, @RequestParam Boolean autoCommit,
+            // @AI-Begin T1lD4 20261016 Claude Code
+            // 页签会话 id（可选）：携带后只作用于该页签的独立物理连接，不持久化到连接配置
+            @RequestParam(required = false) String sessionId) {
+        queryService.setAutoCommit(connectionId, autoCommit, sessionId);
+        // @AI-End T1lD4 20261016 Claude Code
         return Result.success(null);
     }
 
@@ -93,8 +97,11 @@ public class QueryController {
     // @AI-Begin Az9Ct 20260625 Claude
     @RequireResourceAccess(permission = "WRITE")
     // @AI-End Az9Ct 20260625 Claude
-    public Result<Void> commit(@PathVariable Long connectionId) {
-        queryService.commit(connectionId);
+    public Result<Void> commit(@PathVariable Long connectionId,
+            // @AI-Begin U2mE5 20261016 Claude Code
+            @RequestParam(required = false) String sessionId) {
+        queryService.commit(connectionId, sessionId);
+        // @AI-End U2mE5 20261016 Claude Code
         return Result.success(null);
     }
 
@@ -103,8 +110,11 @@ public class QueryController {
     // @AI-Begin Ba1Ct 20260625 Claude
     @RequireResourceAccess(permission = "WRITE")
     // @AI-End Ba1Ct 20260625 Claude
-    public Result<Void> rollback(@PathVariable Long connectionId) {
-        queryService.rollback(connectionId);
+    public Result<Void> rollback(@PathVariable Long connectionId,
+            // @AI-Begin V3nF6 20261016 Claude Code
+            @RequestParam(required = false) String sessionId) {
+        queryService.rollback(connectionId, sessionId);
+        // @AI-End V3nF6 20261016 Claude Code
         return Result.success(null);
     }
 
@@ -121,6 +131,10 @@ public class QueryController {
         QueryDTO queryDTO = new QueryDTO();
         queryDTO.setConnectionId(dto.getConnectionId());
         queryDTO.setSql(dto.getSql());
+        // @AI-Begin W4oG7 20261016 Claude Code
+        // 透传页签会话 id：导出与该页签的查询/未提交更改处于同一事务上下文
+        queryDTO.setSessionId(dto.getSessionId());
+        // @AI-End W4oG7 20261016 Claude Code
         
         String format = dto.getFormat().toUpperCase();
         String exportScope = dto.getExportScope() != null ? dto.getExportScope().toUpperCase() : "ALL";

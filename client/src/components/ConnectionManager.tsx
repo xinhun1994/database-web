@@ -90,6 +90,9 @@ const ConnectionManager: React.FC = () => {
       // @AI-Begin L5fGt 20260708 Claude
       connectType: 'SID',
       // @AI-End L5fGt 20260708 Claude
+      // @AI-Begin Aw3Ud 20261009 Claude Code
+      oracleLoginRole: 'DEFAULT',
+      // @AI-End Aw3Ud 20261009 Claude Code
       username: '',
       password: '',
       database: '',
@@ -241,6 +244,9 @@ const ConnectionManager: React.FC = () => {
         redisClusterMode: false,
         redisClusterNodes: undefined,
         connectType: 'SID',
+        // @AI-Begin Bx8Ve 20261009 Claude Code
+        oracleLoginRole: 'DEFAULT',
+        // @AI-End Bx8Ve 20261009 Claude Code
       });
     // @AI-End N9cHj 20260708 Claude
     } else {
@@ -1258,6 +1264,24 @@ const ConnectionManager: React.FC = () => {
                 </Form.Item>
               )}
               {/* @AI-End U3vWx 20260708 Claude */}
+              {/* @AI-Begin Zv6Tc 20261009 Claude Code */}
+              {databaseType === 'oracle' && (
+                <Form.Item
+                  name="oracleLoginRole"
+                  label="登录身份"
+                  initialValue="DEFAULT"
+                  tooltip="以超级管理员身份连接时选 SYSDBA/SYSOPER：用户名须填 SYS，且服务端需启用口令文件认证（REMOTE_LOGIN_PASSWORDFILE=EXCLUSIVE）并已授予该身份，否则仍会报 ORA-01031/ORA-28009"
+                >
+                  <Select
+                    options={[
+                      { value: 'DEFAULT', label: '默认（普通用户）' },
+                      { value: 'SYSDBA', label: 'SYSDBA（超级管理员）' },
+                      { value: 'SYSOPER', label: 'SYSOPER（操作员）' },
+                    ]}
+                  />
+                </Form.Item>
+              )}
+              {/* @AI-End Zv6Tc 20261009 Claude Code */}
               {/* @AI-End R5tYg 20260708 Claude */}
               <Form.Item
                 name="username"

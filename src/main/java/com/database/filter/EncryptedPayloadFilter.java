@@ -41,7 +41,10 @@ public class EncryptedPayloadFilter extends org.springframework.web.filter.OnceP
             Pattern.compile("^/api/query/(execute|update|export|update-record)$"),
             Pattern.compile("^/api/ai/sql/(audit|optimize|generate|autocomplete|error-fix)$"),
             Pattern.compile("^/api/ai/query/analyze$"),
-            Pattern.compile("^/api/ai/chat"),
+            // @AI-Begin Ef1pH 20261015 Claude Code
+            // 覆盖 /api/ai/chat 及其全部子路径（stream、poll、agent），matches() 要求全串匹配
+            Pattern.compile("^/api/ai/chat(/.*)?$"),
+            // @AI-End Ef1pH 20261015 Claude Code
             Pattern.compile("^/api/ai/database/insights"),
             Pattern.compile("^/api/batch-execution/start$"),
             // @AI-Begin h3Kv8 20260929 Claude Code

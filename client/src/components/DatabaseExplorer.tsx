@@ -22,6 +22,10 @@ import api, { API_BASE_URL, BASE_PATH } from '../utils/api';
 // @AI-End h6Zy2 20260918 Claude Code
 import { copyToClipboard } from '../utils/copyToClipboard';
 import { ConnectionConfig, DatabaseObject, TableStructure, TableExportRequest, TableExportInfo, TableExportProgressMessage } from '../types';
+// @AI-Begin d5Mx2 20261016 Claude Code
+// 接收连接树右键「跳转数据库对象」携带的 connectionId 查询参数
+import { useSearchParams } from 'react-router-dom';
+// @AI-End d5Mx2 20261016 Claude Code
 import { useAuth } from '../contexts/AuthContext';
 
 // 定义不同数据库类型支持的对象类型
@@ -69,6 +73,23 @@ const DatabaseExplorer: React.FC = () => {
   useEffect(() => {
     loadConnections();
   }, []);
+
+  // @AI-Begin e8Wq6 20261016 Claude Code
+  // 接收 SQL 查询页连接树右键跳转携带的 connectionId；
+  // 页面被 RouteCacheContainer 常驻缓存、跳转不会重新挂载，因此需要监听参数变化
+  const [searchParams] = useSearchParams();
+  useEffect(() => {
+    const raw = searchParams.get('connectionId');
+    if (!raw) return;
+    const id = Number(raw);
+    if (Number.isNaN(id)) return;
+    setSelectedConnectionId((prev) => (prev === id ? prev : id));
+    // 连接列表已加载但找不到目标（无权限或已删除）时提示
+    if (connections.length > 0 && !connections.some((c) => c.id === id)) {
+      message.warning('未找到该连接，可能无权限或连接已删除');
+    }
+  }, [searchParams, connections]);
+  // @AI-End e8Wq6 20261016 Claude Code
 
   const loadConnections = async () => {
     try {
@@ -414,11 +435,18 @@ const DatabaseExplorer: React.FC = () => {
     setExecutingDdl(true);
     try {
       // DDL 可能执行时间较长，这里禁用前端超时（timeout: 0），由后端控制实际超时。
+      // @AI-Begin w8Fk4 20261016 Claude Code
+      // 修复 404：执行更新的正确端点是 /query/update（/query/execute-update 不存在）
       await api.post(
-        '/query/execute-update',
+        '/query/update',
+        // @AI-End w8Fk4 20261016 Claude Code
         {
           connectionId: selectedConnectionId,
           sql: sqlToExecute,
+          // @AI-Begin x3Hp7 20261016 Claude Code
+          // 用户已在弹窗内显式切到编辑态并点击「执行DDL」（带橙色警示），回带确认标记放行 CONFIRM 写保护
+          confirmed: true,
+          // @AI-End x3Hp7 20261016 Claude Code
         },
         { timeout: 0 }
       );

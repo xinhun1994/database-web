@@ -14,6 +14,135 @@ import { getAllCompletions, parseTableName, getKeywords, getAISuggestions } from
 import { beautifySql } from '../utils/sqlFormatter';
 import { useAIConfig } from '../contexts/AIConfigContext';
 
+// @AI-Begin d2Xp8 20261016 Claude Code
+// 「查看DDL」解析结果：对象名 + 表/视图类型 + 可选 schema 前缀
+interface DdlTarget {
+  objectName: string;
+  objectType: 'table' | 'view';
+  schema?: string;
+}
+
+// 标识符允许字符（字母数字、下划线、$、#，覆盖 Oracle 命名习惯）
+const IDENT_CHAR_PATTERN = /[A-Za-z0-9_$#]/;
+
+// 去除单个标识符两侧的引号（"/反引号/方括号）
+const stripIdentifierQuotes = (s: string): string => {
+  const t = s.trim();
+  if (
+    (t.startsWith('"') && t.endsWith('"')) ||
+    (t.startsWith('`') && t.endsWith('`')) ||
+    (t.startsWith('[') && t.endsWith(']'))
+  ) {
+    return t.slice(1, -1);
+  }
+  return t;
+};
+
+// 在一行内从结束位置（0-based，含该位置）向左读取一个标识符段，支持引号包裹
+const readSegmentLeft = (
+  line: string,
+  endIdx: number
+): { text: string; nextIdx: number } | null => {
+  const ch = line.charAt(endIdx);
+  // 闭引号：回找对应开引号，取引号内原文（保留原始大小写）
+  if (ch === '"' || ch === '`' || ch === ']') {
+    const open = ch === ']' ? '[' : ch;
+    const start = line.lastIndexOf(open, endIdx - 1);
+    if (start === -1) return null;
+    return { text: line.substring(start + 1, endIdx), nextIdx: start - 1 };
+  }
+  if (!IDENT_CHAR_PATTERN.test(ch)) return null;
+  let s = endIdx;
+  while (s - 1 >= 0 && IDENT_CHAR_PATTERN.test(line.charAt(s - 1))) s--;
+  return { text: line.substring(s, endIdx + 1), nextIdx: s - 1 };
+};
+
+// 无选区点击时，从点击位置向两侧取词并向左合并 schema. 限定符
+const readQualifiedNameAt = (
+  model: monaco.editor.ITextModel,
+  position: monaco.Position
+): string | null => {
+  const line = model.getLineContent(position.lineNumber);
+  // Monaco 点击列（1-based）右侧字符的 0-based 索引为 column-1，左侧为 column-2
+  const rightIdx = position.column - 1;
+  const leftIdx = position.column - 2;
+  let first: { text: string; nextIdx: number } | null = null;
+  if (rightIdx < line.length) {
+    first = readSegmentLeft(line, rightIdx);
+  }
+  if (!first && leftIdx >= 0) {
+    first = readSegmentLeft(line, leftIdx);
+  }
+  if (!first) return null;
+  const segments: string[] = [first.text];
+  let idx = first.nextIdx;
+  // 最多再向左合并两层（catalog.schema.name）
+  for (let depth = 0; depth < 2 && idx >= 0; depth++) {
+    while (idx >= 0 && /\s/.test(line.charAt(idx))) idx--;
+    if (idx < 0 || line.charAt(idx) !== '.') break;
+    idx--;
+    while (idx >= 0 && /\s/.test(line.charAt(idx))) idx--;
+    if (idx < 0) break;
+    const seg = readSegmentLeft(line, idx);
+    if (!seg) break;
+    segments.unshift(seg.text);
+    idx = seg.nextIdx;
+  }
+  return segments.join('.');
+};
+
+// 规范化选中文本：只保留开头的限定标识符（截断空白/逗号/分号/括号），再拆 schema 段
+const normalizeSelectedName = (raw: string): { name: string; schema?: string } | null => {
+  const matched = raw.trim().match(/^["`\[\]A-Za-z0-9_$#.]+/);
+  if (!matched) return null;
+  const parts = matched[0]
+    .split('.')
+    .map(stripIdentifierQuotes)
+    .filter((p) => p !== '');
+  if (parts.length === 0) return null;
+  return {
+    name: parts[parts.length - 1],
+    schema: parts.length >= 2 ? parts[parts.length - 2] : undefined,
+  };
+};
+
+// 解析 DDL 目标：有选区用选区文本，否则取（点击）位置的限定名；并按表/视图名单判型（表优先，大小写不敏感）
+const resolveDdlTarget = (
+  editor: monaco.editor.IStandaloneCodeEditor,
+  tables: string[],
+  views: string[],
+  clickPosition?: monaco.Position
+): DdlTarget | null => {
+  const model = editor.getModel();
+  if (!model) return null;
+  let parsed: { name: string; schema?: string } | null = null;
+  if (clickPosition) {
+    // Ctrl/Cmd+单击：直接以点击位置取词，忽略旧选区与旧光标
+    const qualified = readQualifiedNameAt(model, clickPosition);
+    if (qualified) parsed = normalizeSelectedName(qualified);
+  } else {
+    const selection = editor.getSelection();
+    if (selection && !selection.isEmpty()) {
+      parsed = normalizeSelectedName(model.getValueInRange(selection));
+    } else {
+      const position = editor.getPosition();
+      if (!position) return null;
+      const qualified = readQualifiedNameAt(model, position);
+      if (qualified) parsed = normalizeSelectedName(qualified);
+    }
+  }
+  if (!parsed || !parsed.name) return null;
+  const lower = parsed.name.toLowerCase();
+  if (tables.some((t) => t && t.toLowerCase() === lower)) {
+    return { objectName: parsed.name, objectType: 'table', schema: parsed.schema };
+  }
+  if (views.some((v) => v && v.toLowerCase() === lower)) {
+    return { objectName: parsed.name, objectType: 'view', schema: parsed.schema };
+  }
+  return null;
+};
+// @AI-End d2Xp8 20261016 Claude Code
+
 const AI_SUGGESTION_TIMEOUT = 800; // ms; guard AI request latency from blocking基本补全
 
 const withTimeout = <T,>(promise: Promise<T>, timeout: number, fallback: T): Promise<T> => {
@@ -59,6 +188,10 @@ interface SqlEditorProps {
 // @AI-End M4qP9 20260921 Claude Code
   placeholder?: string;
   onSelectionChange?: (selectedText: string) => void;
+  // @AI-Begin q7Wn3 20261016 Claude Code
+  /** 查看表/视图 DDL：由编辑器在右键菜单或 Ctrl+单击时回调，payload 已完成名称解析与表/视图判型 */
+  onViewDdl?: (payload: { objectName: string; objectType: 'table' | 'view'; schema?: string }) => void;
+  // @AI-End q7Wn3 20261016 Claude Code
 }
 
 const SqlEditor: React.FC<SqlEditorProps> = ({
@@ -72,6 +205,9 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
 // @AI-End T8wN5 20260921 Claude Code
   placeholder = '请输入SQL语句...',
   onSelectionChange,
+  // @AI-Begin W2eR5 20261016 Claude Code
+  onViewDdl,
+  // @AI-End W2eR5 20261016 Claude Code
 }) => {
   const { aiEnabled, features } = useAIConfig();
   const aiAutocompleteEnabled = aiEnabled && features.autocomplete;
@@ -230,6 +366,16 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
   const connectionIdRef = useRef<number | undefined>(connectionId);
   const initialValueRef = useRef(value || '');
 
+  // @AI-Begin Y6tU9 20261016 Claude Code
+  // 查看 DDL 回调与当前连接存 ref：onMount 只注册一次，注册体内始终读取最新值
+  const onViewDdlRef = useRef<SqlEditorProps['onViewDdl']>(onViewDdl);
+  const connectionRef = useRef<ConnectionConfig | undefined>(connection);
+  useEffect(() => {
+    onViewDdlRef.current = onViewDdl;
+    connectionRef.current = connection;
+  });
+  // @AI-End Y6tU9 20261016 Claude Code
+
   useEffect(() => {
     connectionIdRef.current = connectionId;
   }, [connectionId]);
@@ -269,8 +415,15 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
 
   // 加载补全数据
   useEffect(() => {
+    // @AI-Begin W8vO2 20261016 Claude Code
+    // 多查询页签下连接切换更频繁：补全响应乱序到达时丢弃过期数据，避免在新连接上补出旧连接的表名
+    let cancelled = false;
+    // @AI-End W8vO2 20261016 Claude Code
     if (connectionId) {
       getAllCompletions(connectionId, connection).then((data) => {
+        // @AI-Begin X9wP3 20261016 Claude Code
+        if (cancelled) return;
+        // @AI-End X9wP3 20261016 Claude Code
         completionsRef.current = data;
         setCompletions(data);
       });
@@ -286,6 +439,11 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
       completionsRef.current = data;
       setCompletions(data);
     }
+    // @AI-Begin Y0xQ4 20261016 Claude Code
+    return () => {
+      cancelled = true;
+    };
+    // @AI-End Y0xQ4 20261016 Claude Code
   }, [connectionId, connection]);
 
   // 配置 Monaco Editor
@@ -504,6 +662,80 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
       triggerCharacters: ['.', ' '],
     });
 
+    // @AI-Begin v4Kd8 20261016 Claude Code
+    // 「查看DDL」公共逻辑：名单为空时兜底拉取一次（getAllCompletions 带缓存），再解析并判型
+    const triggerViewDdl = async (
+      ed: monaco.editor.IStandaloneCodeEditor,
+      clickPosition?: monaco.Position
+    ) => {
+      const connId = connectionIdRef.current;
+      if (!connId) {
+        message.warning('请先选择连接');
+        return;
+      }
+      let list = completionsRef.current;
+      if (!list.tables.length && !list.views.length) {
+        const loaded = await getAllCompletions(connId, connectionRef.current);
+        completionsRef.current = loaded;
+        list = loaded;
+      }
+      const target = resolveDdlTarget(ed, list.tables, list.views, clickPosition);
+      if (!target) {
+        message.warning('未在当前连接的表/视图列表中找到该对象（列表可能仍在加载，请稍后重试）');
+        return;
+      }
+      onViewDdlRef.current?.(target);
+    };
+
+    // 右键菜单「查看DDL」：取选中文本或光标所在词
+    const viewDdlAction = editor.addAction({
+      id: 'view-object-ddl',
+      label: '查看DDL',
+      contextMenuGroupId: 'navigation',
+      run: (ed) => {
+        void triggerViewDdl(ed as monaco.editor.IStandaloneCodeEditor);
+      },
+    });
+    // @AI-End v4Kd8 20261016 Claude Code
+
+    // @AI-Begin n6Ws2 20261016 Claude Code
+    // Ctrl/Cmd + 左键单击表名/视图名查看 DDL：
+    // 先用已缓存名单同步判定；页面刚加载/刚切换连接名单为空时，异步兜底拉取后再判一次。
+    // 未命中全程静默，不干扰普通词的 Monaco 默认行为。
+    const viewDdlMouseDown = editor.onMouseDown((e) => {
+      if (!(e.event.ctrlKey || e.event.metaKey)) return;
+      const clickPosition = e.target.position;
+      // 点击位置无法解析到文本坐标（行号、滚动条等）时直接放行
+      if (!clickPosition) {
+        return;
+      }
+      const resolveAndFire = (tables: string[], views: string[]): boolean => {
+        const target = resolveDdlTarget(editor, tables, views, clickPosition);
+        if (!target) return false;
+        // onMouseDown 触发时 Monaco 已按修饰键处理光标，恢复为点击位置的单光标
+        editor.setPosition(clickPosition);
+        onViewDdlRef.current?.(target);
+        return true;
+      };
+      if (resolveAndFire(completionsRef.current.tables, completionsRef.current.views)) {
+        e.event.preventDefault?.();
+        return;
+      }
+      const connId = connectionIdRef.current;
+      if (!connId) {
+        return;
+      }
+      // 名单非空仍未命中说明该词不是表/视图；仅在名单为空（加载未完成）时兜底请求
+      if (completionsRef.current.tables.length > 0 || completionsRef.current.views.length > 0) {
+        return;
+      }
+      void getAllCompletions(connId, connectionRef.current).then((loaded) => {
+        completionsRef.current = loaded;
+        resolveAndFire(loaded.tables, loaded.views);
+      });
+    });
+    // @AI-End n6Ws2 20261016 Claude Code
+
     // 监听选择变化
     if (onSelectionChange) {
       const selectionDisposable = editor.onDidChangeCursorSelection(() => {
@@ -521,6 +753,11 @@ const SqlEditor: React.FC<SqlEditorProps> = ({
       (editor as any).__disposables = (editor as any).__disposables || [];
       (editor as any).__disposables.push(disposable);
     }
+
+    // @AI-Begin u2Xc6 20261016 Claude Code
+    // 注册「查看DDL」右键菜单与 Ctrl/Cmd+单击监听，随编辑器卸载统一清理
+    (editor as any).__disposables.push(viewDdlAction, viewDdlMouseDown);
+    // @AI-End u2Xc6 20261016 Claude Code
 
     // 配置编辑器选项
     editor.updateOptions({

@@ -33,6 +33,11 @@ public interface AIModelConfigService {
 
     boolean isChatEnabled();
 
+    // @AI-Begin Af9aG 20261015 Claude Code
+    /** Agent 对话（可操作数据库）开关 */
+    boolean isAgentEnabled();
+    // @AI-End Af9aG 20261015 Claude Code
+
     boolean isSqlAuditEnabled();
 
     boolean isErrorFixEnabled();

@@ -128,5 +128,35 @@ class SqlGuardServiceImplTest {
         assertTrue(r.isNeedConfirm());
         assertTrue(r.getHitRules().isEmpty());
     }
+
+    // @AI-Begin Sg3Hd 20261015 Claude Code
+    @Test
+    void dropHiddenByLineCommentIsStillFlagged() {
+        GuardResult r = service.inspect("-- harmless comment\nDROP TABLE t", conn("NONE"));
+        assertTrue(r.getHitRules().contains("DROP"));
+    }
+
+    @Test
+    void multipleStatementsAreBlocked() {
+        GuardResult r = service.inspect(
+                "SELECT * FROM t; DELETE FROM t", conn("NONE"));
+        assertTrue(r.isBlocked());
+        assertTrue(r.getHitRules().contains("MULTI_STATEMENT"));
+    }
+
+    @Test
+    void trailingSemicolonSingleStatementIsNotMultiStatement() {
+        GuardResult r = service.inspect("DROP TABLE t;", conn("NONE"));
+        assertFalse(r.isBlocked());
+        assertTrue(r.getHitRules().contains("DROP"));
+    }
+
+    @Test
+    void semicolonInsideStringLiteralIsNotStatementSeparator() {
+        GuardResult r = service.inspect(
+                "UPDATE t SET name = 'a;b' WHERE id = 1", conn("NONE"));
+        assertFalse(r.isBlocked());
+    }
+    // @AI-End Sg3Hd 20261015 Claude Code
 }
 // @AI-End Sg9Tt 20260625 Claude

@@ -54,7 +54,11 @@ class ConnectionManagerDirtyConnectionTest {
         ConnectionDTO dto = mock(ConnectionDTO.class);
         Connection result = cm.getConnection(7L, dto, DatabaseType.POSTGRESQL);
 
-        assertSame(conn, result, "应复用缓存连接而非新建");
+        // @AI-Begin q5Np8 20260929 Claude Code
+        // 现在返回的是在途跟踪代理而非物理连接本身；经代理调用验证其确实背在同一条物理连接上
+        result.getAutoCommit();
+        verify(conn, times(1)).getAutoCommit();
+        // @AI-End q5Np8 20260929 Claude Code
         // 复用前必须 rollback 清理 aborted 事务
         verify(conn, times(1)).rollback();
 
@@ -76,7 +80,11 @@ class ConnectionManagerDirtyConnectionTest {
         ConnectionDTO dto = mock(ConnectionDTO.class);
         Connection result = cm.getConnection(8L, dto, DatabaseType.POSTGRESQL);
 
-        assertSame(conn, result);
+        // @AI-Begin r3Xk9 20260929 Claude Code
+        // 返回跟踪代理；经代理调用验证其背在同一条物理连接上，且不新建
+        result.getAutoCommit();
+        verify(conn, times(1)).getAutoCommit();
+        // @AI-End r3Xk9 20260929 Claude Code
         // 不应 rollback，避免清掉用户未提交的事务
         verify(conn, never()).rollback();
     }

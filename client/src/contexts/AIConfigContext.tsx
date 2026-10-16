@@ -6,6 +6,9 @@ interface AIFeatureFlags {
   sqlOptimization: boolean;
   queryAnalysis: boolean;
   chat: boolean;
+  // @AI-Begin Af1FE 20261015 Claude Code
+  agent: boolean;
+  // @AI-End Af1FE 20261015 Claude Code
   sqlAudit: boolean;
   errorFix: boolean;
   autocomplete: boolean;
@@ -17,6 +20,9 @@ const DEFAULT_FEATURE_FLAGS: AIFeatureFlags = {
   sqlOptimization: false,
   queryAnalysis: false,
   chat: false,
+  // @AI-Begin Af2FE 20261015 Claude Code
+  agent: false,
+  // @AI-End Af2FE 20261015 Claude Code
   sqlAudit: false,
   errorFix: false,
   autocomplete: false,
@@ -28,6 +34,9 @@ const sanitizeFeatures = (source?: Partial<AIFeatureFlags>): AIFeatureFlags => (
   sqlOptimization: !!source?.sqlOptimization,
   queryAnalysis: !!source?.queryAnalysis,
   chat: !!source?.chat,
+  // @AI-Begin Af3FE 20261015 Claude Code
+  agent: !!source?.agent,
+  // @AI-End Af3FE 20261015 Claude Code
   sqlAudit: !!source?.sqlAudit,
   errorFix: !!source?.errorFix,
   autocomplete: !!source?.autocomplete,

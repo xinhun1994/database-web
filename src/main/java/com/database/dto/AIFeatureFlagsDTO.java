@@ -22,6 +22,11 @@ public class AIFeatureFlagsDTO {
     @NotNull
     private Boolean chat;
 
+    // @AI-Begin Af1aG 20261015 Claude Code
+    /** Agent 对话（可操作数据库）开关，空值按 yml 默认处理 */
+    private Boolean agent;
+    // @AI-End Af1aG 20261015 Claude Code
+
     @NotNull
     private Boolean sqlAudit;
 

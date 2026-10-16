@@ -22,6 +22,10 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+// @AI-Begin r5Kq8 20260929 Claude Code
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+// @AI-End r5Kq8 20260929 Claude Code
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -52,6 +56,10 @@ public class ConnectionServiceImpl implements ConnectionService {
         ConnectionConfig config = new ConnectionConfig();
         convertDtoToEntity(dto, config);
         ConnectionConfig saved = repository.save(config);
+        // @AI-Begin p8Wk4 20260929 Claude Code
+        // 同一行被重新保存时清除 JDBC 删除墓碑，否则该 id 永远无法再借出连接
+        connectionManager.clearConnectionTombstone(saved.getId());
+        // @AI-End p8Wk4 20260929 Claude Code
         // @AI-Begin Ba8Sv 20260625 Claude
         // 创建者自动获得该连接的 WRITE 资源授权，避免新建后无法访问
         grantCreatorAccess(saved.getId());
@@ -65,17 +73,57 @@ public class ConnectionServiceImpl implements ConnectionService {
         validateConnectionDTO(dto);
         ConnectionConfig config = repository.findById(id)
                 .orElseThrow(() -> new RuntimeException("连接配置不存在"));
+        // @AI-Begin n3Xp8 20260929 Claude Code
+        // 覆盖写前先留存旧配置：旧端点的 Redis 池/集群需要据此驱逐
+        ConnectionDTO oldDto = convertEntityToDto(config);
+        boolean oldWasRedis = DatabaseType.REDIS.getCode().equals(config.getDatabaseType());
+        // @AI-End n3Xp8 20260929 Claude Code
         convertDtoToEntity(dto, config);
+        // @AI-Begin k9Wm4 20260929 Claude Code
+        // 仅当端点真正变化（改主机/端口/密码，或由 Redis 改为其他类型）才驱逐旧资源；
+        // 改名等非端点编辑不再关闭共享池，避免无谓中断在途请求
+        if (oldWasRedis) {
+            boolean stillRedis = DatabaseType.REDIS.getCode().equals(dto.getDatabaseType());
+            boolean endpointChanged = !stillRedis
+                    || !connectionManager.redisEndpointKey(oldDto)
+                            .equals(connectionManager.redisEndpointKey(dto));
+            if (endpointChanged) {
+                connectionManager.evictRedis(oldDto);
+            }
+        }
+        // @AI-End k9Wm4 20260929 Claude Code
         kafkaConnectionManager.evict(id);
         return repository.save(config);
     }
-    
+
     @Override
     @Transactional
     public void delete(Long id) {
+        // @AI-Begin f2Qr7 20260929 Claude Code
+        // 删除前读取配置，若是 Redis 先驱逐其连接池/集群连接
+        ConnectionConfig config = repository.findById(id)
+                .orElseThrow(() -> new RuntimeException("连接配置不存在"));
+        if (DatabaseType.REDIS.getCode().equals(config.getDatabaseType())) {
+            connectionManager.evictRedis(convertEntityToDto(config));
+        }
+        // @AI-End f2Qr7 20260929 Claude Code
         repository.deleteById(id);
         connectionManager.closeConnection(id);
         kafkaConnectionManager.evict(id);
+        // @AI-Begin w7Kx3 20260929 Claude Code
+        // closeConnection 在事务提交前已登记删除墓碑；若事务最终回滚，配置行恢复，
+        // 必须撤销墓碑，否则存活配置会被永久封死（物理连接已关，下次取连接惰性重建）
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    if (status == TransactionSynchronization.STATUS_ROLLED_BACK) {
+                        connectionManager.clearConnectionTombstone(id);
+                    }
+                }
+            });
+        }
+        // @AI-End w7Kx3 20260929 Claude Code
     }
     
     @Override
@@ -151,6 +199,14 @@ public class ConnectionServiceImpl implements ConnectionService {
         }
     }
 
+    // @AI-Begin k3Xp8 20260929 Claude Code
+    /** 从动态参数判断是否为集群模式；参数缺失按单机处理。 */
+    private static boolean isClusterModeParam(ConnectionDTO dto) {
+        Map<String, String> params = dto.getDynamicParams();
+        return params != null && "true".equalsIgnoreCase(params.get("redisClusterMode"));
+    }
+    // @AI-End k3Xp8 20260929 Claude Code
+
     private void validateConnectionDTO(ConnectionDTO dto) {
         // @AI-Begin Cv2Ev 20260625 Claude
         // 校验环境与写保护取值合法（非法值会抛出 IllegalArgumentException）
@@ -162,6 +218,13 @@ public class ConnectionServiceImpl implements ConnectionService {
             if (dto.getHost() == null || dto.getHost().trim().isEmpty()) {
                 throw new RuntimeException("主机地址不能为空");
             }
+            // @AI-Begin n2Kw6 20260929 Claude Code
+            // 集群模式在保存入口严格校验节点串，避免畸形节点配置落库后无法删除、无法编辑
+            if (dbType == DatabaseType.REDIS && isClusterModeParam(dto)) {
+                ConnectionManager.validateClusterNodesText(
+                        dto.getDynamicParams().get("redisClusterNodes"));
+            }
+            // @AI-End n2Kw6 20260929 Claude Code
             // @AI-Begin w3N9k 20260512 @@Qoder
             if (dbType == DatabaseType.KAFKA) {
                 KafkaClientPropertiesFactory.validateKafkaDynamicParams(dto.getDynamicParams());
@@ -213,6 +276,11 @@ public class ConnectionServiceImpl implements ConnectionService {
         config.setConnectType(dto.getConnectType() != null ? dto.getConnectType() : "SID");
         // @AI-End H2jLk 20260708 Claude
 
+        // @AI-Begin Tp5Mw 20261009 Claude Code
+        // 登录身份：仅 Oracle 生效，默认 DEFAULT（普通登录）
+        config.setOracleLoginRole(dto.getOracleLoginRole() != null ? dto.getOracleLoginRole() : "DEFAULT");
+        // @AI-End Tp5Mw 20261009 Claude Code
+
         // 转换动态参数：Map -> JSON字符串
         if (dto.getDynamicParams() != null && !dto.getDynamicParams().isEmpty()) {
             try {
@@ -259,6 +327,11 @@ public class ConnectionServiceImpl implements ConnectionService {
         // 连接方式：兜底默认 SID
         dto.setConnectType(config.getConnectType() != null ? config.getConnectType() : "SID");
         // @AI-End W6tRf 20260708 Claude
+
+        // @AI-Begin Uq2Nx 20261009 Claude Code
+        // 登录身份：兜底默认 DEFAULT
+        dto.setOracleLoginRole(config.getOracleLoginRole() != null ? config.getOracleLoginRole() : "DEFAULT");
+        // @AI-End Uq2Nx 20261009 Claude Code
 
         // 转换动态参数：JSON字符串 -> Map
         if (config.getDynamicParams() != null && !config.getDynamicParams().trim().isEmpty()) {

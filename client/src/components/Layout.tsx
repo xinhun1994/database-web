@@ -106,11 +106,9 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
     // 执行记录已嵌入SQL查询页签，移除独立导航
     // @AI-End tJ5kL 20260626 Claude
     // @AI-Begin Lm1Ev 20260625 Claude
-    {
-      key: '/dashboard',
-      icon: <BarChartOutlined />,
-      label: <Link to="/dashboard">数据看板</Link>,
-    },
+    // @AI-Begin Db1dE 20261016 Claude Code
+    // 数据看板功能已下线，菜单入口移除
+    // @AI-End Db1dE 20261016 Claude Code
     ...(hasRole('ADMIN') || hasRole('EXECUTE') ? [{
       key: '/performance',
       icon: <ThunderboltOutlined />,
@@ -118,11 +116,6 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
     }] : []),
     // @AI-End Lm1Ev 20260625 Claude
     // @AI-Begin Lm4Ev 20260625 Claude
-    ...(aiEnabled && (hasRole('ADMIN') || hasRole('EXECUTE')) ? [{
-      key: '/copilot',
-      icon: <RobotOutlined />,
-      label: <Link to="/copilot">AI Copilot</Link>,
-    }] : []),
     ...(hasRole('ADMIN') ? [{
       key: '/ai-usage',
       icon: <BarChartOutlined />,

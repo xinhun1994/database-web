@@ -382,11 +382,10 @@ public class RedisServiceImpl implements RedisService {
                 if (request.getDatabase() != null && request.getDatabase() != 0) {
                     throw new RuntimeException("Redis集群模式只支持清空整个集群（database 0）");
                 }
-                // JedisCluster 无 flushAll，需逐 master 节点执行；replica 靠复制同步，无需操作
-                forEachClusterMaster(connectionManager.getJedisCluster(connectionDTO), node -> {
-                    node.flushAll();
-                    return null;
-                });
+                // @AI-Begin x7Nk3 20260929 Claude Code
+                // 破坏性操作改走严格版：逐 master best-effort 尝试并聚合失败节点，避免部分失败被当成功
+                flushAllClusterMastersStrict(connectionManager.getJedisCluster(connectionDTO));
+                // @AI-End x7Nk3 20260929 Claude Code
                 return;
             }
             // @AI-End C1pQ6 20260921 Claude Code
@@ -678,40 +677,152 @@ public class RedisServiceImpl implements RedisService {
         }
     }
 
-    // @AI-Begin F9vW2 20260921 Claude Code
+    // @AI-Begin m5Tp8 20260929 Claude Code
     /**
-     * 遍历集群所有 master 节点执行操作并收集结果。
-     * getClusterNodes() 同时包含 master 与 replica，replica 与 master 数据重复，统计/扫描前必须过滤；
-     * 单节点失败只记录日志并跳过，避免拓扑变更导致整体失败。
+     * 集群节点主从角色。UNKNOWN 表示 INFO 不可达/异常/无 role 行，无法确认角色，
+     * 必须与“确认为 replica”区分开：破坏性清库不能把无法验证的节点静默跳过。
+     */
+    private enum ClusterNodeRole {
+        MASTER, REPLICA, UNKNOWN
+    }
+
+    // @AI-End m5Tp8 20260929 Claude Code
+
+    // @AI-Begin v8Kq2 20260929 Claude Code
+    /**
+     * 对集群所有 master 执行 flushAll 的严格版本。
+     * 清库是破坏性操作：先快照节点，拓扑为空或没有可确认 master 时直接失败闭合；replica 跳过，
+     * 角色无法确认的节点失败闭合上报，master 的 flushAll 出错也聚合；全部清空后再对刷新拓扑中的
+     * 当前 master 做后置空校验。任一节点未清空或无法验证即抛出，绝不静默报成功。
+     */
+    private void flushAllClusterMastersStrict(JedisCluster cluster) {
+        Map<String, JedisPool> nodes = cluster.getClusterNodes();
+        List<String> failures = new ArrayList<>();
+        int flushedMasters = 0;
+        for (Map.Entry<String, JedisPool> entry : nodes.entrySet()) {
+            try (Jedis node = entry.getValue().getResource()) {
+                ClusterNodeRole role = clusterNodeRole(node);
+                if (role == ClusterNodeRole.REPLICA) {
+                    continue;
+                }
+                if (role == ClusterNodeRole.UNKNOWN) {
+                    failures.add(sanitizeForLog(entry.getKey()) + "(不可达或无法确认主从角色，未执行清库)");
+                    continue;
+                }
+                node.flushAll();
+                flushedMasters++;
+            } catch (Exception e) {
+                failures.add(sanitizeForLog(entry.getKey()) + "(" + sanitizeForLog(e.getMessage()) + ")");
+            }
+        }
+        if (nodes.isEmpty()) {
+            failures.add("集群拓扑为空（所有种子节点不可达或节点配置无法解析），未对任何节点执行清库");
+        } else if (flushedMasters == 0 && failures.isEmpty()) {
+            failures.add("集群中没有可确认的 master 节点，未对任何节点执行清库");
+        } else if (failures.isEmpty()) {
+            verifyMastersEmptyAfterFlush(cluster, failures);
+        }
+        if (!failures.isEmpty()) {
+            throw new RuntimeException("清库部分失败，以下节点未清空或无法验证："
+                    + String.join("、", failures) + "，请在节点恢复后重试");
+        }
+    }
+
+    /**
+     * 清库后重新获取拓扑并验证每个当前 master 均已为空。
+     * 闭合“先判 replica、随后故障切换被提升为 master”的判定/操作竞态：带旧数据晋升的新主
+     * dbsize 大于 0 会被识别，把假成功变为明确失败，提示节点稳定后重试。
+     */
+    private void verifyMastersEmptyAfterFlush(JedisCluster cluster, List<String> failures) {
+        for (Map.Entry<String, JedisPool> entry : cluster.getClusterNodes().entrySet()) {
+            try (Jedis node = entry.getValue().getResource()) {
+                ClusterNodeRole role = clusterNodeRole(node);
+                if (role == ClusterNodeRole.REPLICA) {
+                    continue;
+                }
+                if (role == ClusterNodeRole.UNKNOWN) {
+                    failures.add(sanitizeForLog(entry.getKey()) + "(清库后无法确认角色，结果不可验证)");
+                    continue;
+                }
+                long remaining = node.dbSize();
+                if (remaining > 0) {
+                    failures.add(sanitizeForLog(entry.getKey()) + "(清库后仍有 " + remaining
+                            + " 个 key，可能清库期间发生主从切换)");
+                }
+            } catch (Exception e) {
+                failures.add(sanitizeForLog(entry.getKey()) + "(清库后验证失败:"
+                        + sanitizeForLog(e.getMessage()) + ")");
+            }
+        }
+    }
+
+    /** 净化进入聚合错误与日志的外部文本：回车换行替换为空格，防止 CR/LF 注入伪造日志行。 */
+    private static String sanitizeForLog(String s) {
+        return s == null ? "" : s.replace('\r', ' ').replace('\n', ' ');
+    }
+    // @AI-End v8Kq2 20260929 Claude Code
+
+    // @AI-Begin c5Rw9 20260929 Claude Code
+    /**
+     * 判定节点主从角色。INFO 抛异常、返回 null 或找不到 role: 行时返回 UNKNOWN，
+     * 不再与 replica 混为一谈，供严格清库失败闭合使用。
+     */
+    private ClusterNodeRole clusterNodeRole(Jedis node) {
+        String info;
+        try {
+            info = node.info("replication");
+        } catch (RuntimeException e) {
+            return ClusterNodeRole.UNKNOWN;
+        }
+        if (info == null) {
+            return ClusterNodeRole.UNKNOWN;
+        }
+        for (String line : info.split("\\r?\\n")) {
+            if (line.startsWith("role:")) {
+                return "role:master".equals(line.trim())
+                        ? ClusterNodeRole.MASTER : ClusterNodeRole.REPLICA;
+            }
+        }
+        return ClusterNodeRole.UNKNOWN;
+    }
+    // @AI-End c5Rw9 20260929 Claude Code
+
+    // @AI-Begin h3Qw8 20260929 Claude Code
+    /**
+     * 遍历集群所有 master 节点执行操作并收集结果，失败闭合。
+     * getClusterNodes() 同时包含 master 与 replica，replica 数据与 master 重复，统计/扫描前必须过滤；
+     * 任一节点不可达、主从角色无法确认或操作抛错都收集到 failures 末尾聚合抛出，
+     * 绝不 warn 后静默跳过，避免 key 数统计偏少或 key 列表残缺被当成完整结果。
      */
     private <T> List<T> forEachClusterMaster(JedisCluster cluster, Function<Jedis, T> action) {
         List<T> results = new ArrayList<>();
+        List<String> failures = new ArrayList<>();
         for (Map.Entry<String, JedisPool> entry : cluster.getClusterNodes().entrySet()) {
             try (Jedis node = entry.getValue().getResource()) {
-                if (!isClusterMasterNode(node)) {
+                ClusterNodeRole role = clusterNodeRole(node);
+                if (role == ClusterNodeRole.REPLICA) {
+                    continue;
+                }
+                if (role == ClusterNodeRole.UNKNOWN) {
+                    failures.add(sanitizeForLog(entry.getKey()) + "(无法确认主从角色，结果不完整)");
                     continue;
                 }
                 results.add(action.apply(node));
             } catch (Exception e) {
-                log.warn("访问集群节点 {} 失败，跳过该节点: {}", entry.getKey(), e.getMessage());
+                failures.add(sanitizeForLog(entry.getKey()) + "(" + sanitizeForLog(e.getMessage()) + ")");
             }
+        }
+        if (cluster.getClusterNodes().isEmpty()) {
+            failures.add("集群拓扑为空（所有种子节点不可达或节点配置无法解析），未访问任何节点");
+        }
+        if (!failures.isEmpty()) {
+            throw new RuntimeException("部分集群节点访问失败，结果不完整：" + String.join("、", failures));
         }
         return results;
     }
+    // @AI-End h3Qw8 20260929 Claude Code
 
-    /**
-     * 通过 info("replication") 判断节点是否为 master
-     */
-    private boolean isClusterMasterNode(Jedis node) {
-        String info = node.info("replication");
-        for (String line : info.split("\\r?\\n")) {
-            if (line.startsWith("role:")) {
-                return "role:master".equals(line.trim());
-            }
-        }
-        return false;
-    }
-
+    // @AI-Begin F9vW2 20260921 Claude Code
     /**
      * 在单个集群节点上执行完整 SCAN（节点级 SCAN 无 hash-tag 限制）
      */

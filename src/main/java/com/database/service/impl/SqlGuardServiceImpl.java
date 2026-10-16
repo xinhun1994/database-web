@@ -46,7 +46,16 @@ public class SqlGuardServiceImpl implements SqlGuardService {
 
     @Override
     public GuardResult inspect(String sql, ConnectionConfig conn) {
-        String normalized = normalize(sql);
+        // @AI-Begin Sg1Hd 20261015 Claude Code
+        // 先剥除注释，防止 “-- 注释\nDROP” 或块注释前缀绕过规则；PL/SQL 块不做多语句判定
+        String stripped = stripComments(sql == null ? "" : sql);
+        String normalized = normalize(stripped);
+        boolean plSqlBlock = normalized.startsWith("BEGIN") || normalized.startsWith("DECLARE");
+        if (!plSqlBlock && hasMultipleStatements(stripped)) {
+            // 多条语句无法逐条预估，一律拦截（执行入口应先拆分再逐条预检）
+            return new GuardResult(true, false, List.of("MULTI_STATEMENT"), null);
+        }
+        // @AI-End Sg1Hd 20261015 Claude Code
         List<String> hits = new ArrayList<>();
 
         // @AI-Begin T7sQ2 20260715 Claude
@@ -94,6 +103,73 @@ public class SqlGuardServiceImpl implements SqlGuardService {
         }
         return s.replaceAll("\\s+", " ").toUpperCase();
     }
+
+    // @AI-Begin Sg2Hd 20261015 Claude Code
+    /** 注释感知地剥除 -- 行注释与块注释，保留字符串字面量内容 */
+    private String stripComments(String sql) {
+        StringBuilder out = new StringBuilder(sql.length());
+        int n = sql.length();
+        Character quote = null;
+        for (int i = 0; i < n; i++) {
+            char c = sql.charAt(i);
+            char next = i + 1 < n ? sql.charAt(i + 1) : '\0';
+            if (quote != null) {
+                out.append(c);
+                if (c == quote && next == quote) {
+                    out.append(next);
+                    i++;
+                } else if (c == quote) {
+                    quote = null;
+                }
+                continue;
+            }
+            if (c == '\'' || c == '"') {
+                quote = c;
+                out.append(c);
+            } else if (c == '-' && next == '-') {
+                while (i < n && sql.charAt(i) != '\n') {
+                    i++;
+                }
+                out.append(' ');
+            } else if (c == '/' && next == '*') {
+                i += 2;
+                while (i < n && !(sql.charAt(i) == '*' && i + 1 < n && sql.charAt(i + 1) == '/')) {
+                    i++;
+                }
+                i++;
+                out.append(' ');
+            } else {
+                out.append(c);
+            }
+        }
+        return out.toString();
+    }
+
+    /** 注释剥除后，引号外是否存在两条及以上非空语句（尾部分号允许） */
+    private boolean hasMultipleStatements(String stripped) {
+        int n = stripped.length();
+        Character quote = null;
+        for (int i = 0; i < n; i++) {
+            char c = stripped.charAt(i);
+            if (quote != null) {
+                if (c == quote) {
+                    quote = null;
+                }
+                continue;
+            }
+            if (c == '\'' || c == '"') {
+                quote = c;
+            } else if (c == ';') {
+                for (int j = i + 1; j < n; j++) {
+                    if (!Character.isWhitespace(stripped.charAt(j))) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+    // @AI-End Sg2Hd 20261015 Claude Code
 
     /**
      * 将 UPDATE/DELETE 改写为 SELECT COUNT(*) 预估影响行数，失败时返回 null（降级为不可估算）。

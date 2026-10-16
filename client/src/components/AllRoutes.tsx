@@ -16,12 +16,10 @@ import BatchExecution from './BatchExecution';
 import Settings from './Settings';
 import StatisticsQuery from './StatisticsQuery';
 // @AI-Begin Ar1Ev 20260625 Claude
-import DashboardManager from './DashboardManager';
 import PerformanceAnalysis from './PerformanceAnalysis';
 import MaskingRuleManager from './MaskingRuleManager';
 import SqlSnippetManager from './SqlSnippetManager';
 import UserGrantManager from './UserGrantManager';
-import CopilotPanel from './CopilotPanel';
 import AIUsagePanel from './AIUsagePanel';
 // @AI-End Ar1Ev 20260625 Claude
 // @AI-Begin AC002 20260626 Claude
@@ -109,14 +107,9 @@ const AllRoutes: React.FC = () => {
       </RouteCacheContainer>
       
       {/* @AI-Begin Ar2Ev 20260625 Claude */}
-      <RouteCacheContainer cacheKey="/dashboard" isActive={currentPath === '/dashboard'}>
-        <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE', 'QUERY']} active={currentPath === '/dashboard'}>
-          <Layout>
-            <DashboardManager />
-          </Layout>
-        </ProtectedRoute>
-      </RouteCacheContainer>
-      {/* @AI-End Ar2Ev 20260625 Claude */}
+      {/* @AI-Begin Db2dE 20261016 Claude Code */}
+      {/* 数据看板功能已下线：/dashboard 路由与 DashboardManager 移除 */}
+      {/* @AI-End Db2dE 20261016 Claude Code */}
 
       {/* @AI-Begin Ar3Ev 20260625 Claude */}
       {(hasRole('ADMIN') || hasRole('EXECUTE')) && (
@@ -187,15 +180,7 @@ const AllRoutes: React.FC = () => {
       {/* @AI-End Ar4Ev 20260625 Claude */}
 
       {/* @AI-Begin Ar5Ev 20260625 Claude */}
-      {(hasRole('ADMIN') || hasRole('EXECUTE')) && (
-        <RouteCacheContainer cacheKey="/copilot" isActive={currentPath === '/copilot'}>
-          <ProtectedRoute requiredRoles={['ADMIN', 'EXECUTE']} active={currentPath === '/copilot'}>
-            <Layout>
-              <CopilotPanel />
-            </Layout>
-          </ProtectedRoute>
-        </RouteCacheContainer>
-      )}
+      {/* AI Copilot 独立页已下线：优化/审计/纠错统一由悬浮 AI 助手提供 */}
 
       {hasRole('ADMIN') && (
         <RouteCacheContainer cacheKey="/ai-usage" isActive={currentPath === '/ai-usage'}>

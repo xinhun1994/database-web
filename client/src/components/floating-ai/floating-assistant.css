@@ -1,0 +1,143 @@
+/* @AI-Begin Cs1lZ 20261015 Claude Code */
+/* 悬浮助手：悬浮球与浮窗基础层级 */
+.floating-ai-fab {
+  position: fixed;
+  z-index: 998;
+  width: 52px;
+  height: 52px;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.22);
+  cursor: grab;
+}
+
+.floating-ai-fab:active {
+  cursor: grabbing;
+}
+
+.floating-ai-fab .anticon {
+  font-size: 22px;
+}
+
+/* 回答进行中：悬浮球右上角绿色提示点 */
+.floating-ai-fab-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #52c41a;
+  border: 2px solid #fff;
+  animation: floating-ai-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes floating-ai-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.floating-ai-window {
+  position: fixed;
+  z-index: 999;
+  width: 420px;
+  height: 620px;
+  background: #fff;
+  border-radius: 12px;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.22);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 标题栏是唯一拖拽热区 */
+.floating-ai-window-header {
+  height: 44px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 0 12px;
+  background: #1890ff;
+  color: #fff;
+  cursor: grab;
+  user-select: none;
+}
+
+.floating-ai-window-header:active {
+  cursor: grabbing;
+}
+
+.floating-ai-window-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.floating-ai-window-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+}
+
+/* 拖拽进行中禁止选中文本 */
+body.floating-ai-dragging {
+  user-select: none;
+}
+/* @AI-End Cs1lZ 20261015 Claude Code */
+
+/* @AI-Begin Cs3gH 20261015 Claude Code */
+/* 暗色主题：外壳与 AIChatPanel 内联硬编码气泡色的作用域覆写 */
+body[data-theme='dark'] .floating-ai-window {
+  background: #1f1f1f;
+}
+
+body[data-theme='dark'] .floating-ai-sql-result pre {
+  background: #141414;
+}
+
+body[data-theme='dark'] .floating-ai-window [style*='background-color: rgb(245, 245, 245)'] {
+  background-color: #141414 !important;
+}
+
+body[data-theme='dark'] .floating-ai-window [style*='background-color: rgb(255, 255, 255)'] {
+  background-color: #2a2a2a !important;
+  color: rgba(255, 255, 255, 0.85) !important;
+}
+
+body[data-theme='dark'] .floating-ai-window [style*='color: rgb(0, 0, 0)'] {
+  color: rgba(255, 255, 255, 0.85) !important;
+}
+/* @AI-End Cs3gH 20261015 Claude Code */
+
+/* @AI-Begin Cs4jK 20261015 Claude Code */
+/* 窄屏：悬浮球固定右下安全区，浮窗近全屏 */
+@media (max-width: 768px) {
+  .floating-ai-fab {
+    left: auto !important;
+    top: auto !important;
+    right: 16px;
+    bottom: 16px;
+  }
+
+  .floating-ai-window {
+    left: 8px !important;
+    top: 8px !important;
+    right: 8px;
+    bottom: 8px;
+    width: auto !important;
+    height: auto !important;
+  }
+}
+
+/* 尊重系统减弱动效设置：关闭呼吸动画 */
+@media (prefers-reduced-motion: reduce) {
+  .floating-ai-fab-dot {
+    animation: none;
+  }
+}
+/* @AI-End Cs4jK 20261015 Claude Code */

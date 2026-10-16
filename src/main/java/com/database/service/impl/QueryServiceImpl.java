@@ -81,8 +81,10 @@ public class QueryServiceImpl implements QueryService {
             if (dbType == DatabaseType.REDIS) {
                 result = executeRedisQuery(dto, config);
             } else {
-                Connection conn = connectionManager.getConnection(connectionId, 
-                    convertToDTO(config), dbType);
+                // @AI-Begin L3dV5 20261016 Claude Code
+                // 页签会话路由：携带 sessionId 时使用该页签独立物理连接
+                Connection conn = getQueryConnection(connectionId, dto.getSessionId(), config, dbType);
+                // @AI-End L3dV5 20261016 Claude Code
                 
                 String sql = originalSql;
                 
@@ -131,18 +133,10 @@ public class QueryServiceImpl implements QueryService {
             historyService.save(history);
             
             log.error("执行SQL失败", e);
-            if (isCommunicationException(e)) {
-                try {
-                    connectionManager.closeConnection(connectionId);
-                } catch (Exception ignored) {
-                    // ignore
-                }
-            // @AI-Begin Qr1Mk 20260804 Claude
-            } else {
-                // 非通信异常：连接仍存活，标记为脏，复用前由 ConnectionManager 回滚清理遗留事务
-                connectionManager.markConnectionDirty(connectionId);
-            }
-            // @AI-End Qr1Mk 20260804 Claude
+            // @AI-Begin M4eW6 20261016 Claude Code
+            // 失败善后按会话维度分流：页签会话只摘除/标记自己的连接，不波及同连接其他页签
+            handleQueryFailure(connectionId, dto.getSessionId(), e);
+            // @AI-End M4eW6 20261016 Claude Code
             throw new RuntimeException("执行SQL失败: " + summarizeException(e));
         }
     }
@@ -191,8 +185,10 @@ public class QueryServiceImpl implements QueryService {
                 // 对于 Redis，返回影响的行数（通常是 1）
                 affectedRows = result.getRecords().size() > 0 ? 1 : 0;
             } else {
-                Connection conn = connectionManager.getConnection(connectionId, 
-                    convertToDTO(config), dbType);
+                // @AI-Begin N5fX7 20261016 Claude Code
+                // 页签会话路由：携带 sessionId 时使用该页签独立物理连接
+                Connection conn = getQueryConnection(connectionId, dto.getSessionId(), config, dbType);
+                // @AI-End N5fX7 20261016 Claude Code
                 String sql = originalSql;
                 
                 // 去除注释
@@ -243,23 +239,51 @@ public class QueryServiceImpl implements QueryService {
             historyService.save(history);
             
             log.error("执行更新失败", e);
-            // 通信类异常通常意味着缓存连接已不可用，清理缓存避免后续继续复用坏连接
-            if (isCommunicationException(e)) {
-                try {
-                    connectionManager.closeConnection(connectionId);
-                } catch (Exception ignored) {
-                    // ignore
-                }
-            // @AI-Begin Ur2Mn 20260804 Claude
-            } else {
-                // 非通信异常：连接仍存活，标记为脏，复用前由 ConnectionManager 回滚清理遗留事务
-                connectionManager.markConnectionDirty(connectionId);
-            }
-            // @AI-End Ur2Mn 20260804 Claude
+            // @AI-Begin O6gY8 20261016 Claude Code
+            // 失败善后按会话维度分流：页签会话只摘除/标记自己的连接，不波及同连接其他页签
+            handleQueryFailure(connectionId, dto.getSessionId(), e);
+            // @AI-End O6gY8 20261016 Claude Code
             throw new RuntimeException("执行更新失败: " + summarizeException(e));
         }
     }
     
+    // @AI-Begin K2cU4 20261016 Claude Code
+    /**
+     * 查询/事务连接的统一入口：dto 携带 sessionId（查询页签）时使用会话级物理连接，
+     * 同一保存连接的不同页签各持一条连接、事务互不干扰；否则保持共享缓存旧行为。
+     */
+    private Connection getQueryConnection(Long connectionId, String sessionId, ConnectionConfig config, DatabaseType dbType) throws SQLException {
+        if (sessionId != null && !sessionId.trim().isEmpty()) {
+            return connectionManager.getSessionConnection(connectionId, sessionId.trim(), convertToDTO(config), dbType);
+        }
+        return connectionManager.getConnection(connectionId, convertToDTO(config), dbType);
+    }
+
+    /** 执行失败的连接善后：通信异常摘除坏缓存供惰性重建，其余异常标记脏供复用前回滚；按会话维度分流 */
+    private void handleQueryFailure(Long connectionId, String sessionId, Exception e) {
+        boolean hasSession = sessionId != null && !sessionId.trim().isEmpty();
+        if (isCommunicationException(e)) {
+            try {
+                // 仅摘除坏 wrapper 供下次惰性重建，不能写删除墓碑：配置行仍然存活
+                if (hasSession) {
+                    connectionManager.evictSessionConnection(connectionId, sessionId.trim());
+                } else {
+                    connectionManager.evictCachedConnection(connectionId);
+                }
+            } catch (Exception ignored) {
+                // ignore
+            }
+        } else {
+            // 非通信异常：连接仍存活，标记为脏，复用前由 ConnectionManager 回滚清理遗留事务
+            if (hasSession) {
+                connectionManager.markSessionConnectionDirty(connectionId, sessionId.trim());
+            } else {
+                connectionManager.markConnectionDirty(connectionId);
+            }
+        }
+    }
+    // @AI-End K2cU4 20261016 Claude Code
+
     // @AI-Begin Qm8In 20260625 Claude
     @Override
     public GuardResult inspect(QueryDTO dto) {
@@ -285,9 +309,11 @@ public class QueryServiceImpl implements QueryService {
         DatabaseType dbType = DatabaseType.fromCode(config.getDatabaseType());
         
         try {
-            Connection conn = connectionManager.getConnection(connectionId, 
-                convertToDTO(config), dbType);
-            
+            // @AI-Begin P7hZ9 20261016 Claude Code
+            // 页签会话路由：行内编辑并入该页签独立的事务上下文
+            Connection conn = getQueryConnection(connectionId, dto.getSessionId(), config, dbType);
+            // @AI-End P7hZ9 20261016 Claude Code
+
             StringBuilder sql = new StringBuilder("UPDATE ").append(dto.getTableName()).append(" SET ");
             List<Object> params = new ArrayList<>();
             
@@ -326,60 +352,68 @@ public class QueryServiceImpl implements QueryService {
     }
     
     @Override
-    public void setAutoCommit(Long connectionId, boolean autoCommit) {
+    public void setAutoCommit(Long connectionId, boolean autoCommit, String sessionId) {
         if (connectionId == null) {
             throw new RuntimeException("connectionId不能为空");
         }
         ConnectionConfig config = repository.findById(connectionId)
                 .orElseThrow(() -> new RuntimeException("连接配置不存在"));
-        
+
         DatabaseType dbType = DatabaseType.fromCode(config.getDatabaseType());
-        
+
         try {
-            Connection conn = connectionManager.getConnection(connectionId, 
-                convertToDTO(config), dbType);
+            // @AI-Begin Q8iA1 20261016 Claude Code
+            // 页签会话级设置只作用于该页签的物理连接，且不写回连接配置：
+            // 提交模式是页签私有状态，持久化会串到同连接的其他页签
+            boolean hasSession = sessionId != null && !sessionId.trim().isEmpty();
+            Connection conn = getQueryConnection(connectionId, sessionId, config, dbType);
             conn.setAutoCommit(autoCommit);
-            config.setAutoCommit(autoCommit);
-            repository.save(config);
+            if (!hasSession) {
+                config.setAutoCommit(autoCommit);
+                repository.save(config);
+            }
+            // @AI-End Q8iA1 20261016 Claude Code
         } catch (SQLException e) {
             log.error("设置自动提交失败", e);
             throw new RuntimeException("设置自动提交失败: " + e.getMessage());
         }
     }
-    
+
     @Override
-    public void commit(Long connectionId) {
+    public void commit(Long connectionId, String sessionId) {
         if (connectionId == null) {
             throw new RuntimeException("connectionId不能为空");
         }
         ConnectionConfig config = repository.findById(connectionId)
                 .orElseThrow(() -> new RuntimeException("连接配置不存在"));
-        
+
         DatabaseType dbType = DatabaseType.fromCode(config.getDatabaseType());
-        
+
         try {
-            Connection conn = connectionManager.getConnection(connectionId, 
-                convertToDTO(config), dbType);
+            // @AI-Begin R9jB2 20261016 Claude Code
+            Connection conn = getQueryConnection(connectionId, sessionId, config, dbType);
+            // @AI-End R9jB2 20261016 Claude Code
             conn.commit();
         } catch (SQLException e) {
             log.error("提交事务失败", e);
             throw new RuntimeException("提交事务失败: " + e.getMessage());
         }
     }
-    
+
     @Override
-    public void rollback(Long connectionId) {
+    public void rollback(Long connectionId, String sessionId) {
         if (connectionId == null) {
             throw new RuntimeException("connectionId不能为空");
         }
         ConnectionConfig config = repository.findById(connectionId)
                 .orElseThrow(() -> new RuntimeException("连接配置不存在"));
-        
+
         DatabaseType dbType = DatabaseType.fromCode(config.getDatabaseType());
-        
+
         try {
-            Connection conn = connectionManager.getConnection(connectionId, 
-                convertToDTO(config), dbType);
+            // @AI-Begin S0kC3 20261016 Claude Code
+            Connection conn = getQueryConnection(connectionId, sessionId, config, dbType);
+            // @AI-End S0kC3 20261016 Claude Code
             conn.rollback();
         } catch (SQLException e) {
             log.error("回滚事务失败", e);
@@ -1101,6 +1135,12 @@ public class QueryServiceImpl implements QueryService {
         dto.setPassword(config.getPassword());
         dto.setSchema(config.getSchema());
         dto.setAutoCommit(config.getAutoCommit());
+        // @AI-Begin Ka3Rq 20261009 Claude Code
+        // 该 DTO 用于建立物理连接：必须带上 Oracle 连接方式与登录身份，
+        // 否则 SERVICE_NAME 会被兜底成 SID，SYSDBA/SYSOPER 会退化为普通登录。
+        dto.setConnectType(config.getConnectType());
+        dto.setOracleLoginRole(config.getOracleLoginRole());
+        // @AI-End Ka3Rq 20261009 Claude Code
         return dto;
     }
     

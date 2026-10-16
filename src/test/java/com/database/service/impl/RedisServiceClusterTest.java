@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -294,5 +295,184 @@ class RedisServiceClusterTest {
 
         assertEquals(42L, count, "单机模式仍走 Jedis.dbSize，行为不回归");
     }
+
+    // @AI-Begin v6Xq4 20260929 Claude Code
+    @Test
+    void flushDatabase_cluster_partialNodeFailure_throwsAndStillAttemptsAll() {
+        // master2 短暂不可达，flushAll 抛连接异常
+        org.mockito.Mockito.doThrow(
+                new redis.clients.jedis.exceptions.JedisConnectionException("connect timeout"))
+                .when(master2).flushAll();
+        RedisFlushRequest request = new RedisFlushRequest();
+        request.setConnectionId(5L);
+        request.setDatabase(0);
+
+        RuntimeException ex = assertThrows(RuntimeException.class, () -> service.flushDatabase(request));
+        assertTrue(ex.getMessage().contains("部分失败"), "部分节点失败必须明确上报，不能静默成功");
+        // 不能因一个节点失败而中断：master1 仍应被尝试；replica 永不操作
+        verify(master1).flushAll();
+        verify(replica, never()).flushAll();
+        // @AI-Begin k4Xw7 20260929 Claude Code
+        // 聚合错误必须点名具体失败节点，否则运维无法定位哪个 master 仍持有数据
+        assertTrue(ex.getMessage().contains("10.0.0.2:7001"), "失败节点标识必须出现在错误信息中");
+        // try-with-resources 必须归还每个借出节点，失败节点也不例外，防止节点级连接泄漏
+        verify(master1).close();
+        verify(master2).close();
+        // @AI-End k4Xw7 20260929 Claude Code
+    }
+    // @AI-End v6Xq4 20260929 Claude Code
+
+    // @AI-Begin m8Zq3 20260929 Claude Code
+    @Test
+    void flushDatabase_cluster_infoWithoutRoleLine_isFailClosed() {
+        // 非标准代理对 INFO replication 返回成功但没有 role: 行，角色无法判定
+        when(master1.info("replication")).thenReturn("weird proxy\r\nno_role_here\r\n");
+        RedisFlushRequest request = new RedisFlushRequest();
+        request.setConnectionId(5L);
+        request.setDatabase(0);
+
+        RuntimeException ex = assertThrows(RuntimeException.class, () -> service.flushDatabase(request));
+        // 无法判定角色必须失败闭合上报，绝不能当成 replica 静默跳过导致整库未清却报成功
+        assertTrue(ex.getMessage().contains("10.0.0.1:7000"), "无法验证的节点必须点名");
+        assertTrue(ex.getMessage().contains("无法"), "应说明该节点无法验证角色");
+        verify(master1, never()).flushAll();
+        verify(master2).flushAll();
+    }
+    // @AI-End m8Zq3 20260929 Claude Code
+
+    // @AI-Begin p2Vn9 20260929 Claude Code
+    @Test
+    void flushDatabase_cluster_unreachableReplica_reportsNodeAccurately() {
+        // 节点维护期间某 replica 硬宕，getResource 直接失败
+        JedisPool deadReplicaPool = cluster.getClusterNodes().get("10.0.0.3:7002");
+        org.mockito.Mockito.doThrow(
+                new redis.clients.jedis.exceptions.JedisConnectionException("connect refused"))
+                .when(deadReplicaPool).getResource();
+        RedisFlushRequest request = new RedisFlushRequest();
+        request.setConnectionId(5L);
+        request.setDatabase(0);
+
+        RuntimeException ex = assertThrows(RuntimeException.class, () -> service.flushDatabase(request));
+        // master 实际已清空，但无法验证拓扑时如实报告该节点不可达，而非谎称“未清空”
+        assertTrue(ex.getMessage().contains("10.0.0.3:7002"), "不可达节点必须点名");
+        verify(master1).flushAll();
+        verify(master2).flushAll();
+        verify(replica, never()).flushAll();
+    }
+    // @AI-End p2Vn9 20260929 Claude Code
+
+    // @AI-Begin k7Wm3 20260929 Claude Code
+    @Test
+    void flushDatabase_cluster_emptyTopology_isFailClosed() {
+        // 拓扑被运行时刷新清空（所有节点不可达或槽位全迁出），getClusterNodes 返回空 Map
+        when(cluster.getClusterNodes()).thenReturn(new LinkedHashMap<>());
+        RedisFlushRequest request = new RedisFlushRequest();
+        request.setConnectionId(5L);
+        request.setDatabase(0);
+
+        RuntimeException ex = assertThrows(RuntimeException.class, () -> service.flushDatabase(request));
+        assertTrue(ex.getMessage().contains("拓扑"), "空拓扑必须明确报错，不能零节点却报成功");
+        verify(master1, never()).flushAll();
+        verify(master2, never()).flushAll();
+    }
+
+    @Test
+    void flushDatabase_cluster_noMasterNode_isFailClosed() {
+        // 拓扑非空但只有 replica，没有可确认的 master，一个节点都不该清也不能报成功
+        Map<String, JedisPool> onlyReplica = new LinkedHashMap<>();
+        onlyReplica.put("10.0.0.3:7002", cluster.getClusterNodes().get("10.0.0.3:7002"));
+        when(cluster.getClusterNodes()).thenReturn(onlyReplica);
+        RedisFlushRequest request = new RedisFlushRequest();
+        request.setConnectionId(5L);
+        request.setDatabase(0);
+
+        RuntimeException ex = assertThrows(RuntimeException.class, () -> service.flushDatabase(request));
+        assertTrue(ex.getMessage().contains("master"), "无 master 必须失败闭合上报");
+        verify(replica, never()).flushAll();
+    }
+
+    @Test
+    void flushDatabase_cluster_failoverPromotesReplica_postVerifyDetects() {
+        Map<String, JedisPool> before = new LinkedHashMap<>(cluster.getClusterNodes());
+        // 清库后旧 replica 晋升为新主且仍持有数据，拓扑二次快照体现这一变化
+        Jedis promoted = mock(Jedis.class);
+        when(promoted.info("replication")).thenReturn("# Replication\r\nrole:master\r\n");
+        when(promoted.dbSize()).thenReturn(5L);
+        JedisPool promotedPool = mock(JedisPool.class);
+        when(promotedPool.getResource()).thenReturn(promoted);
+        Map<String, JedisPool> after = new LinkedHashMap<>();
+        after.put("10.0.0.1:7000", before.get("10.0.0.1:7000"));
+        after.put("10.0.0.2:7001", before.get("10.0.0.2:7001"));
+        after.put("10.0.0.3:7002", promotedPool);
+        when(cluster.getClusterNodes()).thenReturn(before, after);
+
+        RedisFlushRequest request = new RedisFlushRequest();
+        request.setConnectionId(5L);
+        request.setDatabase(0);
+
+        RuntimeException ex = assertThrows(RuntimeException.class, () -> service.flushDatabase(request));
+        // 后置验证必须识别带数据的新主，把“假成功”变为明确失败
+        assertTrue(ex.getMessage().contains("10.0.0.3:7002"), "必须点名漏清的新主");
+        assertTrue(ex.getMessage().contains("key") || ex.getMessage().contains("主从切换"),
+                "应说明清库后仍有 key，可能发生主从切换");
+        verify(master1).flushAll();
+        verify(master2).flushAll();
+    }
+
+    @Test
+    void flushDatabase_cluster_nodeKeyWithCrLf_isSanitized() {
+        // 异常端点在 CLUSTER SLOTS 的 host 字段返回含 CR/LF 的节点键，flushAll 失败后进入聚合错误
+        Jedis evil = mock(Jedis.class);
+        when(evil.info("replication")).thenReturn("# Replication\r\nrole:master\r\n");
+        org.mockito.Mockito.doThrow(
+                new redis.clients.jedis.exceptions.JedisConnectionException("boom"))
+                .when(evil).flushAll();
+        JedisPool evilPool = mock(JedisPool.class);
+        when(evilPool.getResource()).thenReturn(evil);
+        Map<String, JedisPool> malicious = new LinkedHashMap<>();
+        malicious.put("10.0.0.9:7000\r\nFAKE audit=true", evilPool);
+        when(cluster.getClusterNodes()).thenReturn(malicious);
+
+        RedisFlushRequest request = new RedisFlushRequest();
+        request.setConnectionId(5L);
+        request.setDatabase(0);
+
+        RuntimeException ex = assertThrows(RuntimeException.class, () -> service.flushDatabase(request));
+        assertFalse(ex.getMessage().contains("\r"), "聚合错误信息不得保留回车，防止日志伪造");
+        assertFalse(ex.getMessage().contains("\n"), "聚合错误信息不得保留换行，防止日志伪造");
+        assertTrue(ex.getMessage().contains("10.0.0.9:7000"), "净化后仍需保留可定位的节点地址");
+        assertTrue(ex.getMessage().contains("FAKE audit=true"), "净化只应替换换行，不应吞掉其余文本");
+    }
+
+    @Test
+    void getCount_cluster_nodeUnreachable_throwsInsteadOfSilentUnderCount() {
+        // 统计瞬间 master2 不可达，旧实现仅 warn 跳过并返回少计的“成功”
+        JedisPool dead = cluster.getClusterNodes().get("10.0.0.2:7001");
+        org.mockito.Mockito.doThrow(
+                new redis.clients.jedis.exceptions.JedisConnectionException("refused"))
+                .when(dead).getResource();
+
+        RuntimeException ex = assertThrows(RuntimeException.class,
+                () -> service.getDatabaseKeyCount(5L, 0));
+        assertTrue(ex.getMessage().contains("10.0.0.2:7001"), "部分节点失败必须明确报错而非少计");
+    }
+
+    @Test
+    void getKeyList_cluster_nodeUnreachable_throwsInsteadOfSilentPartial() {
+        JedisPool dead = cluster.getClusterNodes().get("10.0.0.2:7001");
+        org.mockito.Mockito.doThrow(
+                new redis.clients.jedis.exceptions.JedisConnectionException("refused"))
+                .when(dead).getResource();
+
+        RedisKeyListRequest request = new RedisKeyListRequest();
+        request.setConnectionId(5L);
+        request.setDatabase(0);
+        request.setPage(1);
+        request.setSize(10);
+
+        RuntimeException ex = assertThrows(RuntimeException.class, () -> service.getKeyList(request));
+        assertTrue(ex.getMessage().contains("10.0.0.2:7001"), "部分节点扫描失败必须明确报错而非返回不完整列表");
+    }
+    // @AI-End k7Wm3 20260929 Claude Code
 }
 // @AI-End Rc9T4 20260921 Claude Code
