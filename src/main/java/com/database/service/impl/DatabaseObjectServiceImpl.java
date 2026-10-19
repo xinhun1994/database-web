@@ -1329,35 +1329,30 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
             return "-- 仅获取到例程体（非完整DDL），可尝试从 pg_proc/pg_get_functiondef 获取更完整定义\n" + ddl;
         }
 
-        String sql;
+        // @AI-Begin T9rKd 20261019 DSH
+        // 达梦/Oracle：优先 DBMS_METADATA.GET_DDL（用户实测可用）；达梦部分版本 ALL_SOURCE 取不到源码，
+        // 且 schema 为空时 OWNER = NULL 恒不命中，故 ALL_SOURCE 仅作兜底且不再强依赖 schema
         if (dbType == DatabaseType.ORACLE || dbType == DatabaseType.DM) {
-            sql = "SELECT TEXT FROM ALL_SOURCE WHERE OWNER = ? AND NAME = ? AND TYPE = 'PROCEDURE' ORDER BY LINE";
-        } else if (dbType == DatabaseType.MYSQL) {
-            sql = "SELECT ROUTINE_DEFINITION FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_SCHEMA = ? AND ROUTINE_NAME = ? AND ROUTINE_TYPE = 'PROCEDURE'";
-        } else {
+            String metadataDdl = getProcedureDdlFromDbmsMetadata(conn, dbType, schema, procedureName);
+            if (metadataDdl != null && !metadataDdl.trim().isEmpty()) {
+                return metadataDdl.trim();
+            }
+            return getProcedureDdlFromAllSource(conn, schema, procedureName);
+        }
+
+        if (dbType != DatabaseType.MYSQL) {
             return "-- 不支持的数据库类型";
         }
 
         StringBuilder ddl = new StringBuilder();
-
-        if (dbType == DatabaseType.ORACLE || dbType == DatabaseType.DM) {
-            try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                ps.setString(1, schema);
-                ps.setString(2, procedureName);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        ddl.append(rs.getString("TEXT"));
-                    }
-                }
-            }
-        } else if (dbType == DatabaseType.MYSQL) {
-            try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                ps.setString(1, schema);
-                ps.setString(2, procedureName);
-                try (ResultSet rs = ps.executeQuery()) {
-                    if (rs.next()) {
-                        ddl.append(rs.getString(1));
-                    }
+        String sql = "SELECT ROUTINE_DEFINITION FROM INFORMATION_SCHEMA.ROUTINES "
+                + "WHERE ROUTINE_SCHEMA = ? AND ROUTINE_NAME = ? AND ROUTINE_TYPE = 'PROCEDURE'";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, schema);
+            ps.setString(2, procedureName);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    ddl.append(rs.getString(1));
                 }
             }
         }
@@ -1367,8 +1362,84 @@ public class DatabaseObjectServiceImpl implements DatabaseObjectService {
         }
 
         return ddl.toString();
+        // @AI-End T9rKd 20261019 DSH
     }
     
+    // @AI-Begin T9rKc 20261019 DSH
+    /**
+     * 通过 DBMS_METADATA.GET_DDL 获取存储过程/函数定义（Oracle/达梦）。
+     * schema 为空时使用两参数版本，按当前会话 schema 解析（与用户在客户端手工执行的
+     * SELECT dbms_metadata.get_ddl('PROCEDURE', 'PRO_BDG002') FROM dual 一致）；
+     * 达梦不设置 transform 参数，任何异常返回 null 交由上层回退 ALL_SOURCE。
+     */
+    private String getProcedureDdlFromDbmsMetadata(Connection conn, DatabaseType dbType, String schema, String procedureName) {
+        if (dbType == DatabaseType.ORACLE) {
+            try (Statement stmt = conn.createStatement()) {
+                stmt.execute("BEGIN DBMS_METADATA.SET_TRANSFORM_PARAM(DBMS_METADATA.SESSION_TRANSFORM, 'SQLTERMINATOR', TRUE); END;");
+                stmt.execute("BEGIN DBMS_METADATA.SET_TRANSFORM_PARAM(DBMS_METADATA.SESSION_TRANSFORM, 'PRETTY', TRUE); END;");
+            } catch (SQLException ignored) {
+                // 转换参数设置失败不影响 GET_DDL 本身
+            }
+        }
+        boolean withSchema = schema != null && !schema.trim().isEmpty();
+        // 达梦/Oracle 的函数与存储过程同为“例程”，对象类型不可确定，先 PROCEDURE 再 FUNCTION
+        for (String objectType : new String[]{"PROCEDURE", "FUNCTION"}) {
+            String ddlSql = withSchema
+                    ? "SELECT DBMS_METADATA.GET_DDL('" + objectType + "', ?, ?) AS DDL FROM DUAL"
+                    : "SELECT DBMS_METADATA.GET_DDL('" + objectType + "', ?) AS DDL FROM DUAL";
+            try (PreparedStatement ps = conn.prepareStatement(ddlSql)) {
+                ps.setString(1, procedureName);
+                if (withSchema) {
+                    ps.setString(2, schema);
+                }
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        String ddl = rs.getString("DDL");
+                        if (ddl != null && !ddl.trim().isEmpty()) {
+                            return ddl;
+                        }
+                    }
+                }
+            } catch (SQLException e) {
+                log.debug("DBMS_METADATA.GET_DDL('{}', {}) 未取到定义: {}", objectType, procedureName, e.getMessage());
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 兜底：从 ALL_SOURCE 拼接存储过程源码。schema 为空时不加 OWNER 过滤（避免 OWNER = NULL 恒不命中），
+     * 名称与类型统一用 UPPER 比较，兼容大小写与函数对象。
+     */
+    private String getProcedureDdlFromAllSource(Connection conn, String schema, String procedureName) {
+        boolean withOwner = schema != null && !schema.trim().isEmpty();
+        String sql = withOwner
+                ? "SELECT TEXT FROM ALL_SOURCE WHERE UPPER(OWNER) = UPPER(?) AND UPPER(NAME) = UPPER(?) "
+                        + "AND UPPER(TYPE) IN ('PROCEDURE', 'FUNCTION') ORDER BY LINE"
+                : "SELECT TEXT FROM ALL_SOURCE WHERE UPPER(NAME) = UPPER(?) "
+                        + "AND UPPER(TYPE) IN ('PROCEDURE', 'FUNCTION') ORDER BY LINE";
+        StringBuilder ddl = new StringBuilder();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            int index = 1;
+            if (withOwner) {
+                ps.setString(index++, schema);
+            }
+            ps.setString(index, procedureName);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    ddl.append(rs.getString("TEXT"));
+                }
+            }
+        } catch (SQLException e) {
+            log.warn("从ALL_SOURCE获取存储过程定义失败: {}", e.getMessage());
+        }
+        if (ddl.length() == 0) {
+            return "-- 存储过程不存在或无法获取存储过程定义";
+        }
+        return ddl.toString();
+    }
+    // @AI-End T9rKc 20261019 DSH
+
     private String generateTriggerDdl(Connection conn, DatabaseType dbType, String schema, String triggerName) throws SQLException {
         // GaussDB：优先使用 pg_get_triggerdef 获取完整 CREATE TRIGGER 语句
         // @AI-Begin P6tDl 20260721 Claude

@@ -395,18 +395,33 @@ const DatabaseExplorer: React.FC = () => {
   };
 
   // 生成DDL
-  const generateDdl = async (objectType: string, objectName: string) => {
+  // @AI-Begin T9rKe 20261019 DSH
+  // objectSchema：对象自身所属 schema（列表里已返回），优先级高于页面顶部选择的 schema，
+  // 避免未选 schema 时后端按连接默认用户解析导致达梦存储过程取不到 DDL
+  const generateDdl = async (objectType: string, objectName: string, objectSchema?: string) => {
+    // @AI-End T9rKe 20261019 DSH
     if (!selectedConnectionId) return;
     setDdlLoading(true);
     setDdlModalVisible(true);
     setDdlEditable(false);
     try {
       const params: any = { objectType, objectName };
-      if (schema) {
-        params.schema = schema;
+      // @AI-Begin T9rKi 20261019 DSH
+      const effectiveSchema = objectSchema || schema;
+      if (effectiveSchema) {
+        params.schema = effectiveSchema;
       }
-      const result = await api.get(`/object/${selectedConnectionId}/ddl`, { params });
-      const content = result.data || '';
+      // @AI-End T9rKi 20261019 DSH
+      // @AI-Begin T9rKh 20261019 DSH
+      const result: any = await api.get(`/object/${selectedConnectionId}/ddl`, { params });
+      // @AI-End T9rKh 20261019 DSH
+      // @AI-Begin T9rKg 20261019 DSH
+      // 后端业务失败时 HTTP 仍为 200，code != 200 需按错误提示，避免弹窗只显示“暂无DDL内容”
+      if (result && typeof result === 'object' && result.code && result.code !== 200) {
+        throw new Error(result.message || '生成DDL失败');
+      }
+      // @AI-End T9rKg 20261019 DSH
+      const content = (typeof result?.data === 'string' ? result.data : '') || '';
       setDdlContent(content);
       setEditedDdlContent(content);
     } catch (error: any) {
@@ -841,7 +856,11 @@ const DatabaseExplorer: React.FC = () => {
           type="link"
           size="small"
           icon={<FileTextOutlined />}
-          onClick={() => generateDdl('procedure', record.procedureName || '')}
+          onClick={() => {
+            // @AI-Begin T9rKe 20261019 DSH
+            generateDdl('procedure', record.procedureName || '', record.schema);
+            // @AI-End T9rKe 20261019 DSH
+          }}
         >
           DDL
         </Button>
