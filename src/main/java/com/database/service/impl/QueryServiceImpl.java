@@ -1,6 +1,9 @@
 package com.database.service.impl;
 
 import com.database.common.PageResult;
+// @AI-Begin H6rN4 20261204 Claude Code
+import com.database.dto.DeleteRecordsDTO;
+// @AI-End H6rN4 20261204 Claude Code
 import com.database.dto.GuardResult;
 import com.database.dto.QueryDTO;
 import com.database.dto.UpdateDTO;
@@ -17,6 +20,9 @@ import com.database.service.QueryService;
 import com.database.service.SqlGuardService;
 import com.database.service.SystemSettingsService;
 import com.database.util.ConnectionManager;
+// @AI-Begin S5vB8 20261204 Claude Code
+import com.database.util.RowidSqlSupport;
+// @AI-End S5vB8 20261204 Claude Code
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.access.AccessDeniedException;
@@ -117,7 +123,10 @@ public class QueryServiceImpl implements QueryService {
 
             // @AI-Begin Qk2Mk 20260625 Claude
             // 结果组装的单一出口处统一脱敏，避免明文随结果返回
-            maskingService.mask(result.getRecords(), getCurrentRole());
+            // @AI-Begin C9wP4 20261204 Claude Code
+            // ROWID 是删除/保存的定位列，被脱敏改写会导致按 ROWID 操作静默失效
+            maskPreservingRowid(result.getRecords(), getCurrentRole());
+            // @AI-End C9wP4 20261204 Claude Code
             // @AI-End Qk2Mk 20260625 Claude
 
             // @AI-Begin Qs2Sq 20260625 Claude
@@ -140,7 +149,36 @@ public class QueryServiceImpl implements QueryService {
             throw new RuntimeException("执行SQL失败: " + summarizeException(e));
         }
     }
-    
+
+    // @AI-Begin B8kN3 20261204 Claude Code
+    /** mask 前暂存各行的 ROWID 原值，mask 后恢复：ROWID 是定位列，不能被脱敏规则改写 */
+    private void maskPreservingRowid(List<Map<String, Object>> records, String role) {
+        if (records == null || records.isEmpty()) {
+            maskingService.mask(records, role);
+            return;
+        }
+        // IdentityHashMap 以行对象身份为键，避免 Map.equals 把内容相同的两行当成同一行
+        Map<Map<String, Object>, Object[]> savedRowids = new IdentityHashMap<>();
+        for (Map<String, Object> row : records) {
+            if (row == null) {
+                continue;
+            }
+            for (Map.Entry<String, Object> entry : row.entrySet()) {
+                String key = entry.getKey();
+                if (key != null && (RowidSqlSupport.ROWID_COLUMN.equalsIgnoreCase(key)
+                        || RowidSqlSupport.ROWID_ALIAS.equalsIgnoreCase(key))) {
+                    savedRowids.put(row, new Object[]{key, entry.getValue()});
+                    break;
+                }
+            }
+        }
+        maskingService.mask(records, role);
+        for (Map.Entry<Map<String, Object>, Object[]> saved : savedRowids.entrySet()) {
+            saved.getKey().put((String) saved.getValue()[0], saved.getValue()[1]);
+        }
+    }
+    // @AI-End B8kN3 20261204 Claude Code
+
     @Override
     public int executeUpdate(QueryDTO dto) {
         Long connectionId = dto.getConnectionId();
@@ -350,7 +388,49 @@ public class QueryServiceImpl implements QueryService {
             throw new RuntimeException("更新记录失败: " + e.getMessage());
         }
     }
-    
+
+    // @AI-Begin P4cM9 20261204 Claude Code
+    /**
+     * 按 ROWID 删除查询结果行：仅 Oracle/达梦 支持，逐条执行 DELETE 并累加影响行数。
+     * 携带 sessionId 时并入库该页签独立的事务上下文。
+     */
+    @Override
+    public int deleteRecords(DeleteRecordsDTO dto) {
+        Long connectionId = dto.getConnectionId();
+        if (connectionId == null) {
+            throw new RuntimeException("connectionId不能为空");
+        }
+        ConnectionConfig config = repository.findById(connectionId)
+                .orElseThrow(() -> new RuntimeException("连接配置不存在"));
+
+        DatabaseType dbType = DatabaseType.fromCode(config.getDatabaseType());
+        if (dbType != DatabaseType.ORACLE && dbType != DatabaseType.DM) {
+            throw new RuntimeException("仅 Oracle/达梦 支持按 ROWID 删除记录");
+        }
+        if (dto.getRowids() == null || dto.getRowids().isEmpty()) {
+            throw new RuntimeException("未提供待删除的 ROWID");
+        }
+
+        String deleteSql = "DELETE FROM " + dto.getTableName() + " WHERE ROWID = ?";
+        try {
+            // 页签会话路由：删除并入该页签独立的事务上下文
+            Connection conn = getQueryConnection(connectionId, dto.getSessionId(), config, dbType);
+            int affectedRows = 0;
+            for (String rowid : dto.getRowids()) {
+                // 使用带超时的 PreparedStatement，避免长时间阻塞
+                try (PreparedStatement ps = connectionManager.prepareStatementWithTimeout(conn, deleteSql, dbType)) {
+                    ps.setString(1, rowid);
+                    affectedRows += ps.executeUpdate();
+                }
+            }
+            return affectedRows;
+        } catch (SQLException e) {
+            log.error("删除记录失败", e);
+            throw new RuntimeException("删除记录失败: " + e.getMessage());
+        }
+    }
+    // @AI-End P4cM9 20261204 Claude Code
+
     @Override
     public void setAutoCommit(Long connectionId, boolean autoCommit, String sessionId) {
         if (connectionId == null) {
@@ -444,7 +524,18 @@ public class QueryServiceImpl implements QueryService {
     private PageResult<Map<String, Object>> executeSelectQuery(Connection conn, String sql,
             Integer current, Integer size) throws SQLException {
         DatabaseType dbType = getDatabaseType(conn);
-        
+        // @AI-Begin W9tC1 20261204 Claude Code
+        // 达梦/Oracle 单表简单 SELECT 自动注入 ROWID 伪列（别名 __ROWID__），供前端按行定位；
+        // 多表/聚合等无法安全注入的场景保持原 SQL，count 仍用原 sql
+        String dataSql = sql;
+        if (RowidSqlSupport.supportsRowid(dbType)) {
+            String rowidSql = RowidSqlSupport.injectRowid(sql);
+            if (rowidSql != null) {
+                dataSql = rowidSql;
+            }
+        }
+        // @AI-End W9tC1 20261204 Claude Code
+
         // 计算总数
         String countSql = "SELECT COUNT(*) as total FROM (" + sql + ") t";
         long total = 0;
@@ -462,7 +553,9 @@ public class QueryServiceImpl implements QueryService {
         // @AI-End Ex5Kr 20260804 Claude
         
         // 分页查询
-        String pageSql = buildPageSql(sql, current, size, conn);
+        // @AI-Begin Y3uD6 20261204 Claude Code
+        String pageSql = buildPageSql(dataSql, current, size, conn);
+        // @AI-End Y3uD6 20261204 Claude Code
         List<Map<String, Object>> records = new ArrayList<>();
         List<String> columnNames = null;
         
@@ -493,7 +586,19 @@ public class QueryServiceImpl implements QueryService {
             throw e;
         }
         // @AI-End Pg6Ls 20260804 Claude
-        
+
+        // @AI-Begin Z6kF5 20261204 Claude Code
+        // 内部别名 __ROWID__ 归一化为对外列名 ROWID；列名同步跟随，空结果占位行也带上 ROWID 键
+        RowidSqlSupport.normalizeRowidKeys(records);
+        if (columnNames != null) {
+            for (int i = 0; i < columnNames.size(); i++) {
+                if (RowidSqlSupport.ROWID_ALIAS.equals(columnNames.get(i))) {
+                    columnNames.set(i, RowidSqlSupport.ROWID_COLUMN);
+                }
+            }
+        }
+        // @AI-End Z6kF5 20261204 Claude Code
+
         // 如果结果为空但有列信息，创建一个空行以保留列结构
         if (records.isEmpty() && columnNames != null && !columnNames.isEmpty()) {
             Map<String, Object> emptyRow = new LinkedHashMap<>();

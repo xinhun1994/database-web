@@ -5,6 +5,9 @@ import com.database.annotation.RequireResourceAccess;
 import com.database.annotation.RequireRole;
 import com.database.common.PageResult;
 import com.database.common.Result;
+// @AI-Begin N2vT6 20261204 Claude Code
+import com.database.dto.DeleteRecordsDTO;
+// @AI-End N2vT6 20261204 Claude Code
 import com.database.dto.ExportDTO;
 import com.database.dto.GuardResult;
 import com.database.dto.QueryDTO;
@@ -77,6 +80,17 @@ public class QueryController {
         queryService.updateRecord(dto);
         return Result.success(null);
     }
+
+    // @AI-Begin F9wY3 20261204 Claude Code
+    // 按 ROWID 删除选中行：只有管理员和执行角色可以
+    @PostMapping("/delete-records")
+    @RequireRole({"ADMIN", "EXECUTE"})
+    @RequireResourceAccess(permission = "WRITE")
+    @Audited(action = "WRITE_SQL")
+    public Result<Integer> deleteRecords(@Valid @RequestBody DeleteRecordsDTO dto) {
+        return Result.success(queryService.deleteRecords(dto));
+    }
+    // @AI-End F9wY3 20261204 Claude Code
 
     @PostMapping("/{connectionId}/autocommit")
     @RequireRole({"ADMIN", "EXECUTE", "QUERY"})

@@ -1,6 +1,9 @@
 package com.database.service;
 
 import com.database.common.PageResult;
+// @AI-Begin C3gX7 20261204 Claude Code
+import com.database.dto.DeleteRecordsDTO;
+// @AI-End C3gX7 20261204 Claude Code
 import com.database.dto.GuardResult;
 import com.database.dto.QueryDTO;
 import com.database.dto.UpdateDTO;
@@ -20,6 +23,11 @@ public interface QueryService {
     // @AI-End Qs7In 20260625 Claude
     
     void updateRecord(UpdateDTO dto);
+
+    // @AI-Begin M7qL2 20261204 Claude Code
+    /** 按 ROWID 删除查询结果行，返回实际删除行数（仅 Oracle/达梦 支持） */
+    int deleteRecords(DeleteRecordsDTO dto);
+    // @AI-End M7qL2 20261204 Claude Code
 
     // @AI-Begin J1bT3 20261016 Claude Code
     // 事务操作增加页签会话维度：sessionId 非空时作用于该页签独立的物理连接，页签间事务互不干扰

@@ -38,7 +38,9 @@ public class EncryptedPayloadFilter extends org.springframework.web.filter.OnceP
     private static final List<Pattern> SENSITIVE_PATH_PATTERNS = Arrays.asList(
             Pattern.compile("^/api/connection(/test)?$"),
             Pattern.compile("^/api/connection/\\d+$"),
-            Pattern.compile("^/api/query/(execute|update|export|update-record)$"),
+            // @AI-Begin U5yH1 20261204 Claude Code
+            Pattern.compile("^/api/query/(execute|update|export|update-record|delete-records)$"),
+            // @AI-End U5yH1 20261204 Claude Code
             Pattern.compile("^/api/ai/sql/(audit|optimize|generate|autocomplete|error-fix)$"),
             Pattern.compile("^/api/ai/query/analyze$"),
             // @AI-Begin Ef1pH 20261015 Claude Code

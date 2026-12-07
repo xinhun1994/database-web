@@ -137,6 +137,12 @@ const RESULT_TABLE_MAX_ROWS = 8;
 const RESULT_TABLE_ROW_HEIGHT = 22; // 估算行高（11px 字号 + 2px 上下内边距 + 边框）
 // @AI-End Kl7mN 20260813 Claude
 
+// @AI-Begin V2pR8 20261204 Claude Code
+// ROWID 是随结果返回的内部定位列：不展示、不参与搜索/编辑，仅供保存与删除定位
+const ROWID_COLUMN_NAME = 'ROWID';
+const isRowidColumn = (key: string): boolean => key.toUpperCase() === ROWID_COLUMN_NAME;
+// @AI-End V2pR8 20261204 Claude Code
+
 // @AI-Begin m8Vt2 20261016 Claude Code
 // 数据库类型中文展示名，连接树类型层与「连接信息」弹窗共用
 const CONN_TYPE_LABELS: Record<string, string> = {
@@ -241,6 +247,15 @@ const QueryEditor: React.FC = () => {
   const [localPagination, setLocalPagination] = useState<Record<string, { current: number; pageSize: number }>>({});
   const [selectedColumns, setSelectedColumns] = useState<Record<string, string[]>>({});
   const [selectedSqlText, setSelectedSqlText] = useState<string>('');
+  // @AI-Begin G8tY5 20261204 Claude Code
+  // 选中行按页签保存：切换页签/重新查询/翻页后清空；删除时按行内 ROWID 定位
+  const [selectedRecordsByTab, setSelectedRecordsByTab] = useState<
+    Record<string, { keys: React.Key[]; rows: Record<string, any>[] }>
+  >({});
+  const clearSelectedRecords = (tabKey: string) => {
+    setSelectedRecordsByTab((prev) => ({ ...prev, [tabKey]: { keys: [], rows: [] } }));
+  };
+  // @AI-End G8tY5 20261204 Claude Code
   // @AI-Begin Qa1bC 20260813 Claude
   // 多查询页签：切换时先快照当前页签、再恢复目标页签
   // @AI-Begin P7sW1 20261016 Claude Code
@@ -449,6 +464,10 @@ const QueryEditor: React.FC = () => {
     const currentSnapshot = persistActiveSnapshot();
     const target = queryTabs.find((t) => t.id === targetId);
     if (!target) return;
+    // @AI-Begin W3kL6 20261204 Claude Code
+    // 切换页签清空所有选中行，避免选中态跨页签串用
+    setSelectedRecordsByTab({});
+    // @AI-End W3kL6 20261204 Claude Code
     setQueryTabs((prev) => prev.map((t) => (t.id === activeQueryTabId ? currentSnapshot : t)));
     restoreSnapshot(target);
   };
@@ -1084,6 +1103,19 @@ const QueryEditor: React.FC = () => {
   const findRecordKey = (columnName: string, recordKeys: string[]): string | undefined =>
     recordKeys.find((key) => key.toLowerCase() === columnName.toLowerCase());
 
+  // @AI-Begin J5nQ3 20261204 Claude Code
+  // 大小写不敏感地从结果行读取 ROWID；缺失或空值返回 undefined
+  const getRowidValue = (record: Record<string, any>): string | undefined => {
+    const key = Object.keys(record).find((k) => isRowidColumn(k));
+    const value = key ? record[key] : undefined;
+    if (value === undefined || value === null) {
+      return undefined;
+    }
+    const text = String(value).trim();
+    return text === '' ? undefined : text;
+  };
+  // @AI-End J5nQ3 20261204 Claude Code
+
   const executeQuery = async () => {
     if (!selectedConnectionId) {
       message.warning('请先选择连接');
@@ -1471,6 +1503,10 @@ const QueryEditor: React.FC = () => {
   // @AI-Begin C6dE8 20261016 Claude Code
   // ownerTabId 由 handleExecute 在点击时捕获传入；派生状态先累积到局部 map，完成时按页签归属一次性回写
   const doExecuteQuery = async (sqlStatements: string[], ownerTabId: string) => {
+    // @AI-Begin M2yS7 20261204 Claude Code
+    // 重新查询后原选中行已不可信，清空该页签选中
+    clearSelectedRecords(ownerTabId);
+    // @AI-End M2yS7 20261204 Claude Code
     setLoadingTabs((prev) => ({ ...prev, [ownerTabId]: true }));
     const results: Array<{ sql: string; result: QueryResult | null; error?: string }> = [];
     const derived = {
@@ -1930,7 +1966,18 @@ const QueryEditor: React.FC = () => {
     if (!selectedConnectionId || !editingRecord) return;
     try {
       const values = await form.validateFields();
-      const recordKeys = Object.keys(editingRecord).filter((key) => key.toUpperCase() !== 'RN');
+      // @AI-Begin H4mX9 20261204 Claude Code
+      // 结果行携带 ROWID 时以它为唯一行定位，允许修改原主键列
+      const rowidKey = Object.keys(editingRecord).find((key) => isRowidColumn(key));
+      const rowidValue = rowidKey ? editingRecord[rowidKey] : undefined;
+      const locatedByRowid =
+        rowidValue !== undefined && rowidValue !== null && String(rowidValue).trim() !== '';
+      // @AI-End H4mX9 20261204 Claude Code
+      // @AI-Begin K7pD1 20261204 Claude Code
+      const recordKeys = Object.keys(editingRecord).filter(
+        (key) => key.toUpperCase() !== 'RN' && !isRowidColumn(key)
+      );
+      // @AI-End K7pD1 20261204 Claude Code
       if (recordKeys.length === 0) {
         message.warning('无法确定更新条件');
         return;
@@ -1945,15 +1992,27 @@ const QueryEditor: React.FC = () => {
         return;
       }
 
-      const primaryKeys = (await fetchTablePrimaryKeys(selectedConnectionId, tableName)).filter(
-        (key) => key.toUpperCase() !== 'RN'
-      );
+      // @AI-Begin R1sB4 20261204 Claude Code
+      // 按 ROWID 定位时跳过主键查询
+      const primaryKeys = locatedByRowid
+        ? []
+        : (await fetchTablePrimaryKeys(selectedConnectionId, tableName)).filter(
+            (key) => key.toUpperCase() !== 'RN'
+          );
+      // @AI-End R1sB4 20261204 Claude Code
 
       const where: Record<string, any> = {};
       const data: Record<string, any> = {};
       const pkRecordKeys = new Set<string>();
 
-      if (primaryKeys.length > 0) {
+      // @AI-Begin N6wE2 20261204 Claude Code
+      if (locatedByRowid) {
+        where.ROWID = rowidValue;
+      }
+      // @AI-End N6wE2 20261204 Claude Code
+      // @AI-Begin P8yC7 20261204 Claude Code
+      if (!locatedByRowid && primaryKeys.length > 0) {
+      // @AI-End P8yC7 20261204 Claude Code
         for (const pk of primaryKeys) {
           const recordKey = findRecordKey(pk, recordKeys);
           if (!recordKey) {
@@ -1963,7 +2022,9 @@ const QueryEditor: React.FC = () => {
           pkRecordKeys.add(recordKey.toLowerCase());
           where[recordKey] = editingRecord[recordKey];
         }
-      } else {
+      // @AI-Begin Q3vF8 20261204 Claude Code
+      } else if (!locatedByRowid) {
+      // @AI-End Q3vF8 20261204 Claude Code
         message.error('无法获取表主键信息，无法进行保存');
         return;
       }
@@ -2006,6 +2067,10 @@ const QueryEditor: React.FC = () => {
       setEditModalVisible(false);
       
       // 重新执行当前标签页对应的SQL查询
+      // @AI-Begin T9cJ5 20261204 Claude Code
+      // 重新查询后原选中行已不可信，清空选中
+      clearSelectedRecords(activeTab);
+      // @AI-End T9cJ5 20261204 Claude Code
       if (currentResult?.result) {
         const sqlStatement = currentResult.sql;
         const requestData: any = {
@@ -2040,7 +2105,73 @@ const QueryEditor: React.FC = () => {
     }
   };
 
+  // @AI-Begin D6hN2 20261204 Claude Code
+  // 按 ROWID 删除选中行：任意一行取不到 ROWID 即中止，避免退回主键/全表误删
+  const handleDeleteSelected = (tabKey: string, sqlForTable: string) => {
+    if (!selectedConnectionId) {
+      message.warning('请先选择连接');
+      return;
+    }
+    const selectedRows = selectedRecordsByTab[tabKey]?.rows || [];
+    if (selectedRows.length === 0) {
+      return;
+    }
+    const rowids: string[] = [];
+    for (const row of selectedRows) {
+      const rowid = getRowidValue(row);
+      if (!rowid) {
+        message.warning('当前结果不含 ROWID（多表关联或复杂查询），无法按 ROWID 删除，请改用执行更新语句');
+        return;
+      }
+      rowids.push(rowid);
+    }
+    const tableName = extractTableName(sqlForTable);
+    if (!tableName) {
+      message.error('无法从SQL语句中解析表名，请确保SQL语句包含FROM子句');
+      return;
+    }
+
+    Modal.confirm({
+      title: '确认删除选中行',
+      okText: '删除',
+      okButtonProps: { danger: true },
+      content: (
+        <div>
+          <div>表名：{tableName}</div>
+          <div>待删除 {rowids.length} 行</div>
+          <div>删除方式：按 ROWID 删除</div>
+        </div>
+      ),
+      onOk: async () => {
+        try {
+          const result = await api.post('/query/delete-records', {
+            connectionId: selectedConnectionId,
+            tableName,
+            rowids,
+            sessionId: querySessionId,
+          });
+          const deleted = Number(result.data) || 0;
+          message.success(`已删除 ${deleted} 行`);
+          if (!autoCommit) {
+            updateTx({ hasUncommitted: true });
+          }
+          clearSelectedRecords(tabKey);
+          // 重新执行当前页签 SQL，保持 current/size/sessionId，同时刷新 filteredRecords
+          const pageResult = queryResults[parseInt(tabKey)]?.result;
+          handlePageChange(pageResult?.current || 1, pageResult?.size || size, tabKey);
+        } catch (error: any) {
+          message.error('删除失败: ' + error.message);
+        }
+      },
+    });
+  };
+  // @AI-End D6hN2 20261204 Claude Code
+
   const handlePageChange = (page: number, pageSize: number, tabKey: string) => {
+    // @AI-Begin E1rW4 20261204 Claude Code
+    // 翻页后原选中行已不在当前页，清空选中
+    clearSelectedRecords(tabKey);
+    // @AI-End E1rW4 20261204 Claude Code
     setCurrent(page);
     setSize(pageSize);
     const currentResult = queryResults[parseInt(tabKey)];
@@ -2112,7 +2243,12 @@ const QueryEditor: React.FC = () => {
       const searchLower = searchText.toLowerCase().trim();
       const filtered = item.result.records.filter((record) => {
         // 搜索所有字段的值
-        return Object.values(record).some((value) => {
+        // @AI-Begin Z8fS3 20261204 Claude Code
+        // 隐藏列 ROWID 不参与搜索，避免命中用户看不到的值
+        return Object.entries(record)
+          .filter(([key]) => !isRowidColumn(key))
+          .some(([, value]) => {
+        // @AI-End Z8fS3 20261204 Claude Code
           const formattedValue = formatCellValue(value);
           return formattedValue.toLowerCase().includes(searchLower);
         });
@@ -2631,7 +2767,19 @@ const QueryEditor: React.FC = () => {
     }
 
     try {
-      const jsonString = JSON.stringify(currentResult.result.records, null, 2);
+      // @AI-Begin M3vK9 20261204 Claude Code
+      // ROWID 是页面不显示的定位列，复制为 JSON 时剔除，避免把隐藏值带进剪贴板
+      const copyRecords = currentResult.result.records.map((record: Record<string, any>) => {
+        const filtered: Record<string, any> = {};
+        Object.keys(record).forEach((key) => {
+          if (!isRowidColumn(key)) {
+            filtered[key] = record[key];
+          }
+        });
+        return filtered;
+      });
+      const jsonString = JSON.stringify(copyRecords, null, 2);
+      // @AI-End M3vK9 20261204 Claude Code
       const success = await copyToClipboard(jsonString);
       if (success) {
         message.success(`已复制 ${currentResult.result.records.length} 条记录为JSON到剪贴板`);
@@ -2896,7 +3044,10 @@ const QueryEditor: React.FC = () => {
       return [];
     }
 
-    const allKeys = Object.keys(queryResult.records[0]);
+    // @AI-Begin Y7bK3 20261204 Claude Code
+    // ROWID 为内部定位列，不进入表格列定义
+    const allKeys = Object.keys(queryResult.records[0]).filter((key) => !isRowidColumn(key));
+    // @AI-End Y7bK3 20261204 Claude Code
     const currentSelected = selectedColumns[tabKey] || [];
     
     // 根据选中的列过滤
@@ -3729,6 +3880,13 @@ const QueryEditor: React.FC = () => {
                       return data;
                     })();
                     // @AI-End Mn8oP 20260813 Claude
+                    // @AI-Begin F4uP6 20261204 Claude Code
+                    const selectedCount = selectedRecordsByTab[tabKey]?.rows.length || 0;
+                    // 列计数排除隐藏的 ROWID
+                    const visibleColumnCount = queryResult.records?.[0]
+                      ? Object.keys(queryResult.records[0]).filter((key) => !isRowidColumn(key)).length
+                      : 0;
+                    // @AI-End F4uP6 20261204 Claude Code
                     return (
                       <React.Fragment>
                     {/* @AI-Begin kV2xS 20260824 Claude */}
@@ -3745,9 +3903,11 @@ const QueryEditor: React.FC = () => {
                         </Tag>
                         {queryResult?.records?.[0] && (
                           <Tag color="green">
+                            {/* @AI-Begin A9wT2 20261204 Claude Code */}
                             {currentSelectedColumns.length > 0
-                              ? `${columns.length} / ${Object.keys(queryResult.records[0]).length} 列`
-                              : `${Object.keys(queryResult.records[0]).length} 列`}
+                              ? `${columns.length} / ${visibleColumnCount} 列`
+                              : `${visibleColumnCount} 列`}
+                            {/* @AI-End A9wT2 20261204 Claude Code */}
                           </Tag>
                         )}
                       </Space>
@@ -3761,6 +3921,15 @@ const QueryEditor: React.FC = () => {
                         >
                           数据分析
                         </Button>
+                        {/* @AI-Begin R6nQ1 20261204 Claude Code */}
+                        <Button
+                          danger
+                          disabled={!canExecuteUpdate || selectedCount === 0}
+                          onClick={() => handleDeleteSelected(tabKey, item.sql)}
+                        >
+                          删除选中({selectedCount})
+                        </Button>
+                        {/* @AI-End R6nQ1 20261204 Claude Code */}
                         <Button
                           icon={<CopyOutlined />}
                           onClick={handleCopyAsJson}
@@ -3791,17 +3960,25 @@ const QueryEditor: React.FC = () => {
                           }
                         >
                           {queryResult?.records?.[0] &&
-                            Object.keys(queryResult.records[0]).map((key) => (
-                              <Select.Option key={key} value={key} label={key}>
-                                {key}
-                              </Select.Option>
-                            ))}
+                            Object.keys(queryResult.records[0])
+                              // @AI-Begin C8kH5 20261204 Claude Code
+                              .filter((key) => !isRowidColumn(key))
+                              // @AI-End C8kH5 20261204 Claude Code
+                              .map((key) => (
+                                <Select.Option key={key} value={key} label={key}>
+                                  {key}
+                                </Select.Option>
+                              ))}
                         </Select>
                         <Input
                           placeholder="搜索字段值..."
                           prefix={<SearchOutlined />}
                           value={searchText}
                           onChange={(e) => {
+                            // @AI-Begin X4mD7 20261204 Claude Code
+                            // 筛选后行集合变化，清空选中避免误删
+                            clearSelectedRecords(tabKey);
+                            // @AI-End X4mD7 20261204 Claude Code
                             setSearchTexts(prev => ({ ...prev, [tabKey]: e.target.value }));
                           }}
                           allowClear
@@ -3858,10 +4035,32 @@ const QueryEditor: React.FC = () => {
                       <Table
                         columns={columns}
                         dataSource={tableData}
+                        // @AI-Begin L2tG8 20261204 Claude Code
+                        // 仅写权限用户可多选；选中行对象按页签保存，供 ROWID 删除使用
+                        rowSelection={
+                          canExecuteUpdate
+                            ? {
+                                selectedRowKeys: selectedRecordsByTab[tabKey]?.keys || [],
+                                onChange: (keys: React.Key[], rows: Record<string, any>[]) =>
+                                  setSelectedRecordsByTab((prev) => ({
+                                    ...prev,
+                                    [tabKey]: { keys, rows },
+                                  })),
+                              }
+                            : undefined
+                        }
+                        // @AI-End L2tG8 20261204 Claude Code
                         locale={{
                           emptyText: queryResult.total === 0 ? '查询结果为空' : '暂无数据'
                         }}
                         rowKey={(record, index) => {
+                          // @AI-Begin R8xQ2 20261204 Claude Code
+                          // 优先用 ROWID 作为行标识：前端列排序后 index 会变，用定位列避免选中态错位
+                          const rowid = getRowidValue(record);
+                          if (rowid !== undefined) {
+                            return rowid;
+                          }
+                          // @AI-End R8xQ2 20261204 Claude Code
                           return record.key !== undefined ? String(record.key) : String(index);
                         }}
                         pagination={
@@ -3876,9 +4075,16 @@ const QueryEditor: React.FC = () => {
                                   `第 ${range[0]}-${range[1]} 条，共 ${total} 条（筛选后）`,
                                 pageSizeOptions: ['10', '20', '50', '100', '200'],
                                 onChange: (page, pageSize) => {
+                                  // @AI-Begin N4qC8 20261204 Claude Code
+                                  // 本地筛选分页换页同样清空选中，避免按旧行号误删
+                                  clearSelectedRecords(tabKey);
+                                  // @AI-End N4qC8 20261204 Claude Code
                                   setLocalPagination(prev => ({ ...prev, [tabKey]: { current: page, pageSize } }));
                                 },
                                 onShowSizeChange: (page, pageSize) => {
+                                  // @AI-Begin P5tD2 20261204 Claude Code
+                                  clearSelectedRecords(tabKey);
+                                  // @AI-End P5tD2 20261204 Claude Code
                                   setLocalPagination(prev => ({ ...prev, [tabKey]: { current: 1, pageSize } }));
                                 },
                               }
@@ -3929,16 +4135,25 @@ const QueryEditor: React.FC = () => {
         onCancel={() => setEditModalVisible(false)}
         width={600}
       >
+        {/* @AI-Begin Jd7Kp 20261207 Claude Code */}
+        <div style={{ maxHeight: '60vh', overflowY: 'auto', paddingRight: 8 }}>
+          {/* @AI-End Jd7Kp 20261207 Claude Code */}
         <Form form={form} layout="vertical">
           {editingRecord &&
             Object.keys(editingRecord)
-              .filter((key) => key.toUpperCase() !== 'RN') // 排除行号"RN"字段
+              // @AI-Begin B1qN9 20261204 Claude Code
+              // 排除行号"RN"与内部定位列 ROWID
+              .filter((key) => key.toUpperCase() !== 'RN' && !isRowidColumn(key))
+              // @AI-End B1qN9 20261204 Claude Code
               .map((key) => (
                 <Form.Item key={key} name={key} label={key}>
                   <Input />
                 </Form.Item>
               ))}
         </Form>
+        {/* @AI-Begin Wf4Nc 20261207 Claude Code */}
+        </div>
+        {/* @AI-End Wf4Nc 20261207 Claude Code */}
       </Modal>
 
       <Modal

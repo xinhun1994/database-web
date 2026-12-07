@@ -123,7 +123,9 @@ const PUBLIC_PREFIX = (process.env.PUBLIC_URL || '').replace(/\/$/, '');
 const SENSITIVE_PATH_PATTERNS = [
   /^\/api\/connection(\/test)?$/,
   /^\/api\/connection\/\d+$/,
-  /^\/api\/query\/(execute|update|export|update-record)$/,
+  // @AI-Begin B6qZ4 20261204 Claude Code
+  /^\/api\/query\/(execute|update|export|update-record|delete-records)$/,
+  // @AI-End B6qZ4 20261204 Claude Code
   /^\/api\/ai\/sql\/(audit|optimize|generate|autocomplete|error-fix)$/,
   /^\/api\/ai\/query\/analyze$/,
   // @AI-Begin Ef2pH 20261015 Claude Code
