@@ -13,6 +13,9 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+// @AI-Begin Lo7Dz 20261209 Claude Code
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+// @AI-End Lo7Dz 20261209 Claude Code
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -133,5 +136,38 @@ class RowidSqlSupportTest {
         RowidSqlSupport.normalizeRowidKeys(null);
         RowidSqlSupport.normalizeRowidKeys(Collections.emptyList());
     }
+
+    // @AI-Begin Mp8Ea 20261209 Claude Code
+    @Test
+    @DisplayName("plan 带出注入后的 SQL 与解析出的 schema/表名，且 SQL 与 injectRowid 逐字符一致")
+    void plan_exposesParsedTableReference() {
+        RowidSqlSupport.InjectionPlan unqualified = RowidSqlSupport.plan("SELECT * FROM emp");
+        assertNotNull(unqualified);
+        assertNull(unqualified.getSchema());
+        assertEquals("emp", unqualified.getTable());
+        assertEquals(RowidSqlSupport.injectRowid("SELECT * FROM emp"), unqualified.getSql());
+
+        RowidSqlSupport.InjectionPlan qualified = RowidSqlSupport.plan("SELECT * FROM scott.emp e");
+        assertNotNull(qualified);
+        assertEquals("scott", qualified.getSchema());
+        assertEquals("emp", qualified.getTable());
+        assertEquals(RowidSqlSupport.injectRowid("SELECT * FROM scott.emp e"), qualified.getSql());
+
+        // 双引号标识符要给出已去引号的 schema/表名，便于直接查元数据
+        RowidSqlSupport.InjectionPlan quoted = RowidSqlSupport.plan("SELECT * FROM \"SCOTT\".\"EMP\"");
+        assertNotNull(quoted);
+        assertEquals("SCOTT", quoted.getSchema());
+        assertEquals("EMP", quoted.getTable());
+        assertEquals(RowidSqlSupport.injectRowid("SELECT * FROM \"SCOTT\".\"EMP\""), quoted.getSql());
+    }
+
+    @Test
+    @DisplayName("plan 对不可安全注入的查询返回 null")
+    void plan_returnsNullForUnsupportedShapes() {
+        assertNull(RowidSqlSupport.plan("SELECT a.id FROM a JOIN b ON a.id=b.id"));
+        assertNull(RowidSqlSupport.plan("SELECT DISTINCT * FROM emp"));
+        assertNull(RowidSqlSupport.plan(null));
+    }
+    // @AI-End Mp8Ea 20261209 Claude Code
 }
 // @AI-End T2nW8 20261204 Claude Code
