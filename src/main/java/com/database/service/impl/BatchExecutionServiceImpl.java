@@ -2938,7 +2938,9 @@ public class BatchExecutionServiceImpl implements BatchExecutionService {
             sql = sql.trim();
 
             // 对于Oracle PL/SQL块，使用executeUpdate执行
-            if (isPlSqlBlock && dbType == DatabaseType.ORACLE) {
+            // @AI-Begin H8tY6 20261215 Claude Code
+            if (isPlSqlBlock && (dbType == DatabaseType.ORACLE || dbType == DatabaseType.DM)) {
+            // @AI-End H8tY6 20261215 Claude Code
                 String upperSql = sql.toUpperCase().trim();
                 if (upperSql.endsWith("END") && !sql.trim().endsWith(";")) {
                     sql = sql.trim() + ";";

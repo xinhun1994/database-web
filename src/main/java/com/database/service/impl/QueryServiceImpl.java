@@ -236,7 +236,9 @@ public class QueryServiceImpl implements QueryService {
                 boolean isPlSqlBlock = isPlSqlBlock(sql);
                 
                 // 对于Oracle PL/SQL块，需要特殊处理
-                if (isPlSqlBlock && dbType == DatabaseType.ORACLE) {
+                // @AI-Begin W2mK8 20261215 Claude Code
+                if (isPlSqlBlock && (dbType == DatabaseType.ORACLE || dbType == DatabaseType.DM)) {
+                // @AI-End W2mK8 20261215 Claude Code
                     // Oracle PL/SQL块：
                     // 1. 移除末尾的 /（文件分隔符，JDBC不需要）
                     // 2. 但必须保留END后面的分号
@@ -526,13 +528,16 @@ public class QueryServiceImpl implements QueryService {
         DatabaseType dbType = getDatabaseType(conn);
         // @AI-Begin W9tC1 20261204 Claude Code
         // 达梦/Oracle 单表简单 SELECT 自动注入 ROWID 伪列（别名 __ROWID__），供前端按行定位；
-        // 多表/聚合等无法安全注入的场景保持原 SQL，count 仍用原 sql
+        // 多表/聚合/视图等无法安全注入的场景保持原 SQL，count 仍用原 sql
         String dataSql = sql;
         if (RowidSqlSupport.supportsRowid(dbType)) {
-            String rowidSql = RowidSqlSupport.injectRowid(sql);
-            if (rowidSql != null) {
-                dataSql = rowidSql;
+            // @AI-Begin Fi9Xt 20261209 Claude Code
+            RowidSqlSupport.InjectionPlan rowidPlan = RowidSqlSupport.plan(sql);
+            // 视图/物化视图没有 ROWID，同义词指向不确定，一律不注入，避免查询直接报错
+            if (rowidPlan != null && isRowidEligibleObject(conn, rowidPlan.getSchema(), rowidPlan.getTable())) {
+                dataSql = rowidPlan.getSql();
             }
+            // @AI-End Fi9Xt 20261209 Claude Code
         }
         // @AI-End W9tC1 20261204 Claude Code
 
@@ -610,7 +615,128 @@ public class QueryServiceImpl implements QueryService {
         
         return new PageResult<>(records, total, current, size);
     }
-    
+
+    // @AI-Begin Gj2Yu 20261209 Claude Code
+    /**
+     * 判定 FROM 后的对象是否为可注入 ROWID 的基表。
+     * 只有 TableType 明确等于 TABLE / BASE TABLE 才返回 true；
+     * VIEW / MATERIALIZED VIEW / SYNONYM / 查不到 / 元数据异常 一律返回 false（保守不注入）。
+     */
+    private boolean isRowidEligibleObject(Connection conn, String schema, String table) {
+        String tableName = unquoteIdentifier(table);
+        if (conn == null || tableName == null || tableName.isEmpty()) {
+            return false;
+        }
+        try {
+            DatabaseMetaData metaData = conn.getMetaData();
+            if (metaData == null) {
+                return false;
+            }
+            String schemaPattern = resolveSchemaPattern(conn, metaData, schema);
+            for (String candidate : rowidTableNameCandidates(tableName)) {
+                Boolean eligible = inspectTableTypes(metaData, schemaPattern, candidate);
+                if (eligible != null) {
+                    return eligible;
+                }
+            }
+            return false;
+        } catch (SQLException e) {
+            log.warn("判定对象是否为基表失败，跳过 ROWID 注入: schema={}, table={}, error={}",
+                    schema, table, e.getMessage());
+            return false;
+        }
+    }
+    // @AI-End Gj2Yu 20261209 Claude Code
+
+    // @AI-Begin Hk3Zv 20261209 Claude Code
+    /**
+     * schema 为空时依次回退：连接当前 schema → 登录用户名 → null（跨 schema 搜索）。
+     * 驱动不支持 getSchema/getUserName 时只降级，绝不让整个判定失败。
+     */
+    // @AI-Begin Qa7Rt 20261209 Claude Code
+    private static String resolveSchemaPattern(Connection conn, DatabaseMetaData metaData, String schema) {
+    // @AI-End Qa7Rt 20261209 Claude Code
+        String normalized = unquoteIdentifier(schema);
+        if (normalized != null && !normalized.isEmpty()) {
+            return normalized;
+        }
+        // @AI-Begin Vb3Nm 20261209 Claude Code
+        // 1) 连接当前 schema：部分驱动/连接池代理未实现，失败直接降级
+        try {
+            String connectionSchema = conn.getSchema();
+            if (connectionSchema != null && !connectionSchema.trim().isEmpty()) {
+                return connectionSchema.trim();
+            }
+        } catch (SQLException | UnsupportedOperationException | AbstractMethodError e) {
+            log.debug("读取连接 schema 失败，回退登录用户名: {}", e.getMessage());
+        }
+        // 2) 登录用户名
+        try {
+            String userName = metaData.getUserName();
+            return userName == null || userName.trim().isEmpty() ? null : userName.trim();
+        } catch (SQLException | UnsupportedOperationException | AbstractMethodError e) {
+            log.debug("读取登录用户名失败，按跨 schema 搜索: {}", e.getMessage());
+        }
+        return null;
+        // @AI-End Vb3Nm 20261209 Claude Code
+    }
+    // @AI-End Hk3Zv 20261209 Claude Code
+
+    // @AI-Begin Il4Aw 20261209 Claude Code
+    /** 依次尝试原样、全大写、全小写三种表名形态（Oracle/达梦默认大写，MySQL 原样） */
+    private static List<String> rowidTableNameCandidates(String table) {
+        Set<String> candidates = new LinkedHashSet<>();
+        candidates.add(table);
+        candidates.add(table.toUpperCase(Locale.ROOT));
+        candidates.add(table.toLowerCase(Locale.ROOT));
+        return new ArrayList<>(candidates);
+    }
+    // @AI-End Il4Aw 20261209 Claude Code
+
+    // @AI-Begin Jm5Bx 20261209 Claude Code
+    /**
+     * 查询给定表名形态的元数据：命中 VIEW（含 MATERIALIZED VIEW）立即返回 false，
+     * 命中 TABLE / BASE TABLE 返回 true，其它类型继续看下一行；没有定论时返回 null。
+     */
+    private static Boolean inspectTableTypes(DatabaseMetaData metaData, String schemaPattern, String tablePattern)
+            throws SQLException {
+        try (ResultSet rs = metaData.getTables(null, schemaPattern, tablePattern, null)) {
+            if (rs == null) {
+                return null;
+            }
+            while (rs.next()) {
+                String tableType = rs.getString("TABLE_TYPE");
+                if (tableType == null) {
+                    continue;
+                }
+                String normalizedType = tableType.trim().toUpperCase(Locale.ROOT);
+                if (normalizedType.contains("VIEW")) {
+                    return Boolean.FALSE;
+                }
+                if ("TABLE".equals(normalizedType) || "BASE TABLE".equals(normalizedType)) {
+                    return Boolean.TRUE;
+                }
+            }
+            return null;
+        }
+    }
+    // @AI-End Jm5Bx 20261209 Claude Code
+
+    // @AI-Begin Kn6Cy 20261209 Claude Code
+    /** 去掉标识符两侧的双引号（"SCOTT"."EMP" → SCOTT / EMP），null 原样返回 */
+    private static String unquoteIdentifier(String identifier) {
+        if (identifier == null) {
+            return null;
+        }
+        String trimmed = identifier.trim();
+        if (trimmed.length() >= 2 && trimmed.charAt(0) == '"'
+                && trimmed.charAt(trimmed.length() - 1) == '"') {
+            return trimmed.substring(1, trimmed.length() - 1);
+        }
+        return trimmed;
+    }
+    // @AI-End Kn6Cy 20261209 Claude Code
+
     /**
      * 从连接中获取数据库类型
      */
@@ -758,7 +884,9 @@ public class QueryServiceImpl implements QueryService {
         // @AI-Begin Up7Qm 20260804 Claude
         try (Statement stmt = connectionManager.createStatementWithTimeout(conn, dbType)) {
             // 对于Oracle PL/SQL块，使用executeUpdate执行
-            if (isPlSqlBlock && dbType == DatabaseType.ORACLE) {
+            // @AI-Begin N5pV3 20261215 Claude Code
+            if (isPlSqlBlock && (dbType == DatabaseType.ORACLE || dbType == DatabaseType.DM)) {
+            // @AI-End N5pV3 20261215 Claude Code
                 // 确保END后面有分号
                 String upperSql = sql.toUpperCase().trim();
                 if (upperSql.endsWith("END") && !sql.trim().endsWith(";")) {

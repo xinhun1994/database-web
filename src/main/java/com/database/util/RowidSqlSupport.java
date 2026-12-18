@@ -36,10 +36,49 @@ public final class RowidSqlSupport {
     }
 
     /**
-     * 对可安全注入的单表简单 SELECT，返回“在 select 列表首位追加 ROWID 别名列”的新 SQL；
-     * 不满足条件（或已自带 rowid）时返回 null，调用方保持原 SQL 不动。
+     * 兼容旧入口：对可安全注入的单表简单 SELECT 返回注入后的 SQL，否则返回 null；
+     * 等价于 {@code plan(sql) == null ? null : plan(sql).getSql()}。
      */
     public static String injectRowid(String sql) {
+        // @AI-Begin Xa1Pl 20261209 Claude Code
+        InjectionPlan injectionPlan = plan(sql);
+        return injectionPlan == null ? null : injectionPlan.getSql();
+        // @AI-End Xa1Pl 20261209 Claude Code
+    }
+
+    // @AI-Begin Zc3Rn 20261209 Claude Code
+    /** 注入计划：注入后的 SQL + 解析出的单表引用（schema 可能为 null） */
+    public static final class InjectionPlan {
+        private final String sql;
+        private final String schema;
+        private final String table;
+
+        private InjectionPlan(String sql, String schema, String table) {
+            this.sql = sql;
+            this.schema = schema;
+            this.table = table;
+        }
+
+        public String getSql() {
+            return sql;
+        }
+
+        public String getSchema() {
+            return schema;
+        }
+
+        public String getTable() {
+            return table;
+        }
+    }
+    // @AI-End Zc3Rn 20261209 Claude Code
+
+    // @AI-Begin Yb2Qm 20261209 Claude Code
+    /**
+     * 解析并生成注入计划：返回注入后的 SQL 与解析出的单表引用（schema 可能为 null）；
+     * 不可安全注入时返回 null。判定规则与 {@link #injectRowid(String)} 完全一致，且不访问数据库。
+     */
+    public static InjectionPlan plan(String sql) {
         if (sql == null) {
             return null;
         }
@@ -92,8 +131,8 @@ public final class RowidSqlSupport {
         }
 
         List<Token> fromClause = collectFromClause(tokens, fromIndex);
-        String qualifier = parseFromQualifier(fromClause);
-        if (qualifier == null) {
+        FromObject fromObject = parseFromQualifier(fromClause);
+        if (fromObject == null) {
             return null;
         }
 
@@ -103,13 +142,15 @@ public final class RowidSqlSupport {
             return null;
         }
         // 裸 * 不能与 ROWID 并列，改写为表名/别名限定符 .*
-        String newSelectList = "*".equals(selectList) ? qualifier + ".*" : selectList;
-        return trimmed.substring(0, selectToken.end)
+        String newSelectList = "*".equals(selectList) ? fromObject.qualifier + ".*" : selectList;
+        String injected = trimmed.substring(0, selectToken.end)
                 + " ROWID AS \"" + ROWID_ALIAS + "\", "
                 + newSelectList
                 + " "
                 + trimmed.substring(fromToken.start);
+        return new InjectionPlan(injected, fromObject.schema, fromObject.table);
     }
+    // @AI-End Yb2Qm 20261209 Claude Code
 
     /** 把结果行里的 ROWID_ALIAS 键原位改名为 ROWID（保持其余键不动；无该键则原样返回） */
     public static void normalizeRowidKeys(List<Map<String, Object>> records) {
@@ -183,11 +224,26 @@ public final class RowidSqlSupport {
         return new ArrayList<>(tokens.subList(fromIndex + 1, tokens.size()));
     }
 
+    // @AI-Begin Be5Tp 20261209 Claude Code
+    /** FROM 子句解析结果：qualifier 用于 *. 改写，schema/table 用于元数据判定（均已去双引号） */
+    private static final class FromObject {
+        private final String qualifier;
+        private final String schema;
+        private final String table;
+
+        private FromObject(String qualifier, String schema, String table) {
+            this.qualifier = qualifier;
+            this.schema = schema;
+            this.table = table;
+        }
+    }
+    // @AI-End Be5Tp 20261209 Claude Code
+
     /**
      * 解析 FROM 子句：仅接受 表名 / schema.表名 / 表名 别名 / schema.表名 别名 / ... AS 别名。
-     * 返回用于 *. 限定的标识符；解析不出唯一表名时返回 null。
+     * 返回限定符与去引号后的 schema/表名；解析不出唯一表名时返回 null。
      */
-    private static String parseFromQualifier(List<Token> clause) {
+    private static FromObject parseFromQualifier(List<Token> clause) {
         if (clause == null || clause.isEmpty()) {
             return null;
         }
@@ -197,12 +253,20 @@ public final class RowidSqlSupport {
             return null;
         }
         String lastSegment = name.text;
+        // @AI-Begin Cf6Uq 20261209 Claude Code
+        String schema = null;
+        String table = stripQuotes(name.text);
+        // @AI-End Cf6Uq 20261209 Claude Code
         pos++;
         if (pos < clause.size() && isDotToken(clause.get(pos))) {
             pos++;
             if (pos >= clause.size() || !isNameToken(clause.get(pos))) {
                 return null;
             }
+            // @AI-Begin Dg7Vr 20261209 Claude Code
+            schema = table;
+            table = stripQuotes(clause.get(pos).text);
+            // @AI-End Dg7Vr 20261209 Claude Code
             lastSegment = clause.get(pos).text;
             pos++;
         }
@@ -221,8 +285,23 @@ public final class RowidSqlSupport {
         if (pos != clause.size()) {
             return null;
         }
-        return alias != null ? alias : lastSegment;
+        // @AI-Begin Eh8Ws 20261209 Claude Code
+        return new FromObject(alias != null ? alias : lastSegment, schema, table);
+        // @AI-End Eh8Ws 20261209 Claude Code
     }
+
+    // @AI-Begin Ad4So 20261209 Claude Code
+    /** 去掉标识符两侧的双引号（"SCOTT"."EMP" 的每一段 → SCOTT / EMP），非引号标识符原样返回 */
+    private static String stripQuotes(String identifier) {
+        if (identifier == null || identifier.length() < 2) {
+            return identifier;
+        }
+        if (identifier.charAt(0) == '"' && identifier.charAt(identifier.length() - 1) == '"') {
+            return identifier.substring(1, identifier.length() - 1);
+        }
+        return identifier;
+    }
+    // @AI-End Ad4So 20261209 Claude Code
 
     private static boolean isNameToken(Token token) {
         return token.kind == Kind.IDENT || token.kind == Kind.QUOTED_IDENT;

@@ -76,6 +76,15 @@ import api, { API_BASE_URL } from '../utils/api';
 // @AI-End r2Ku8 20260918 Claude Code
 import { formatDateTimeForDisplay } from '../utils/dateFormat';
 import { copyToClipboard } from '../utils/copyToClipboard';
+// @AI-Begin Q1aZ7 20261218 Claude Code
+import {
+  calculateDefaultColumnWidth,
+  calculateResultTableScrollX,
+  clampResultColumnWidth,
+  getResultColumnWidthScopeKey,
+  resolveResultColumnWidth,
+} from '../utils/queryResultColumnWidth';
+// @AI-End Q1aZ7 20261218 Claude Code
 import axios from 'axios';
 import {
   ConnectionConfig,
@@ -142,6 +151,46 @@ const RESULT_TABLE_ROW_HEIGHT = 22; // 估算行高（11px 字号 + 2px 上下�
 const ROWID_COLUMN_NAME = 'ROWID';
 const isRowidColumn = (key: string): boolean => key.toUpperCase() === ROWID_COLUMN_NAME;
 // @AI-End V2pR8 20261204 Claude Code
+
+// @AI-Begin R8mK2 20261218 Claude Code
+// 查询结果表头单元格：在列右边缘渲染可拖动的列宽调整手柄
+type ResultHeaderCellProps = React.TdHTMLAttributes<HTMLTableCellElement> & {
+  resizeKey?: string;
+  onResizeStart?: (event: React.MouseEvent<HTMLSpanElement>) => void;
+};
+
+const ResizableResultHeaderCell: React.FC<ResultHeaderCellProps> = ({
+  resizeKey,
+  onResizeStart,
+  children,
+  ...restProps
+}) => (
+  <th {...restProps}>
+    {children}
+    {resizeKey && onResizeStart ? (
+      <span
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={`拖动调整列宽：${resizeKey}`}
+        title="拖动调整列宽"
+        className="query-result-column-resizer"
+        onMouseDown={onResizeStart}
+        onClick={(event) => event.stopPropagation()}
+        onDoubleClick={(event) => event.stopPropagation()}
+      />
+    ) : null}
+  </th>
+);
+// @AI-End R8mK2 20261218 Claude Code
+
+// @AI-Begin S3xW9 20261218 Claude Code
+// 固定引用，避免每次渲染重建表头组件导致表头重挂载
+const RESULT_TABLE_COMPONENTS = {
+  header: {
+    cell: ResizableResultHeaderCell,
+  },
+};
+// @AI-End S3xW9 20261218 Claude Code
 
 // @AI-Begin m8Vt2 20261016 Claude Code
 // 数据库类型中文展示名，连接树类型层与「连接信息」弹窗共用
@@ -246,6 +295,19 @@ const QueryEditor: React.FC = () => {
   const [filteredRecords, setFilteredRecords] = useState<Record<string, Record<string, any>[]>>({});
   const [localPagination, setLocalPagination] = useState<Record<string, { current: number; pageSize: number }>>({});
   const [selectedColumns, setSelectedColumns] = useState<Record<string, string[]>>({});
+  // @AI-Begin T6nB4 20261218 Claude Code
+  // 手动拖动后的列宽：scopeKey(querySessionId + 结果页签) -> 列名 -> 宽度
+  const [resultColumnWidths, setResultColumnWidths] = useState<Record<string, Record<string, number>>>({});
+  const columnResizeCleanupRef = useRef<(() => void) | null>(null);
+  // @AI-End T6nB4 20261218 Claude Code
+  // @AI-Begin U9pD1 20261218 Claude Code
+  // 组件卸载时结束未完成的拖动，避免残留事件监听与拖动态样式
+  useEffect(() => {
+    return () => {
+      columnResizeCleanupRef.current?.();
+    };
+  }, []);
+  // @AI-End U9pD1 20261218 Claude Code
   const [selectedSqlText, setSelectedSqlText] = useState<string>('');
   // @AI-Begin G8tY5 20261204 Claude Code
   // 选中行按页签保存：切换页签/重新查询/翻页后清空；删除时按行内 ROWID 定位
@@ -3038,6 +3100,76 @@ const QueryEditor: React.FC = () => {
     }
   };
 
+  // @AI-Begin V4kH7 20261218 Claude Code
+  // 拖动表头右边缘调整列宽：实时更新当前会话/结果页签/列名的宽度覆盖
+  const startResultColumnResize = (
+    event: React.MouseEvent<HTMLSpanElement>,
+    scopeKey: string,
+    columnKey: string,
+    startWidth: number
+  ) => {
+    if (event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+
+    // 上一位拖动若未正常收尾，先清理其监听与样式
+    columnResizeCleanupRef.current?.();
+
+    const startX = event.clientX;
+    const body = document.body;
+    body.classList.add('query-result-column-resizing');
+
+    // 拖动结束后紧跟的 click 可能落在表头公共祖先上，捕获阶段拦截避免误触发排序
+    const suppressHeaderClick = (clickEvent: MouseEvent) => {
+      clickEvent.preventDefault();
+      clickEvent.stopPropagation();
+      clickEvent.stopImmediatePropagation();
+    };
+
+    function stopTracking() {
+      document.removeEventListener('mousemove', handleMouseMove);
+      document.removeEventListener('mouseup', handleMouseUp);
+      window.removeEventListener('blur', handleMouseUp);
+      body.classList.remove('query-result-column-resizing');
+      if (columnResizeCleanupRef.current === stopTracking) {
+        columnResizeCleanupRef.current = null;
+      }
+    }
+
+    function handleMouseMove(moveEvent: MouseEvent) {
+      const nextWidth = clampResultColumnWidth(startWidth + moveEvent.clientX - startX);
+      setResultColumnWidths((prev) => {
+        const scopeWidths = prev[scopeKey];
+        if (scopeWidths && scopeWidths[columnKey] === nextWidth) {
+          return prev;
+        }
+        return {
+          ...prev,
+          [scopeKey]: {
+            ...(scopeWidths || {}),
+            [columnKey]: nextWidth,
+          },
+        };
+      });
+    }
+
+    function handleMouseUp() {
+      stopTracking();
+      document.addEventListener('click', suppressHeaderClick, true);
+      window.setTimeout(() => {
+        document.removeEventListener('click', suppressHeaderClick, true);
+      }, 0);
+    }
+
+    columnResizeCleanupRef.current = stopTracking;
+    document.addEventListener('mousemove', handleMouseMove);
+    document.addEventListener('mouseup', handleMouseUp);
+    window.addEventListener('blur', handleMouseUp);
+  };
+  // @AI-End V4kH7 20261218 Claude Code
+
   const getColumns = (queryResult: QueryResult | null, tabKey: string, sql?: string) => {
     // 即使结果为空，也尝试获取列信息（从第一条记录或空记录）
     if (!queryResult?.records || queryResult.records.length === 0) {
@@ -3055,18 +3187,26 @@ const QueryEditor: React.FC = () => {
       ? allKeys.filter((key) => currentSelected.includes(key))
       : allKeys;
 
+    // @AI-Begin W2qF5 20261218 Claude Code
+    // 读取当前查询会话与结果页签对应的手动列宽覆盖
+    const columnWidthScopeKey = getResultColumnWidthScopeKey(querySessionId, tabKey);
+    const savedColumnWidths = resultColumnWidths[columnWidthScopeKey];
+    // @AI-End W2qF5 20261218 Claude Code
+
     return filteredKeys.map((key) => {
       // 计算列宽：根据列名和内容长度动态调整
       const sampleValues = queryResult.records
         .slice(0, 10)
         .map((r) => formatCellValue(r[key]))
         .filter((v) => v);
-      const maxContentLength = Math.max(
-        key.length,
-        ...sampleValues.map((v) => v.length)
-      );
       // @AI-Begin Ef4gH 20260813 Claude
-      const columnWidth = Math.min(Math.max(maxContentLength * 7 + 28, 70), 200);
+      // @AI-Begin X7sM3 20261218 Claude Code
+      const columnWidth = resolveResultColumnWidth(
+        key,
+        calculateDefaultColumnWidth(key, sampleValues),
+        savedColumnWidths
+      );
+      // @AI-End X7sM3 20261218 Claude Code
       // @AI-End Ef4gH 20260813 Claude
 
       return {
@@ -3090,6 +3230,11 @@ const QueryEditor: React.FC = () => {
               handleGetColumnInfo(key, sql);
             }
           },
+          // @AI-Begin Y5cJ8 20261218 Claude Code
+          resizeKey: key,
+          onResizeStart: (e: React.MouseEvent<HTMLSpanElement>) =>
+            startResultColumnResize(e, columnWidthScopeKey, key, columnWidth),
+          // @AI-End Y5cJ8 20261218 Claude Code
         }),
         render: (text: any, record: any) => {
           const formattedValue = formatCellValue(text);
@@ -3118,7 +3263,9 @@ const QueryEditor: React.FC = () => {
             >
               <div
                 style={{
-                  maxWidth: columnWidth - 20,
+                  // @AI-Begin Z1vR6 20261218 Claude Code
+                  width: '100%',
+                  // @AI-End Z1vR6 20261218 Claude Code
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
@@ -3775,7 +3922,13 @@ const QueryEditor: React.FC = () => {
               const currentPagination = localPagination[tabKey] || { current: 1, pageSize: 20 };
               const currentSelectedColumns = selectedColumns[tabKey] || [];
               const columns = getColumns(queryResult, tabKey, item.sql);
-              
+              // @AI-Begin A8tN3 20261218 Claude Code
+              // 横向滚动宽度取当前可见列宽总和（含行选择列），不再固定 max-content
+              const resultTableScrollX = columns.length > 0
+                ? calculateResultTableScrollX(columns.map((column) => column.width), canExecuteUpdate)
+                : 'max-content';
+              // @AI-End A8tN3 20261218 Claude Code
+
               return {
                 key: tabKey,
                 label: (
@@ -4034,6 +4187,9 @@ const QueryEditor: React.FC = () => {
                     <div ref={tableContainerRef}>
                       <Table
                         columns={columns}
+                        // @AI-Begin B4wP9 20261218 Claude Code
+                        components={RESULT_TABLE_COMPONENTS}
+                        // @AI-End B4wP9 20261218 Claude Code
                         dataSource={tableData}
                         // @AI-Begin L2tG8 20261204 Claude Code
                         // 仅写权限用户可多选；选中行对象按页签保存，供 ROWID 删除使用
@@ -4105,10 +4261,14 @@ const QueryEditor: React.FC = () => {
                                 },
                               }
                         }
-                        scroll={{ x: 'max-content', y: tableData.length > RESULT_TABLE_MAX_ROWS ? RESULT_TABLE_MAX_ROWS * RESULT_TABLE_ROW_HEIGHT : undefined }}
+                        // @AI-Begin C9kL2 20261218 Claude Code
+                        scroll={{ x: resultTableScrollX, y: tableData.length > RESULT_TABLE_MAX_ROWS ? RESULT_TABLE_MAX_ROWS * RESULT_TABLE_ROW_HEIGHT : undefined }}
+                        // @AI-End C9kL2 20261218 Claude Code
                         size="small"
                         bordered
-                        className="query-result-table"
+                        // @AI-Begin D3mQ7 20261218 Claude Code
+                        className={columns.length > 0 ? 'query-result-table query-result-table--resizable' : 'query-result-table'}
+                        // @AI-End D3mQ7 20261218 Claude Code
                         onRow={(record) => ({
                           onDoubleClick: canExecuteUpdate ? () => handleEdit(record) : undefined,
                           style: { cursor: canExecuteUpdate ? 'pointer' : 'default' },

@@ -26,6 +26,47 @@ code {
 }
 /* @AI-End Gh5iJ 20260813 Claude */
 
+/* @AI-Begin E7nS4 20261218 Claude Code */
+/* 查询结果列宽拖动手柄：7px 命中区覆盖整格表头高度，右边缘提供细线提示 */
+.query-result-table .query-result-column-resizer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 7px;
+  z-index: 3;
+  cursor: col-resize;
+  user-select: none;
+  touch-action: none;
+}
+.query-result-table .query-result-column-resizer::after {
+  content: '';
+  position: absolute;
+  top: 20%;
+  right: 0;
+  bottom: 20%;
+  width: 1px;
+  background: rgba(0, 0, 0, 0.14);
+  transition: background-color 0.15s ease;
+}
+.query-result-table .query-result-column-resizer:hover::after,
+.query-result-table .query-result-column-resizer:active::after {
+  background: #1A6EFF;
+}
+/* 拖动中保持横向调整光标并禁止选中文本 */
+body.query-result-column-resizing,
+body.query-result-column-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+/* 仅本结果表：覆盖 rc-table 内联 min-width:100%，使列总宽小于容器时仍可拖窄 */
+.query-result-table--resizable .ant-table-content > table,
+.query-result-table--resizable .ant-table-header > table,
+.query-result-table--resizable .ant-table-body > table {
+  min-width: 0 !important;
+}
+/* @AI-End E7nS4 20261218 Claude Code */
+
 /* @AI-Begin Md3tM 20260814 Claude */
 /* AI 解读 Markdown 渲染样式（标题/列表/代码块/表格等） */
 .markdown-body {
